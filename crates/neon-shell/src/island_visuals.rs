@@ -1658,7 +1658,7 @@ pub fn draw_dock_pill_backdrop(
     rounded_rect_path(cr, x, y, w, h, r);
     match appearance {
         NotchAppearance::LiquidGlass => cr.set_source_rgba(0.11, 0.15, 0.22, 0.44),
-        _ => cr.set_source_rgba(0.0, 0.0, 0.0, 1.0),
+        _ => cr.set_source_rgba(0.05, 0.06, 0.09, 0.84),
     }
     let _ = cr.fill();
 
@@ -1671,67 +1671,256 @@ pub fn draw_dock_pill_backdrop(
         let _ = cr.set_source(&rim);
         cr.set_line_width(1.2);
     } else {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
         cr.set_line_width(1.0);
     }
     let _ = cr.stroke();
 }
 
-/// Returns the signature Apple vibrant badge color for each module.
-pub const fn module_badge_rgb(module: NotchModule) -> Rgb {
+/// Returns the 3-stop diagonal gradient `(bottom-left, mid, top-right, use_dark_glyph)` for each module icon tile.
+const fn module_badge_gradient(module: NotchModule) -> (Rgb, Rgb, Rgb, bool) {
     match module {
-        NotchModule::Home => Rgb::new(0.04, 0.52, 1.00),      // #0A84FF Blue
-        NotchModule::Media => Rgb::new(1.00, 0.18, 0.33),     // #FF2D55 Pink
-        NotchModule::Timer => Rgb::new(1.00, 0.62, 0.04),     // #FF9F0A Amber
-        NotchModule::Clipboard => Rgb::new(0.37, 0.36, 0.90), // #5E5CE6 Indigo
-        NotchModule::Files => Rgb::new(0.20, 0.68, 0.90),     // #32ADE6 Sky
-        NotchModule::Notes => Rgb::new(0.95, 0.72, 0.06),     // #F3B80F Gold
-        NotchModule::Calendar => Rgb::new(1.00, 0.23, 0.19),  // #FF3B30 Coral Red
-        NotchModule::Tools => Rgb::new(0.56, 0.56, 0.58),     // #8E8E93 Graphite
-        NotchModule::Stats => Rgb::new(0.19, 0.69, 0.78),     // #30B0C7 Teal
-        NotchModule::Battery => Rgb::new(0.19, 0.82, 0.35),   // #30D158 Green
-        NotchModule::Awake => Rgb::new(1.00, 0.58, 0.00),     // #FF9500 Orange
-        NotchModule::Hud => Rgb::new(0.39, 0.82, 1.00),       // #64D2FF Cyan
-        NotchModule::Store => Rgb::new(0.04, 0.52, 1.00),
+        NotchModule::Home => (
+            Rgb::new(0.145, 0.388, 0.922), // blue-600
+            Rgb::new(0.231, 0.510, 0.965), // blue-500
+            Rgb::new(0.220, 0.741, 0.973), // sky-400
+            false,
+        ),
+        NotchModule::Media => (
+            Rgb::new(0.859, 0.153, 0.467), // pink-600
+            Rgb::new(0.957, 0.247, 0.369), // rose-500
+            Rgb::new(0.984, 0.749, 0.141), // amber-400
+            false,
+        ),
+        NotchModule::Timer => (
+            Rgb::new(0.961, 0.620, 0.043), // amber-500
+            Rgb::new(0.984, 0.749, 0.141), // amber-400
+            Rgb::new(0.992, 0.878, 0.278), // yellow-300
+            true,
+        ),
+        NotchModule::Clipboard => (
+            Rgb::new(0.310, 0.275, 0.898), // indigo-600
+            Rgb::new(0.388, 0.400, 0.945), // indigo-500
+            Rgb::new(0.753, 0.518, 0.988), // purple-400
+            false,
+        ),
+        NotchModule::Files => (
+            Rgb::new(0.031, 0.569, 0.698), // cyan-600
+            Rgb::new(0.024, 0.714, 0.831), // cyan-500
+            Rgb::new(0.369, 0.918, 0.831), // teal-300
+            true,
+        ),
+        NotchModule::Notes => (
+            Rgb::new(0.961, 0.620, 0.043), // amber-500
+            Rgb::new(0.976, 0.451, 0.086), // orange-500
+            Rgb::new(0.980, 0.800, 0.082), // yellow-400
+            true,
+        ),
+        NotchModule::Calendar => (
+            Rgb::new(0.882, 0.114, 0.282), // rose-600
+            Rgb::new(0.957, 0.247, 0.369), // rose-500
+            Rgb::new(0.973, 0.443, 0.443), // red-400
+            false,
+        ),
+        NotchModule::Tools => (
+            Rgb::new(0.278, 0.333, 0.412), // slate-600
+            Rgb::new(0.392, 0.455, 0.545), // slate-500
+            Rgb::new(0.796, 0.835, 0.882), // slate-300
+            false,
+        ),
+        NotchModule::Stats => (
+            Rgb::new(0.078, 0.722, 0.651), // teal-500
+            Rgb::new(0.063, 0.725, 0.506), // emerald-500
+            Rgb::new(0.290, 0.871, 0.502), // green-400
+            true,
+        ),
+        NotchModule::Battery => (
+            Rgb::new(0.020, 0.588, 0.412), // emerald-600
+            Rgb::new(0.063, 0.725, 0.506), // emerald-500
+            Rgb::new(0.290, 0.871, 0.502), // green-400
+            false,
+        ),
+        NotchModule::Awake => (
+            Rgb::new(0.851, 0.467, 0.024), // amber-600
+            Rgb::new(0.976, 0.451, 0.086), // orange-500
+            Rgb::new(0.980, 0.800, 0.082), // yellow-400
+            true,
+        ),
+        NotchModule::Hud => (
+            Rgb::new(0.055, 0.647, 0.914), // sky-500
+            Rgb::new(0.231, 0.510, 0.965), // blue-500
+            Rgb::new(0.388, 0.400, 0.945), // indigo-500
+            false,
+        ),
+        NotchModule::Store => (
+            Rgb::new(0.145, 0.388, 0.922),
+            Rgb::new(0.231, 0.510, 0.965),
+            Rgb::new(0.220, 0.741, 0.973),
+            false,
+        ),
     }
 }
 
-/// Draws a sleek rounded-square macOS/iOS app icon badge with a crisp white vector glyph inside.
-pub fn draw_module_badge_tile(cr: &cairo::Context, w: f64, h: f64, module: NotchModule) {
-    cr.set_antialias(cairo::Antialias::Best);
-    let r = (w.min(h) * 0.28).clamp(6.0, 10.0);
-    let base = module_badge_rgb(module);
+/// Returns the signature Apple vibrant badge color for each module.
+pub const fn module_badge_rgb(module: NotchModule) -> Rgb {
+    module_badge_gradient(module).1
+}
 
-    let grad = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
-    grad.add_color_stop_rgba(
-        0.0,
-        (base.r * 1.12).min(1.0),
-        (base.g * 1.12).min(1.0),
-        (base.b * 1.12).min(1.0),
-        1.0,
-    );
-    grad.add_color_stop_rgba(1.0, base.r * 0.86, base.g * 0.86, base.b * 0.86, 1.0);
+/// Renders small vector glyphs/badges at 4× supersampling (`16` subpixel samples per pixel)
+/// into an offscreen premultiplied `ARgb32` buffer and performs an exact area box downsample.
+/// Eliminates jagged strokes, clipped edges, and uneven anti-aliasing on 1× (`1920×1080`) displays
+/// while staying crisp on HiDPI (`>= 2×`) surfaces via matching device scale.
+fn draw_supersampled_4x(cr: &cairo::Context, w: f64, h: f64, draw: impl Fn(&cairo::Context)) {
+    if w <= 0.5 || h <= 0.5 || w > 128.0 || h > 128.0 {
+        cr.set_antialias(cairo::Antialias::Best);
+        draw(cr);
+        return;
+    }
+    let (dev_sx, dev_sy) = cr.target().device_scale();
+    let sx = if dev_sx >= 1.5 { dev_sx.round().min(3.0) } else { 1.0 };
+    let sy = if dev_sy >= 1.5 { dev_sy.round().min(3.0) } else { 1.0 };
+    let pw = (w * sx).round().max(1.0) as i32;
+    let ph = (h * sy).round().max(1.0) as i32;
+    let ss: i32 = if sx >= 2.0 { 2 } else { 4 };
+    let hi_w = pw * ss;
+    let hi_h = ph * ss;
 
-    rounded_rect_path(cr, 0.0, 0.0, w, h, r);
-    let _ = cr.set_source(&grad);
-    let _ = cr.fill();
+    let Ok(mut hi_surf) = cairo::ImageSurface::create(cairo::Format::ARgb32, hi_w, hi_h) else {
+        cr.set_antialias(cairo::Antialias::Best);
+        draw(cr);
+        return;
+    };
+    {
+        let Ok(hi_cr) = cairo::Context::new(&hi_surf) else {
+            cr.set_antialias(cairo::Antialias::Best);
+            draw(cr);
+            return;
+        };
+        hi_cr.set_antialias(cairo::Antialias::Best);
+        hi_cr.scale(f64::from(ss) * sx, f64::from(ss) * sy);
+        draw(&hi_cr);
+    }
+    hi_surf.flush();
+    let hi_stride = hi_surf.stride() as usize;
+    let Ok(hi_data) = hi_surf.data() else {
+        cr.set_antialias(cairo::Antialias::Best);
+        draw(cr);
+        return;
+    };
+    let Ok(mut out_surf) = cairo::ImageSurface::create(cairo::Format::ARgb32, pw, ph) else {
+        cr.set_antialias(cairo::Antialias::Best);
+        draw(cr);
+        return;
+    };
+    let out_stride = out_surf.stride() as usize;
+    {
+        let Ok(mut out_data) = out_surf.data() else {
+            cr.set_antialias(cairo::Antialias::Best);
+            draw(cr);
+            return;
+        };
+        let ss_u = ss as usize;
+        let area = (ss_u * ss_u) as u32;
+        let half = area / 2;
+        for y in 0..ph as usize {
+            let by = y * ss_u;
+            let dst_row = y * out_stride;
+            for x in 0..pw as usize {
+                let bx = x * ss_u;
+                let (mut c0, mut c1, mut c2, mut c3) = (0u32, 0u32, 0u32, 0u32);
+                for dy in 0..ss_u {
+                    let row_off = (by + dy) * hi_stride + bx * 4;
+                    for dx in 0..ss_u {
+                        let off = row_off + dx * 4;
+                        c0 += u32::from(hi_data[off]);
+                        c1 += u32::from(hi_data[off + 1]);
+                        c2 += u32::from(hi_data[off + 2]);
+                        c3 += u32::from(hi_data[off + 3]);
+                    }
+                }
+                let dst = dst_row + x * 4;
+                out_data[dst] = ((c0 + half) / area) as u8;
+                out_data[dst + 1] = ((c1 + half) / area) as u8;
+                out_data[dst + 2] = ((c2 + half) / area) as u8;
+                out_data[dst + 3] = ((c3 + half) / area) as u8;
+            }
+        }
+    }
+    out_surf.mark_dirty();
+    out_surf.set_device_scale(sx, sy);
 
-    // Subtle specular hairline border
-    rounded_rect_path(cr, 0.5, 0.5, w - 1.0, h - 1.0, (r - 0.5).max(4.0));
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
-
-    let inner = (w.min(h) * 0.64).round();
-    let ox = ((w - inner) * 0.5).round();
-    let oy = ((h - inner) * 0.5).round();
     let _ = cr.save();
-    cr.translate(ox, oy);
-    draw_module_vector_icon(cr, inner, inner, module, (1.0, 1.0, 1.0, 0.98));
+    let _ = cr.set_source_surface(&out_surf, 0.0, 0.0);
+    cr.source().set_filter(cairo::Filter::Nearest);
+    let _ = cr.paint();
     let _ = cr.restore();
 }
 
-/// Draws a crisp circular Pin / Unpin toggle button (`Antialias::Best`).
+/// Draws a sleek 4× supersampled rounded-square macOS/iOS app icon badge with a crisp white vector glyph inside.
+pub fn draw_module_badge_tile(cr: &cairo::Context, w: f64, h: f64, module: NotchModule) {
+    draw_supersampled_4x(cr, w, h, |hi| {
+        draw_module_badge_tile_raw(hi, w, h, module);
+    });
+}
+
+fn draw_module_badge_tile_raw(cr: &cairo::Context, w: f64, h: f64, module: NotchModule) {
+    cr.set_antialias(cairo::Antialias::Best);
+    let pad = 1.0;
+    let bw = (w - pad * 2.0).max(12.0);
+    let bh = (h - pad * 2.0).max(12.0);
+    let r = (bw.min(bh) * 0.30).clamp(6.5, 11.0);
+    let (c0, c1, c2, dark_fg) = module_badge_gradient(module);
+
+    // Rich 3-stop diagonal bottom-left -> top-right gradient (Apple / visionOS app tile)
+    let grad = cairo::LinearGradient::new(pad, pad + bh, pad + bw, pad);
+    grad.add_color_stop_rgba(0.0, c0.r, c0.g, c0.b, 1.0);
+    grad.add_color_stop_rgba(0.50, c1.r, c1.g, c1.b, 1.0);
+    grad.add_color_stop_rgba(1.0, c2.r, c2.g, c2.b, 1.0);
+
+    rounded_rect_path(cr, pad, pad, bw, bh, r);
+    let _ = cr.set_source(&grad);
+    let _ = cr.fill();
+
+    // Crisp specular glass rim (`border-white/30` or `border-white/40`)
+    let rim = cairo::LinearGradient::new(pad, pad, pad, pad + bh);
+    let top_rim = if dark_fg { 0.48 } else { 0.36 };
+    rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, top_rim);
+    rim.add_color_stop_rgba(0.50, 1.0, 1.0, 1.0, 0.14);
+    rim.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.20);
+    rounded_rect_path(cr, pad + 0.5, pad + 0.5, bw - 1.0, bh - 1.0, (r - 0.5).max(5.0));
+    let _ = cr.set_source(&rim);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    let inner = bw.min(bh) * 0.62;
+    let ox = (w - inner) * 0.5;
+    let oy = (h - inner) * 0.5;
+    if dark_fg {
+        // High-contrast deep ink glyph with subtle specular drop on bright amber/cyan/teal tiles
+        let _ = cr.save();
+        cr.translate(ox, oy + 0.55);
+        draw_module_vector_icon_raw(cr, inner, inner, module, (1.0, 1.0, 1.0, 0.34));
+        let _ = cr.restore();
+
+        let _ = cr.save();
+        cr.translate(ox, oy);
+        draw_module_vector_icon_raw(cr, inner, inner, module, (0.03, 0.05, 0.11, 0.96));
+        let _ = cr.restore();
+    } else {
+        // Pure white glyph with crisp optical shadow on rich jewel-tone tiles
+        let _ = cr.save();
+        cr.translate(ox, oy + 0.65);
+        draw_module_vector_icon_raw(cr, inner, inner, module, (0.0, 0.0, 0.0, 0.30));
+        let _ = cr.restore();
+
+        let _ = cr.save();
+        cr.translate(ox, oy);
+        draw_module_vector_icon_raw(cr, inner, inner, module, (1.0, 1.0, 1.0, 0.99));
+        let _ = cr.restore();
+    }
+}
+
+/// Draws a crisp 4× supersampled circular Pin / Unpin toggle button.
 pub fn draw_round_pin_button(
     cr: &cairo::Context,
     w: f64,
@@ -1740,49 +1929,88 @@ pub fn draw_round_pin_button(
     hovered: bool,
     accent: Rgb,
 ) {
+    draw_supersampled_4x(cr, w, h, |hi| {
+        draw_round_pin_button_raw(hi, w, h, pinned, hovered, accent, false);
+    });
+}
+
+/// Draws a crisp 4× supersampled translucent Liquid Glass circular Pin button.
+pub fn draw_round_pin_button_glass(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    pinned: bool,
+    hovered: bool,
+    accent: Rgb,
+) {
+    draw_supersampled_4x(cr, w, h, |hi| {
+        draw_round_pin_button_raw(hi, w, h, pinned, hovered, accent, true);
+    });
+}
+
+fn draw_round_pin_button_raw(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    pinned: bool,
+    hovered: bool,
+    _accent: Rgb,
+    liquid_glass: bool,
+) {
     cr.set_antialias(cairo::Antialias::Best);
     let cx = w * 0.5;
     let cy = h * 0.5;
-    let r = (w.min(h) * 0.5 - 0.5).max(8.0);
+    let r = (w.min(h) * 0.5 - 1.0).max(7.0);
 
     cr.new_sub_path();
     cr.arc(cx, cy, r, 0.0, TAU);
     if pinned {
-        let boost = if hovered { 1.12 } else { 1.0 };
-        cr.set_source_rgba(
-            (accent.r * boost).min(1.0),
-            (accent.g * boost).min(1.0),
-            (accent.b * boost).min(1.0),
-            1.0,
-        );
-        let _ = cr.fill();
-    } else {
-        let v = if hovered { 0.25 } else { 0.18 };
-        cr.set_source_rgba(v, v, v + 0.015, 1.0);
+        // Subdued glowing emerald pill matching `.pin-active`
+        cr.set_source_rgba(0.133, 0.773, 0.369, if hovered { 0.30 } else { 0.20 });
         let _ = cr.fill();
 
         cr.new_sub_path();
         cr.arc(cx, cy, r - 0.5, 0.0, TAU);
-        cr.set_source_rgba(1.0, 1.0, 1.0, if hovered { 0.20 } else { 0.10 });
+        cr.set_source_rgba(0.290, 0.871, 0.502, if hovered { 0.85 } else { 0.62 });
+        cr.set_line_width(1.1);
+        let _ = cr.stroke();
+    } else if liquid_glass {
+        cr.set_source_rgba(1.0, 1.0, 1.0, if hovered { 0.24 } else { 0.10 });
+        let _ = cr.fill();
+
+        cr.new_sub_path();
+        cr.arc(cx, cy, r - 0.5, 0.0, TAU);
+        cr.set_source_rgba(1.0, 1.0, 1.0, if hovered { 0.42 } else { 0.22 });
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    } else {
+        cr.set_source_rgba(1.0, 1.0, 1.0, if hovered { 0.14 } else { 0.06 });
+        let _ = cr.fill();
+
+        cr.new_sub_path();
+        cr.arc(cx, cy, r - 0.5, 0.0, TAU);
+        cr.set_source_rgba(1.0, 1.0, 1.0, if hovered { 0.32 } else { 0.15 });
         cr.set_line_width(1.0);
         let _ = cr.stroke();
     }
 
-    let fg = if pinned || hovered {
-        (1.0, 1.0, 1.0, 0.98)
+    let fg = if pinned {
+        (0.431, 0.906, 0.718, 1.0) // emerald-300 / emerald-400 crisp glow
+    } else if hovered {
+        (0.97, 0.98, 1.0, 0.98)
     } else {
-        (0.72, 0.72, 0.75, 0.95)
+        (0.75, 0.80, 0.86, 0.90)
     };
-    let inner = (w.min(h) * 0.64).round();
-    let ox = ((w - inner) * 0.5).round();
-    let oy = ((h - inner) * 0.5).round();
+    let inner = w.min(h) * 0.56;
+    let ox = (w - inner) * 0.5;
+    let oy = (h - inner) * 0.5;
     let _ = cr.save();
     cr.translate(ox, oy);
-    draw_ui_vector_icon(cr, inner, inner, UiVectorIcon::Pin { pinned }, fg);
+    draw_ui_vector_icon_raw(cr, inner, inner, UiVectorIcon::Pin { pinned }, fg);
     let _ = cr.restore();
 }
 
-/// Draws a crisp circular icon button (e.g. Close `×`, Check `✓`, Remove badge).
+/// Draws a crisp 4× supersampled circular icon button (e.g. Close `×`, Check `✓`, Remove badge).
 pub fn draw_round_circle_button(
     cr: &cairo::Context,
     w: f64,
@@ -1791,28 +2019,41 @@ pub fn draw_round_circle_button(
     fg: (f64, f64, f64, f64),
     icon: UiVectorIcon,
 ) {
-    cr.set_antialias(cairo::Antialias::Best);
-    let cx = w * 0.5;
-    let cy = h * 0.5;
-    let r = (w.min(h) * 0.5 - 0.5).max(6.0);
+    draw_supersampled_4x(cr, w, h, |hi| {
+        hi.set_antialias(cairo::Antialias::Best);
+        let cx = w * 0.5;
+        let cy = h * 0.5;
+        let r = (w.min(h) * 0.5 - 1.0).max(6.0);
 
-    cr.new_sub_path();
-    cr.arc(cx, cy, r, 0.0, TAU);
-    cr.set_source_rgba(bg.0, bg.1, bg.2, bg.3);
-    let _ = cr.fill();
+        hi.new_sub_path();
+        hi.arc(cx, cy, r, 0.0, TAU);
+        hi.set_source_rgba(bg.0, bg.1, bg.2, bg.3);
+        let _ = hi.fill();
 
-    let inner = (w.min(h) * 0.62).round();
-    let ox = ((w - inner) * 0.5).round();
-    let oy = ((h - inner) * 0.5).round();
-    let _ = cr.save();
-    cr.translate(ox, oy);
-    draw_ui_vector_icon(cr, inner, inner, icon, fg);
-    let _ = cr.restore();
+        let inner = w.min(h) * 0.58;
+        let ox = (w - inner) * 0.5;
+        let oy = (h - inner) * 0.5;
+        let _ = hi.save();
+        hi.translate(ox, oy);
+        draw_ui_vector_icon_raw(hi, inner, inner, icon, fg);
+        let _ = hi.restore();
+    });
 }
 
-/// Draws razor-sharp anti-aliased SF-style vector glyphs for all 13 `NotchModule`s.
-/// Engineered for 1× (`1920×1080`) clarity: fills ~80% of the canvas with bold silhouettes & clean gaps.
+/// Draws razor-sharp 4× supersampled SF-style vector glyphs for all 13 `NotchModule`s.
 pub fn draw_module_vector_icon(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    module: NotchModule,
+    rgba: (f64, f64, f64, f64),
+) {
+    draw_supersampled_4x(cr, w, h, |hi| {
+        draw_module_vector_icon_raw(hi, w, h, module, rgba);
+    });
+}
+
+fn draw_module_vector_icon_raw(
     cr: &cairo::Context,
     w: f64,
     h: f64,
@@ -1826,93 +2067,140 @@ pub fn draw_module_vector_icon(
 
     let cx = w * 0.5;
     let cy = h * 0.5;
-    // Scale onto a 16-unit icon grid so coordinates in [-6.5, +6.5] fill ~81% of `w × h`!
     let s = (w.min(h) / 16.0).clamp(0.75, 2.5);
-    let lw = (1.55 * s).clamp(1.4, 2.8);
+    let lw = (1.50 * s).clamp(1.35, 2.6);
     cr.set_line_width(lw);
 
     match module {
         NotchModule::Home => {
-            // Bold SF-style filled house with crisp arched roof & bottom cutout door
+            // Smooth SF-style filled house with arched roof peak and cleanly knocked-out doorway
+            cr.push_group();
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            cr.set_line_join(cairo::LineJoin::Round);
+            cr.set_line_width(1.1 * s);
             cr.new_sub_path();
-            cr.move_to(cx, cy - 6.2 * s);
-            cr.line_to(cx + 6.4 * s, cy - 0.4 * s);
-            cr.line_to(cx + 4.8 * s, cy - 0.4 * s);
-            cr.line_to(cx + 4.8 * s, cy + 5.6 * s);
-            cr.line_to(cx + 1.5 * s, cy + 5.6 * s);
-            cr.line_to(cx + 1.5 * s, cy + 1.6 * s);
-            cr.line_to(cx - 1.5 * s, cy + 1.6 * s);
-            cr.line_to(cx - 1.5 * s, cy + 5.6 * s);
-            cr.line_to(cx - 4.8 * s, cy + 5.6 * s);
-            cr.line_to(cx - 4.8 * s, cy - 0.4 * s);
-            cr.line_to(cx - 6.4 * s, cy - 0.4 * s);
+            cr.move_to(cx, cy - 5.9 * s);
+            cr.line_to(cx + 6.0 * s, cy - 0.5 * s);
+            cr.line_to(cx + 4.6 * s, cy - 0.5 * s);
+            cr.line_to(cx + 4.6 * s, cy + 5.2 * s);
+            cr.line_to(cx - 4.6 * s, cy + 5.2 * s);
+            cr.line_to(cx - 4.6 * s, cy - 0.5 * s);
+            cr.line_to(cx - 6.0 * s, cy - 0.5 * s);
             cr.close_path();
+            let _ = cr.fill_preserve();
+            let _ = cr.stroke();
+
+            cr.set_operator(cairo::Operator::DestOut);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+            rounded_rect_path(cr, cx - 1.65 * s, cy + 1.1 * s, 3.3 * s, 5.2 * s, 1.45 * s);
             let _ = cr.fill();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
         }
         NotchModule::Media => {
-            // Bold Apple Music double eighth-note silhouette
+            // Classic Apple Music double eighth-note with smooth tilted oval noteheads
+            cr.set_line_join(cairo::LineJoin::Round);
+            cr.set_line_width(0.8 * s);
             cr.new_sub_path();
-            cr.move_to(cx - 2.4 * s, cy - 4.8 * s);
-            cr.line_to(cx + 5.4 * s, cy - 6.4 * s);
-            cr.line_to(cx + 5.4 * s, cy - 3.6 * s);
-            cr.line_to(cx - 2.4 * s, cy - 2.0 * s);
+            cr.move_to(cx - 1.9 * s, cy - 4.6 * s);
+            cr.line_to(cx + 5.2 * s, cy - 6.0 * s);
+            cr.line_to(cx + 5.2 * s, cy - 3.4 * s);
+            cr.line_to(cx - 1.9 * s, cy - 2.0 * s);
             cr.close_path();
-            let _ = cr.fill();
-
-            cr.set_line_width((1.7 * s).max(1.6));
-            cr.move_to(cx - 1.6 * s, cy - 3.6 * s);
-            cr.line_to(cx - 1.6 * s, cy + 4.2 * s);
-            cr.move_to(cx + 4.6 * s, cy - 5.0 * s);
-            cr.line_to(cx + 4.6 * s, cy + 2.8 * s);
+            let _ = cr.fill_preserve();
             let _ = cr.stroke();
 
-            cr.new_sub_path();
-            cr.arc(cx - 3.6 * s, cy + 4.4 * s, 2.2 * s, 0.0, TAU);
-            let _ = cr.fill();
-            cr.new_sub_path();
-            cr.arc(cx + 2.6 * s, cy + 3.0 * s, 2.2 * s, 0.0, TAU);
-            let _ = cr.fill();
+            cr.set_line_width((1.65 * s).max(1.5));
+            cr.move_to(cx - 1.5 * s, cy - 3.6 * s);
+            cr.line_to(cx - 1.5 * s, cy + 3.9 * s);
+            cr.move_to(cx + 4.8 * s, cy - 5.0 * s);
+            cr.line_to(cx + 4.8 * s, cy + 2.6 * s);
+            let _ = cr.stroke();
+
+            for (nx, ny) in [(cx - 3.5 * s, cy + 4.2 * s), (cx + 2.8 * s, cy + 2.9 * s)] {
+                let _ = cr.save();
+                cr.translate(nx, ny);
+                cr.rotate(-0.32);
+                cr.scale(1.18, 0.88);
+                cr.new_sub_path();
+                cr.arc(0.0, 0.0, 2.05 * s, 0.0, TAU);
+                let _ = cr.fill();
+                let _ = cr.restore();
+            }
         }
         NotchModule::Timer => {
-            // Crisp stopwatch ring + top crown + bold dial hands
-            cr.set_line_width((1.65 * s).max(1.55));
+            // Smooth SF stopwatch: crisp ring + top crown + side button + bold hands + center dot
+            cr.set_line_width((1.55 * s).max(1.45));
             cr.new_sub_path();
-            cr.arc(cx, cy + 1.0 * s, 5.2 * s, 0.0, TAU);
+            cr.arc(cx, cy + 1.0 * s, 5.1 * s, 0.0, TAU);
             let _ = cr.stroke();
-            rounded_rect_path(cr, cx - 2.2 * s, cy - 6.6 * s, 4.4 * s, 1.7 * s, 0.85 * s);
+
+            rounded_rect_path(cr, cx - 2.1 * s, cy - 6.4 * s, 4.2 * s, 1.55 * s, 0.78 * s);
             let _ = cr.fill();
-            cr.move_to(cx, cy + 1.0 * s);
-            cr.line_to(cx, cy - 1.8 * s);
-            cr.move_to(cx, cy + 1.0 * s);
-            cr.line_to(cx + 2.4 * s, cy + 1.0 * s);
+            cr.move_to(cx, cy - 5.4 * s);
+            cr.line_to(cx, cy - 4.1 * s);
             let _ = cr.stroke();
+
+            // 45° side pusher
+            cr.set_line_width((1.35 * s).max(1.25));
+            cr.move_to(cx + 3.6 * s, cy - 2.6 * s);
+            cr.line_to(cx + 4.6 * s, cy - 3.6 * s);
+            let _ = cr.stroke();
+
+            // Hands
+            cr.set_line_width((1.50 * s).max(1.4));
+            cr.move_to(cx, cy + 1.0 * s);
+            cr.line_to(cx, cy - 1.9 * s);
+            cr.move_to(cx, cy + 1.0 * s);
+            cr.line_to(cx + 2.3 * s, cy + 1.0 * s);
+            let _ = cr.stroke();
+
+            cr.new_sub_path();
+            cr.arc(cx, cy + 1.0 * s, 0.9 * s, 0.0, TAU);
+            let _ = cr.fill();
         }
         NotchModule::Clipboard => {
-            // Crisp rounded clipboard with bold top clasp & two clean lines
-            rounded_rect_path(cr, cx - 4.8 * s, cy - 4.4 * s, 9.6 * s, 10.6 * s, 2.0 * s);
+            // Smooth SF clipboard with separated pill clasp and crisp text bars
+            cr.push_group();
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            cr.set_line_width((1.45 * s).max(1.35));
+            rounded_rect_path(cr, cx - 4.7 * s, cy - 4.3 * s, 9.4 * s, 10.3 * s, 2.0 * s);
             let _ = cr.stroke();
-            rounded_rect_path(cr, cx - 2.6 * s, cy - 6.3 * s, 5.2 * s, 3.0 * s, 1.3 * s);
+
+            // Clear small slot under top clasp so clasp never merges messily into top border
+            cr.set_operator(cairo::Operator::DestOut);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+            rounded_rect_path(cr, cx - 2.9 * s, cy - 6.2 * s, 5.8 * s, 3.2 * s, 1.4 * s);
             let _ = cr.fill();
-            cr.set_line_width((1.45 * s).max(1.4));
-            cr.move_to(cx - 2.2 * s, cy + 0.2 * s);
-            cr.line_to(cx + 2.2 * s, cy + 0.2 * s);
-            cr.move_to(cx - 2.2 * s, cy + 3.2 * s);
-            cr.line_to(cx + 1.2 * s, cy + 3.2 * s);
+
+            cr.set_operator(cairo::Operator::Over);
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            rounded_rect_path(cr, cx - 2.35 * s, cy - 6.0 * s, 4.7 * s, 2.5 * s, 1.2 * s);
+            let _ = cr.fill();
+
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_width((1.35 * s).max(1.25));
+            cr.move_to(cx - 2.1 * s, cy + 0.1 * s);
+            cr.line_to(cx + 2.1 * s, cy + 0.1 * s);
+            cr.move_to(cx - 2.1 * s, cy + 2.9 * s);
+            cr.line_to(cx + 1.1 * s, cy + 2.9 * s);
             let _ = cr.stroke();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
         }
         NotchModule::Files => {
-            // Bold SF-style filled rounded folder silhouette (razor sharp at 16px!)
-            let r = 1.6 * s;
-            let left = cx - 6.2 * s;
-            let right = cx + 6.2 * s;
-            let top = cy - 4.8 * s;
+            // Smooth macOS Finder folder with gently rounded tab & clean silhouette
+            let r = 1.65 * s;
+            let left = cx - 6.0 * s;
+            let right = cx + 6.0 * s;
+            let top = cy - 4.6 * s;
             let tab_y = cy - 2.4 * s;
-            let bot = cy + 5.0 * s;
+            let bot = cy + 4.9 * s;
             cr.new_sub_path();
             cr.move_to(left, top + r);
             cr.arc(left + r, top + r, r, PI, 1.5 * PI);
-            cr.line_to(cx - 1.5 * s, top);
-            cr.line_to(cx + 0.4 * s, tab_y);
+            cr.line_to(cx - 1.6 * s, top);
+            cr.curve_to(cx - 0.5 * s, top, cx - 0.1 * s, tab_y, cx + 1.0 * s, tab_y);
             cr.line_to(right - r, tab_y);
             cr.arc(right - r, tab_y + r, r, -0.5 * PI, 0.0);
             cr.line_to(right, bot - r);
@@ -1923,101 +2211,190 @@ pub fn draw_module_vector_icon(
             let _ = cr.fill();
         }
         NotchModule::Notes => {
-            // Crisp rounded notepad + bold diagonal pencil
-            rounded_rect_path(cr, cx - 5.4 * s, cy - 4.8 * s, 9.8 * s, 10.4 * s, 2.0 * s);
+            // Crisp Phosphor-bold `note-pencil` icon: rounded open note pad + clean diagonal pencil
+            cr.set_line_width((1.48 * s).max(1.35));
+            cr.new_sub_path();
+            cr.move_to(cx - 0.4 * s, cy - 5.1 * s);
+            cr.line_to(cx - 3.6 * s, cy - 5.1 * s);
+            cr.arc_negative(cx - 3.6 * s, cy - 3.4 * s, 1.7 * s, -0.5 * PI, PI);
+            cr.line_to(cx - 5.3 * s, cy + 3.4 * s);
+            cr.arc_negative(cx - 3.6 * s, cy + 3.4 * s, 1.7 * s, PI, 0.5 * PI);
+            cr.line_to(cx + 3.4 * s, cy + 5.1 * s);
+            cr.arc_negative(cx + 3.4 * s, cy + 3.4 * s, 1.7 * s, 0.5 * PI, 0.0);
+            cr.line_to(cx + 5.1 * s, cy + 0.4 * s);
             let _ = cr.stroke();
-            cr.set_line_width((1.8 * s).max(1.7));
-            cr.move_to(cx - 1.0 * s, cy + 1.6 * s);
-            cr.line_to(cx + 5.4 * s, cy - 4.8 * s);
+
+            // Bold diagonal pencil editing the top-right corner
+            cr.new_sub_path();
+            cr.move_to(cx - 1.1 * s, cy + 1.1 * s);
+            cr.line_to(cx - 0.5 * s, cy - 1.6 * s);
+            cr.line_to(cx + 3.7 * s, cy - 5.8 * s);
+            cr.line_to(cx + 5.8 * s, cy - 3.7 * s);
+            cr.line_to(cx + 1.6 * s, cy + 0.5 * s);
+            cr.close_path();
+            let _ = cr.fill_preserve();
+            cr.set_line_width((0.9 * s).max(0.85));
             let _ = cr.stroke();
         }
         NotchModule::Calendar => {
-            // Crisp calendar frame + solid top bar + date dots
-            rounded_rect_path(cr, cx - 5.4 * s, cy - 4.6 * s, 10.8 * s, 10.4 * s, 2.0 * s);
+            // Clipped Apple Calendar glyph: seamless top header band + 2 top posts + clean 2×2 date tiles
+            let nx = cx - 5.2 * s;
+            let ny = cy - 4.4 * s;
+            let nw = 10.4 * s;
+            let nh = 9.9 * s;
+            let nr = 2.0 * s;
+
+            let _ = cr.save();
+            rounded_rect_path(cr, nx, ny, nw, nh, nr);
+            cr.clip();
+            cr.rectangle(nx, ny, nw, 3.2 * s);
+            let _ = cr.fill();
+            let _ = cr.restore();
+
+            cr.set_line_width((1.35 * s).max(1.25));
+            rounded_rect_path(cr, nx, ny, nw, nh, nr);
             let _ = cr.stroke();
-            rounded_rect_path(cr, cx - 5.2 * s, cy - 4.4 * s, 10.4 * s, 3.4 * s, 1.4 * s);
-            let _ = cr.fill();
-            cr.move_to(cx - 2.6 * s, cy - 6.2 * s);
-            cr.line_to(cx - 2.6 * s, cy - 3.6 * s);
-            cr.move_to(cx + 2.6 * s, cy - 6.2 * s);
-            cr.line_to(cx + 2.6 * s, cy - 3.6 * s);
+
+            // Top binding rings
+            cr.set_line_width((1.45 * s).max(1.35));
+            cr.move_to(cx - 2.5 * s, cy - 6.0 * s);
+            cr.line_to(cx - 2.5 * s, cy - 3.7 * s);
+            cr.move_to(cx + 2.5 * s, cy - 6.0 * s);
+            cr.line_to(cx + 2.5 * s, cy - 3.7 * s);
             let _ = cr.stroke();
-            cr.new_sub_path();
-            cr.arc(cx - 2.1 * s, cy + 2.2 * s, 1.15 * s, 0.0, TAU);
-            let _ = cr.fill();
-            cr.new_sub_path();
-            cr.arc(cx + 2.1 * s, cy + 2.2 * s, 1.15 * s, 0.0, TAU);
-            let _ = cr.fill();
+
+            // Crisp 2×2 rounded date tiles
+            let tile = 1.9 * s;
+            for (dx, dy) in [(-2.6, 0.4), (0.7, 0.4), (-2.6, 2.9), (0.7, 2.9)] {
+                rounded_rect_path(cr, cx + dx * s, cy + dy * s, tile, tile * 0.88, 0.55 * s);
+                let _ = cr.fill();
+            }
         }
         NotchModule::Tools => {
-            // Well-separated sleek horizontal control sliders with bold filled knobs
-            cr.set_line_width((1.6 * s).max(1.5));
-            cr.move_to(cx - 5.6 * s, cy - 3.2 * s);
-            cr.line_to(cx + 5.6 * s, cy - 3.2 * s);
-            cr.move_to(cx - 5.6 * s, cy + 3.2 * s);
-            cr.line_to(cx + 5.6 * s, cy + 3.2 * s);
+            // Sleek macOS Control Center / Quick Tools sliders with clean DestOut rings around knobs
+            cr.push_group();
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_width((1.55 * s).max(1.45));
+            cr.move_to(cx - 5.5 * s, cy - 3.0 * s);
+            cr.line_to(cx + 5.5 * s, cy - 3.0 * s);
+            cr.move_to(cx - 5.5 * s, cy + 3.0 * s);
+            cr.line_to(cx + 5.5 * s, cy + 3.0 * s);
             let _ = cr.stroke();
+
+            // Halo knockout so circular knobs separate cleanly from the rails
+            cr.set_operator(cairo::Operator::DestOut);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
             cr.new_sub_path();
-            cr.arc(cx - 1.8 * s, cy - 3.2 * s, 2.2 * s, 0.0, TAU);
+            cr.arc(cx - 1.9 * s, cy - 3.0 * s, 2.85 * s, 0.0, TAU);
             let _ = cr.fill();
             cr.new_sub_path();
-            cr.arc(cx + 2.0 * s, cy + 3.2 * s, 2.2 * s, 0.0, TAU);
+            cr.arc(cx + 1.9 * s, cy + 3.0 * s, 2.85 * s, 0.0, TAU);
             let _ = cr.fill();
+
+            cr.set_operator(cairo::Operator::Over);
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            cr.new_sub_path();
+            cr.arc(cx - 1.9 * s, cy - 3.0 * s, 2.05 * s, 0.0, TAU);
+            let _ = cr.fill();
+            cr.new_sub_path();
+            cr.arc(cx + 1.9 * s, cy + 3.0 * s, 2.05 * s, 0.0, TAU);
+            let _ = cr.fill();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
         }
         NotchModule::Stats => {
-            // Bold activity waveform pulse
-            cr.set_line_width((1.75 * s).max(1.65));
-            cr.new_sub_path();
-            cr.move_to(cx - 6.4 * s, cy + 0.6 * s);
-            cr.line_to(cx - 3.0 * s, cy + 0.6 * s);
-            cr.line_to(cx - 1.1 * s, cy - 4.8 * s);
-            cr.line_to(cx + 1.3 * s, cy + 4.8 * s);
-            cr.line_to(cx + 3.2 * s, cy + 0.6 * s);
-            cr.line_to(cx + 6.4 * s, cy + 0.6 * s);
-            let _ = cr.stroke();
+            // Clean Apple-style 3-bar ascending telemetry chart (crystal clear with zero jagged spikes!)
+            let bw = 2.6 * s;
+            let gap = 1.45 * s;
+            let total_w = bw * 3.0 + gap * 2.0;
+            let start_x = cx - total_w * 0.5;
+            let bot = cy + 5.2 * s;
+            let r = 1.05 * s;
+            for (i, height) in [4.6 * s, 7.6 * s, 10.6 * s].into_iter().enumerate() {
+                let bx = start_x + (i as f64) * (bw + gap);
+                rounded_rect_path(cr, bx, bot - height, bw, height, r);
+                let _ = cr.fill();
+            }
         }
         NotchModule::Battery => {
-            // Bold rounded battery + terminal nub + charge bar
-            rounded_rect_path(cr, cx - 6.2 * s, cy - 3.8 * s, 10.8 * s, 7.6 * s, 2.0 * s);
+            // Crisp Phosphor-bold `battery-charging`: rounded pill body + positive nub + centered bolt
+            cr.set_line_width((1.45 * s).max(1.35));
+            rounded_rect_path(cr, cx - 6.0 * s, cy - 3.8 * s, 10.4 * s, 7.6 * s, 2.1 * s);
             let _ = cr.stroke();
-            rounded_rect_path(cr, cx + 5.4 * s, cy - 1.7 * s, 1.8 * s, 3.4 * s, 0.9 * s);
+            rounded_rect_path(cr, cx + 5.1 * s, cy - 1.65 * s, 1.55 * s, 3.3 * s, 0.78 * s);
             let _ = cr.fill();
-            rounded_rect_path(cr, cx - 4.2 * s, cy - 1.8 * s, 6.6 * s, 3.6 * s, 1.0 * s);
+
+            // Sharp centered charging bolt inside the battery
+            cr.new_sub_path();
+            cr.move_to(cx - 0.1 * s, cy - 2.6 * s);
+            cr.line_to(cx - 2.6 * s, cy + 0.35 * s);
+            cr.line_to(cx - 0.6 * s, cy + 0.35 * s);
+            cr.line_to(cx - 1.4 * s, cy + 2.6 * s);
+            cr.line_to(cx + 1.3 * s, cy - 0.35 * s);
+            cr.line_to(cx - 0.7 * s, cy - 0.35 * s);
+            cr.close_path();
             let _ = cr.fill();
         }
         NotchModule::Awake => {
-            // Bold smooth crescent moon
+            // Smooth Phosphor-bold `moon-stars`: seamless crescent moon + twin 4-point sparkles
+            cr.push_group();
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
             cr.new_sub_path();
-            cr.arc(cx + 0.3 * s, cy, 5.4 * s, 0.22 * PI, 1.62 * PI);
-            cr.arc_negative(cx + 3.1 * s, cy - 1.8 * s, 4.4 * s, 1.48 * PI, 0.36 * PI);
-            cr.close_path();
-            let _ = cr.fill();
-        }
-        NotchModule::Hud => {
-            // Bold SF speaker cone + two well-spaced crisp sound waves
-            cr.new_sub_path();
-            cr.move_to(cx - 6.0 * s, cy - 2.2 * s);
-            cr.line_to(cx - 3.4 * s, cy - 2.2 * s);
-            cr.line_to(cx - 0.4 * s, cy - 5.0 * s);
-            cr.line_to(cx - 0.4 * s, cy + 5.0 * s);
-            cr.line_to(cx - 3.4 * s, cy + 2.2 * s);
-            cr.line_to(cx - 6.0 * s, cy + 2.2 * s);
-            cr.close_path();
+            cr.arc(cx - 0.7 * s, cy + 0.5 * s, 5.4 * s, 0.0, TAU);
             let _ = cr.fill();
 
-            cr.set_line_width((1.55 * s).max(1.5));
+            cr.set_operator(cairo::Operator::DestOut);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
             cr.new_sub_path();
-            cr.arc(cx + 0.2 * s, cy, 3.1 * s, -0.32 * PI, 0.32 * PI);
+            cr.arc(cx + 2.1 * s, cy - 1.7 * s, 4.55 * s, 0.0, TAU);
+            let _ = cr.fill();
+
+            // Crisp twin 4-point stars
+            cr.set_operator(cairo::Operator::Over);
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            for (sx, sy, sr) in [(cx + 3.4 * s, cy - 3.6 * s, 1.9 * s), (cx + 5.2 * s, cy - 0.6 * s, 1.25 * s)] {
+                cr.new_sub_path();
+                cr.move_to(sx, sy - sr);
+                cr.curve_to(sx, sy - sr * 0.2, sx + sr * 0.2, sy, sx + sr, sy);
+                cr.curve_to(sx + sr * 0.2, sy, sx, sy + sr * 0.2, sx, sy + sr);
+                cr.curve_to(sx, sy + sr * 0.2, sx - sr * 0.2, sy, sx - sr, sy);
+                cr.curve_to(sx - sr * 0.2, sy, sx, sy - sr * 0.2, sx, sy - sr);
+                cr.close_path();
+                let _ = cr.fill();
+            }
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+        }
+        NotchModule::Hud => {
+            // Smooth SF speaker silhouette with rounded back + two evenly spaced wave arcs
+            cr.set_line_join(cairo::LineJoin::Round);
+            cr.set_line_width(0.85 * s);
+            cr.new_sub_path();
+            cr.move_to(cx - 5.6 * s, cy - 2.0 * s);
+            cr.line_to(cx - 3.3 * s, cy - 2.0 * s);
+            cr.line_to(cx - 0.5 * s, cy - 4.7 * s);
+            cr.line_to(cx - 0.5 * s, cy + 4.7 * s);
+            cr.line_to(cx - 3.3 * s, cy + 2.0 * s);
+            cr.line_to(cx - 5.6 * s, cy + 2.0 * s);
+            cr.close_path();
+            let _ = cr.fill_preserve();
+            let _ = cr.stroke();
+
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_width((1.45 * s).max(1.35));
+            cr.new_sub_path();
+            cr.arc(cx + 0.3 * s, cy, 3.0 * s, -0.32 * PI, 0.32 * PI);
             let _ = cr.stroke();
             cr.new_sub_path();
-            cr.arc(cx + 0.2 * s, cy, 5.7 * s, -0.34 * PI, 0.34 * PI);
+            cr.arc(cx + 0.3 * s, cy, 5.4 * s, -0.34 * PI, 0.34 * PI);
             let _ = cr.stroke();
         }
         NotchModule::Store => {
-            // Bold 2×2 filled rounded squircle grid (crystal clear at 16px—zero 1px holes!)
-            let box_s = 4.6 * s;
-            let gap = 2.2 * s;
-            let r = 1.4 * s;
+            // Crisp symmetric 2×2 Apple squircle grid (4× supersampled for glass-smooth corners)
+            let box_s = 4.7 * s;
+            let gap = 2.0 * s;
+            let r = 1.45 * s;
             for (dx, dy) in [
                 (-gap * 0.5 - box_s, -gap * 0.5 - box_s),
                 (gap * 0.5, -gap * 0.5 - box_s),
@@ -2031,8 +2408,20 @@ pub fn draw_module_vector_icon(
     }
 }
 
-/// Draws crisp anti-aliased UI glyphs (`Pin`, `Close`, `Check`, `Plus`, `Screenshot`, `Record`, file icons).
+/// Draws crisp 4× supersampled UI glyphs (`Pin`, `Close`, `Check`, `Plus`, `Screenshot`, `Record`, file icons).
 pub fn draw_ui_vector_icon(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    kind: UiVectorIcon,
+    rgba: (f64, f64, f64, f64),
+) {
+    draw_supersampled_4x(cr, w, h, |hi| {
+        draw_ui_vector_icon_raw(hi, w, h, kind, rgba);
+    });
+}
+
+fn draw_ui_vector_icon_raw(
     cr: &cairo::Context,
     w: f64,
     h: f64,
@@ -2047,34 +2436,44 @@ pub fn draw_ui_vector_icon(
     let cx = w * 0.5;
     let cy = h * 0.5;
     let s = (w.min(h) / 16.0).clamp(0.70, 2.6);
-    let lw = (1.65 * s).clamp(1.45, 3.0);
+    let lw = (1.55 * s).clamp(1.35, 2.8);
     cr.set_line_width(lw);
 
     match kind {
         UiVectorIcon::Pin { pinned } => {
-            // Clean 45°-angled macOS/iOS pushpin!
+            // Crisp Phosphor pushpin: 45° rotated solid emerald when pinned, clean upright outline when unpinned
             let _ = cr.save();
             cr.translate(cx, cy);
-            cr.rotate(PI * 0.22);
-            rounded_rect_path(cr, -3.2 * s, -5.6 * s, 6.4 * s, 2.2 * s, 1.0 * s);
             if pinned {
-                let _ = cr.fill();
-            } else {
-                let _ = cr.stroke();
+                cr.rotate(PI * 0.25);
             }
+            let alpha = if pinned { rgba.3 } else { rgba.3 * 0.90 };
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, alpha);
+
+            // Top cap pill
+            rounded_rect_path(cr, -3.1 * s, -5.6 * s, 6.2 * s, 2.0 * s, 1.0 * s);
+            let _ = cr.fill();
+
+            // Smooth tapered pin body + flange
             cr.new_sub_path();
-            cr.move_to(-2.1 * s, -3.4 * s);
-            cr.line_to(-3.6 * s, 1.0 * s);
-            cr.line_to(3.6 * s, 1.0 * s);
-            cr.line_to(2.1 * s, -3.4 * s);
+            cr.move_to(-1.9 * s, -3.7 * s);
+            cr.line_to(1.9 * s, -3.7 * s);
+            cr.line_to(2.3 * s, -0.3 * s);
+            cr.line_to(3.8 * s, 1.2 * s);
+            cr.line_to(-3.8 * s, 1.2 * s);
+            cr.line_to(-2.3 * s, -0.3 * s);
             cr.close_path();
             if pinned {
                 let _ = cr.fill();
             } else {
+                cr.set_line_width((1.35 * s).max(1.2));
                 let _ = cr.stroke();
             }
+
+            // Sharp pin needle
+            cr.set_line_width((1.55 * s).max(1.35));
             cr.move_to(0.0, 1.2 * s);
-            cr.line_to(0.0, 5.8 * s);
+            cr.line_to(0.0, 5.7 * s);
             let _ = cr.stroke();
             let _ = cr.restore();
         }
@@ -2087,7 +2486,7 @@ pub fn draw_ui_vector_icon(
             let _ = cr.stroke();
         }
         UiVectorIcon::Check => {
-            cr.set_line_width((2.0 * s).max(1.8));
+            cr.set_line_width((1.9 * s).max(1.7));
             cr.new_sub_path();
             cr.move_to(cx - 4.4 * s, cy + 0.2 * s);
             cr.line_to(cx - 1.1 * s, cy + 3.6 * s);
@@ -2113,9 +2512,9 @@ pub fn draw_ui_vector_icon(
             let _ = cr.stroke();
         }
         UiVectorIcon::Volume { muted } => {
-            draw_module_vector_icon(cr, w, h, NotchModule::Hud, rgba);
+            draw_module_vector_icon_raw(cr, w, h, NotchModule::Hud, rgba);
             if muted {
-                cr.set_line_width((1.8 * s).max(1.6));
+                cr.set_line_width((1.75 * s).max(1.55));
                 cr.move_to(cx - 5.2 * s, cy - 5.2 * s);
                 cr.line_to(cx + 5.2 * s, cy + 5.2 * s);
                 let _ = cr.stroke();
@@ -2126,7 +2525,7 @@ pub fn draw_ui_vector_icon(
             cr.new_sub_path();
             cr.arc(cx, cy, 3.0 * s, 0.0, TAU);
             let _ = cr.fill();
-            cr.set_line_width((1.55 * s).max(1.5));
+            cr.set_line_width((1.50 * s).max(1.4));
             for k in 0..8 {
                 let a = (k as f64) * (TAU / 8.0);
                 cr.move_to(cx + a.cos() * 4.8 * s, cy + a.sin() * 4.8 * s);
@@ -2154,7 +2553,7 @@ pub fn draw_ui_vector_icon(
             let _ = cr.fill();
         }
         UiVectorIcon::Folder => {
-            draw_module_vector_icon(cr, w, h, NotchModule::Files, rgba);
+            draw_module_vector_icon_raw(cr, w, h, NotchModule::Files, rgba);
         }
         UiVectorIcon::ImageFile => {
             rounded_rect_path(cr, cx - 5.6 * s, cy - 5.0 * s, 11.2 * s, 10.0 * s, 2.0 * s);
@@ -2334,5 +2733,43 @@ mod tests {
         drop(cr_gpu);
         let data = surf_gpu.data().unwrap();
         assert!(data.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn supersampled_module_badges_and_pins_have_smooth_anti_aliased_edges() {
+        for &m in NotchModule::ALL_MODULES {
+            let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, 32, 32).unwrap();
+            {
+                let cr = cairo::Context::new(&surf).unwrap();
+                draw_module_badge_tile(&cr, 32.0, 32.0, m);
+            }
+            surf.flush();
+            let data = surf.data().unwrap();
+            let mut intermediate_alpha = 0usize;
+            let mut opaque_pixels = 0usize;
+            for px in data.chunks_exact(4) {
+                let a = px[3];
+                if a > 10 && a < 245 {
+                    intermediate_alpha += 1;
+                } else if a >= 245 {
+                    opaque_pixels += 1;
+                }
+            }
+            assert!(
+                opaque_pixels > 500 && intermediate_alpha >= 16,
+                "module {m:?} badge should have crisp body and smooth anti-aliased corner fringe \
+                 (opaque={opaque_pixels}, aa={intermediate_alpha})"
+            );
+        }
+
+        let mut pin_surf = cairo::ImageSurface::create(cairo::Format::ARgb32, 26, 26).unwrap();
+        {
+            let cr = cairo::Context::new(&pin_surf).unwrap();
+            draw_round_pin_button_glass(&cr, 26.0, 26.0, false, false, Rgb::from_hex("#0A84FF"));
+        }
+        pin_surf.flush();
+        let data = pin_surf.data().unwrap();
+        let aa_count = data.chunks_exact(4).filter(|px| px[3] > 5 && px[3] < 245).count();
+        assert!(aa_count >= 24, "pin button should render smooth anti-aliased circle (aa={aa_count})");
     }
 }

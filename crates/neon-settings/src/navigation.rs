@@ -13,7 +13,7 @@ pub struct CategoryDef {
     pub keywords: &'static str,
 }
 
-/// Main scrollable sidebar categories (11 working sections; `about` is pinned at the bottom).
+/// Main scrollable sidebar categories (14 working sections; `about` is pinned at the bottom).
 pub const SIDEBAR_CATEGORIES: &[CategoryDef] = &[
     // Group 0: Connectivity
     CategoryDef {
@@ -45,13 +45,40 @@ pub const SIDEBAR_CATEGORIES: &[CategoryDef] = &[
         keywords: "theme dark light auto accent color wallpaper icon gtk cursor pointer font blur contrast",
     },
     CategoryDef {
-        id: "dock",
-        title: "Desktop & Dock",
-        description: "Floating dock, top bar, window behavior, focus, snap gap, and compositor animations.",
+        id: "desktop",
+        title: "Desktop",
+        description: "Desktop icons, top bar visibility, smart hide, opacity, clock, and workspaces button.",
         icon: "user-desktop-symbolic",
+        badge_class: "nav-badge-teal",
+        group: 1,
+        keywords: "desktop icons top bar topbar panel smart hide opacity clock workspaces menu bar",
+    },
+    CategoryDef {
+        id: "dock",
+        title: "Dock & Taskbar",
+        description: "Panel layout, Dynamic Island, dock position, icon size, magnification, and visibility.",
+        icon: "view-app-grid-symbolic",
         badge_class: "nav-badge-sky",
         group: 1,
-        keywords: "dock panel topbar clock workspaces window focus snap opacity animations effects motion preset",
+        keywords: "dock taskbar panel mode combined bottom dynamic island position icon size height magnification scale zoom animation auto hide smart hide opacity",
+    },
+    CategoryDef {
+        id: "effects",
+        title: "Motion & Effects",
+        description: "Animation quality presets, speed, reduced motion, spring transitions, and window borders.",
+        icon: "starred-symbolic",
+        badge_class: "nav-badge-indigo",
+        group: 1,
+        keywords: "motion effects animations preset performance balanced visual reduced speed spring dock borders inactive opacity",
+    },
+    CategoryDef {
+        id: "windows",
+        title: "Windows & Tiling",
+        description: "Auto-tiling layouts, edge snapping, snap layouts bar, focus policy, and titlebar buttons.",
+        icon: "view-grid-symbolic",
+        badge_class: "nav-badge-blue",
+        group: 1,
+        keywords: "windows tiling auto-tiling hyprland dwindle master stack snap layouts bar edge gap focus mouse traffic lights buttons",
     },
     // Group 2: Hardware
     CategoryDef {
@@ -135,7 +162,6 @@ pub const ABOUT_CATEGORY: CategoryDef = CategoryDef {
 pub fn find_category(id: &str) -> Option<&'static CategoryDef> {
     let normalized = match id {
         "system" | "updates" | "users" => "about",
-        "effects" | "windows" | "desktop" => "dock",
         "startup" => "applications",
         "accessibility" | "input" | "mouse" | "keyboard" | "touchpad" | "notifications" => {
             "appearance"
@@ -210,13 +236,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_12_categories_exist_with_unique_ids() {
+    fn all_15_categories_exist_with_unique_ids() {
         let mut ids = std::collections::HashSet::new();
         for c in SIDEBAR_CATEGORIES {
             assert!(ids.insert(c.id), "Duplicate category id: {}", c.id);
         }
         assert!(ids.insert(ABOUT_CATEGORY.id));
-        assert_eq!(ids.len(), 12);
+        assert_eq!(ids.len(), 15);
     }
 
     #[test]

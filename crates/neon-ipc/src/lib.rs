@@ -164,6 +164,8 @@ pub struct OutputInfo {
     pub height: i32,
     pub scale: f64,
     pub refresh_mhz: i32,
+    #[serde(default)]
+    pub available_refresh_rates_mhz: Vec<i32>,
     pub primary: bool,
     pub transform: String,
 }
@@ -222,7 +224,7 @@ impl Default for EffectsInfo {
 /// Appearance & effects payload revision emitted by current `neon-compositor` builds.
 /// Older pre-restart compositors omit or emit a lower revision, allowing `neon-shell`
 /// to gracefully overlay newly added shell preferences from XDG config until next login.
-pub const APPEARANCE_PROTOCOL_REV: u32 = 7;
+pub const APPEARANCE_PROTOCOL_REV: u32 = 9;
 
 /// Screen-space Liquid Glass region reported by `neon-shell` for `neon-dynamic-island`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -265,6 +267,10 @@ fn default_dock_height() -> u32 {
     52
 }
 
+fn default_dock_magnification_scale() -> f32 {
+    1.35
+}
+
 fn default_panel_mode() -> String {
     "top_and_dock".into()
 }
@@ -297,6 +303,8 @@ pub struct AppearanceInfo {
     pub dock_height: u32,
     #[serde(default = "default_true")]
     pub dock_magnification: bool,
+    #[serde(default = "default_dock_magnification_scale")]
+    pub dock_magnification_scale: f32,
     #[serde(default)]
     pub dock_pinned_apps: Vec<String>,
     pub panel_transparency: f32,
@@ -352,6 +360,7 @@ impl Default for AppearanceInfo {
             dock_icon_size: default_dock_icon_size(),
             dock_height: default_dock_height(),
             dock_magnification: true,
+            dock_magnification_scale: default_dock_magnification_scale(),
             dock_pinned_apps: Vec::new(),
             panel_transparency: 0.76,
             panel_visible: true,
@@ -390,6 +399,7 @@ pub struct AppearanceUpdate {
     pub dock_icon_size: Option<u32>,
     pub dock_height: Option<u32>,
     pub dock_magnification: Option<bool>,
+    pub dock_magnification_scale: Option<f32>,
     pub dock_pinned_apps: Option<Vec<String>>,
     pub panel_transparency: Option<f32>,
     pub panel_visible: Option<bool>,
@@ -426,6 +436,7 @@ impl From<AppearanceUpdate> for IpcRequest {
             dock_icon_size: u.dock_icon_size,
             dock_height: u.dock_height,
             dock_magnification: u.dock_magnification,
+            dock_magnification_scale: u.dock_magnification_scale,
             dock_pinned_apps: u.dock_pinned_apps,
             panel_transparency: u.panel_transparency,
             panel_visible: u.panel_visible,
@@ -646,6 +657,8 @@ pub enum IpcRequest {
         scale: Option<f64>,
         primary: Option<bool>,
         transform: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refresh_mhz: Option<i32>,
     },
     UpdateEffects {
         enabled: Option<bool>,
@@ -688,6 +701,8 @@ pub enum IpcRequest {
         dock_height: Option<u32>,
         #[serde(default)]
         dock_magnification: Option<bool>,
+        #[serde(default)]
+        dock_magnification_scale: Option<f32>,
         #[serde(default)]
         dock_pinned_apps: Option<Vec<String>>,
         panel_transparency: Option<f32>,

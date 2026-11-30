@@ -791,6 +791,7 @@ fn handle_ipc_request(
             scale,
             primary,
             transform,
+            refresh_mhz,
         } => {
             let parsed_transform =
                 transform
@@ -807,11 +808,33 @@ fn handle_ipc_request(
                 (Some(px), Some(py)) => Some(WmPoint::new(px, py)),
                 _ => None,
             };
+            let mode = refresh_mhz.and_then(|target_mhz| {
+                let target_mhz = target_mhz.clamp(20_000, 500_000);
+                let out = state
+                    .output_manager
+                    .all_outputs()
+                    .into_iter()
+                    .find(|o| o.name == name)?;
+                let cur = out.current_mode;
+                let matched = out
+                    .available_modes
+                    .iter()
+                    .copied()
+                    .filter(|m| m.width == cur.width && m.height == cur.height)
+                    .min_by_key(|m| (m.refresh_mhz - target_mhz).abs())
+                    .filter(|m| (m.refresh_mhz - target_mhz).abs() <= 1_500);
+                Some(matched.unwrap_or(neon_output::DisplayMode {
+                    width: cur.width,
+                    height: cur.height,
+                    refresh_mhz: target_mhz,
+                }))
+            });
             let patch = OutputConfigPatch {
                 position,
                 scale,
                 primary,
                 transform: parsed_transform,
+                mode,
                 ..Default::default()
             };
             if state.configure_output_by_name(&name, &patch).is_some() {
@@ -978,6 +1001,7 @@ fn handle_ipc_request(
             dock_icon_size,
             dock_height,
             dock_magnification,
+            dock_magnification_scale,
             dock_pinned_apps,
             panel_transparency,
             panel_visible,
@@ -1042,6 +1066,9 @@ fn handle_ipc_request(
             }
             if let Some(mag) = dock_magnification {
                 state.config.dock.magnification = mag;
+            }
+            if let Some(scale) = dock_magnification_scale {
+                state.config.dock.magnification_scale = scale.clamp(1.10, 1.80);
             }
             if let Some(pinned) = dock_pinned_apps {
                 state.config.dock.pinned_apps = pinned;
@@ -1325,6 +1352,19 @@ fn build_outputs(state: &NeonState) -> Vec<OutputInfo> {
         .into_iter()
         .map(|o| {
             let logical = o.logical_size();
+            let mut rates: Vec<i32> = o
+                .available_modes
+                .iter()
+                .filter(|m| {
+                    m.width == o.current_mode.width && m.height == o.current_mode.height
+                })
+                .map(|m| m.refresh_mhz)
+                .collect();
+            if !rates.contains(&o.current_mode.refresh_mhz) {
+                rates.push(o.current_mode.refresh_mhz);
+            }
+            rates.sort_unstable_by(|a, b| b.cmp(a));
+            rates.dedup();
             OutputInfo {
                 name: o.name.clone(),
                 x: o.position.x,
@@ -1333,6 +1373,7 @@ fn build_outputs(state: &NeonState) -> Vec<OutputInfo> {
                 height: logical.h,
                 scale: o.scale,
                 refresh_mhz: o.current_mode.refresh_mhz,
+                available_refresh_rates_mhz: rates,
                 primary: o.primary,
                 transform: format!("{:?}", o.transform).to_lowercase(),
             }
@@ -1384,6 +1425,7 @@ fn build_appearance(state: &NeonState) -> AppearanceInfo {
         dock_icon_size: state.config.dock.icon_size,
         dock_height: state.config.dock.height,
         dock_magnification: state.config.dock.magnification,
+        dock_magnification_scale: state.config.dock.magnification_scale.clamp(1.10, 1.80),
         dock_pinned_apps: state.config.dock.pinned_apps.clone(),
         panel_transparency: state.config.panel.transparency,
         panel_visible: state.config.panel.visible,

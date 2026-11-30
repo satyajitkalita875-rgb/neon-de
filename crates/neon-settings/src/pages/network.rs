@@ -13,10 +13,7 @@ use neon_system::network::{
 
 use crate::{
     state::SettingsController,
-    ui::{
-        append_rows, boxed_card, info_row, page_shell, run_async, section_heading, setting_row,
-        status_badge,
-    },
+    ui::{append_rows, boxed_card, info_row, page_shell, run_async, section_heading, setting_row},
 };
 
 struct NetworkSnapshotData {
@@ -113,43 +110,35 @@ fn render_network_data(root: &GtkBox, ctrl: Rc<SettingsController>, data: Networ
         });
     }
 
-    let status_badge_w = if !data.status.available {
-        status_badge("Offline", "unavailable")
+    let status_subtitle = if !data.status.available {
+        "Offline".to_string()
     } else if data.status.connectivity.is_connected() {
-        status_badge(&data.status.panel_label(), "ok")
+        data.status.panel_label()
     } else {
-        status_badge("Disconnected", "")
+        "Not Connected".to_string()
     };
 
-    append_rows(
-        &radio_card,
-        vec![
-            setting_row("Status", "", &status_badge_w),
-            setting_row("Wi-Fi", "", &wifi_sw),
-            setting_row("Nearby Networks", "Refresh wireless access points.", &scan_btn),
-        ],
-    );
+    let mut top_rows = vec![setting_row("Wi-Fi", &status_subtitle, &wifi_sw)];
+    if data.status.wifi_enabled {
+        top_rows.push(setting_row("Nearby Networks", "", &scan_btn));
+    }
+    append_rows(&radio_card, top_rows);
     root.append(&radio_card);
 
     // ── Available Wi-Fi Networks ─────────────────────────────────────────────
     if data.status.wifi_enabled {
-        root.append(&section_heading("Available Networks"));
+        root.append(&section_heading("Other Networks"));
         let wifi_card = boxed_card();
         if data.aps.is_empty() {
-            wifi_card.append(&info_row(
-                "No Networks Found",
-                "Click Scan above to search for nearby Wi-Fi.",
-                "—",
-            ));
+            wifi_card.append(&info_row("No Networks Found", "", "—"));
         } else {
             let mut rows = Vec::new();
             for ap in data.aps.into_iter().take(12) {
                 let right = GtkBox::new(Orientation::Horizontal, 8);
                 right.set_valign(Align::Center);
-                let sig = status_badge(
-                    &format!("{}%", ap.strength),
-                    if ap.in_use { "ok" } else { "" },
-                );
+                let sig = Label::new(Some(&format!("{}%", ap.strength)));
+                sig.add_css_class("settings-row-desc");
+                sig.set_valign(Align::Center);
                 right.append(&sig);
 
                 if ap.in_use {
@@ -174,7 +163,7 @@ fn render_network_data(root: &GtkBox, ctrl: Rc<SettingsController>, data: Networ
                     right.append(&disc_btn);
                 } else {
                     let conn_btn = Button::with_label("Connect");
-                    conn_btn.add_css_class("settings-action-btn");
+                    conn_btn.add_css_class("settings-secondary-btn");
                     let ctrl_c = Rc::clone(&ctrl);
                     let ap_clone = ap.clone();
                     conn_btn.connect_clicked(move |_| {
@@ -199,15 +188,13 @@ fn render_network_data(root: &GtkBox, ctrl: Rc<SettingsController>, data: Networ
                     right.append(&conn_btn);
                 }
 
-                rows.push(setting_row(
+                let row = setting_row(
                     &ap.ssid,
-                    &format!(
-                        "{} • {}",
-                        if ap.in_use { "Connected" } else { "Available" },
-                        ap.security
-                    ),
+                    if ap.in_use { "Connected" } else { "" },
                     &right,
-                ));
+                );
+                row.set_tooltip_text(Some(&ap.security));
+                rows.push(row);
             }
             append_rows(&wifi_card, rows);
         }
@@ -221,19 +208,11 @@ fn render_network_data(root: &GtkBox, ctrl: Rc<SettingsController>, data: Networ
         let mut rows = Vec::new();
         for d in data.details {
             let dns_str = if d.dns_servers.is_empty() {
-                "Auto".to_string()
+                String::new()
             } else {
-                d.dns_servers.join(", ")
+                format!("DNS {}", d.dns_servers.join(", "))
             };
-            rows.push(info_row(
-                &format!("{}  ({})", d.device, d.ip4_address),
-                &format!(
-                    "Gateway: {} • DNS: {}",
-                    if d.gateway.is_empty() { "—" } else { &d.gateway },
-                    dns_str
-                ),
-                "Active",
-            ));
+            rows.push(info_row(&d.device, &dns_str, &d.ip4_address));
         }
         append_rows(&details_card, rows);
         root.append(&details_card);
@@ -246,7 +225,7 @@ fn render_network_data(root: &GtkBox, ctrl: Rc<SettingsController>, data: Networ
         .filter(|c| c.conn_type != "loopback" && c.name != "lo")
         .collect();
     if !saved.is_empty() {
-        root.append(&section_heading("Saved Connections"));
+        root.append(&section_heading("Known Networks"));
         let saved_card = boxed_card();
         let mut rows = Vec::new();
         for conn in saved.into_iter().take(12) {
@@ -275,11 +254,7 @@ fn render_network_data(root: &GtkBox, ctrl: Rc<SettingsController>, data: Networ
             });
             rows.push(setting_row(
                 &conn.name,
-                &format!(
-                    "{} • {}",
-                    conn.conn_type,
-                    if conn.active { &conn.device } else { "Inactive" }
-                ),
+                if conn.active { "Connected" } else { "" },
                 &btn,
             ));
         }

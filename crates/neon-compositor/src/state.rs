@@ -282,6 +282,8 @@ pub struct NeonState {
     pub drag_snap: DragSnapOverlayState,
     /// `true` while the pointer is hovering an interactive Auto-Tiling split divider.
     pub hovering_tile_divider: bool,
+    /// Pending hardware DRM mode switches `(output_name, width, height, refresh_mhz)`.
+    pub pending_drm_mode_changes: Vec<(String, i32, i32, i32)>,
 }
 
 impl NeonState {
@@ -403,6 +405,7 @@ impl NeonState {
             dynamic_island_glass_regions: Vec::new(),
             drag_snap: DragSnapOverlayState::default(),
             hovering_tile_divider: false,
+            pending_drm_mode_changes: Vec::new(),
         }
     }
 
@@ -623,6 +626,7 @@ impl NeonState {
                 .unwrap_or(WindowMode::Floating);
             let fullscreen = mode.is_fullscreen();
             let maximized = mode.is_maximized();
+            let full_maximized = maximized && !self.wm.is_vertical_maximize(id);
             let visual = self.effects.sample_window(id, is_focused, now);
             let opacity = if is_focused || fullscreen || is_frameless_special {
                 visual.opacity
@@ -631,7 +635,8 @@ impl NeonState {
             };
 
             let shadow =
-                if fx_cfg.shadows_enabled && !fullscreen && !maximized && !is_frameless_special {
+                if fx_cfg.shadows_enabled && !fullscreen && !full_maximized && !is_frameless_special
+                {
                     Some(ShadowStyle::for_window(
                         visual.focus_progress,
                         fx_cfg.corner_radius,
@@ -641,7 +646,8 @@ impl NeonState {
                 };
 
             let border =
-                if fx_cfg.borders_enabled && !fullscreen && !maximized && !is_frameless_special {
+                if fx_cfg.borders_enabled && !fullscreen && !full_maximized && !is_frameless_special
+                {
                     let mut style =
                         BorderStyle::for_window(visual.focus_progress, fx_cfg.corner_radius);
                     if let Some([ar, ag, ab]) = parse_hex_rgb(&self.config.appearance.accent_color)
@@ -966,13 +972,35 @@ impl NeonState {
             height: mode.size.h,
             refresh_mhz: mode.refresh,
         };
+        self.register_output_with_modes(output, location, vec![display_mode])
+    }
+
+    /// Registers an output with its full list of hardware-supported display modes.
+    pub fn register_output_with_modes(
+        &mut self,
+        output: Output,
+        location: Point<i32, Logical>,
+        mut available_modes: Vec<DisplayMode>,
+    ) -> OutputId {
+        let mode = output.current_mode().unwrap_or(OutputMode {
+            size: (1280, 800).into(),
+            refresh: 60_000,
+        });
+        let display_mode = DisplayMode {
+            width: mode.size.w,
+            height: mode.size.h,
+            refresh_mhz: mode.refresh,
+        };
+        if !available_modes.contains(&display_mode) {
+            available_modes.push(display_mode);
+        }
         let scale = output.current_scale().fractional_scale();
         let props = output.physical_properties();
         let record = self.output_manager.register_output(
             output.name(),
             props.make,
             props.model,
-            vec![display_mode],
+            available_modes,
             display_mode,
             scale,
         );
@@ -1047,6 +1075,15 @@ impl NeonState {
 
             if updated.primary {
                 self.primary_output = Some(output);
+            }
+            if patch.mode.is_some() {
+                self.pending_drm_mode_changes.push((
+                    updated.name.clone(),
+                    updated.current_mode.width,
+                    updated.current_mode.height,
+                    updated.current_mode.refresh_mhz,
+                ));
+                self.needs_redraw = true;
             }
             self.broadcast_fractional_scale(updated.scale);
             self.relayout_non_floating_windows();

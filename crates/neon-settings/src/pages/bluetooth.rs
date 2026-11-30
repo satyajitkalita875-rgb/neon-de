@@ -9,7 +9,7 @@ use crate::{
     state::SettingsController,
     ui::{
         append_rows, boxed_card, confirm_action_dialog, info_row, page_shell, run_async,
-        section_heading, setting_row, status_badge,
+        section_heading, setting_row,
     },
 };
 
@@ -118,11 +118,7 @@ fn render_bluetooth(root: &GtkBox, ctrl: Rc<SettingsController>, snap: BtSnapsho
     scan_controls.append(&scan_btn);
     scan_controls.append(&refresh_btn);
 
-    let adapter_name = snap
-        .status
-        .adapter_alias
-        .clone()
-        .unwrap_or_else(|| "No Bluetooth adapter found".into());
+    let adapter_name = snap.status.adapter_alias.clone().unwrap_or_default();
 
     append_rows(
         &adapter_card,
@@ -131,9 +127,9 @@ fn render_bluetooth(root: &GtkBox, ctrl: Rc<SettingsController>, snap: BtSnapsho
             setting_row(
                 "Nearby Devices",
                 if snap.status.discovering {
-                    "Discovering nearby peripherals…"
+                    "Scanning…"
                 } else {
-                    "Search for headphones, keyboards, mice, and speakers."
+                    ""
                 },
                 &scan_controls,
             ),
@@ -145,13 +141,9 @@ fn render_bluetooth(root: &GtkBox, ctrl: Rc<SettingsController>, snap: BtSnapsho
     let dev_card = boxed_card();
 
     if !snap.status.available {
-        dev_card.append(&info_row("Bluetooth Unavailable", "BlueZ service is offline.", "Offline"));
+        dev_card.append(&info_row("Bluetooth Unavailable", "", "Offline"));
     } else if snap.all_devices.is_empty() {
-        dev_card.append(&info_row(
-            "No Devices",
-            "Turn on Bluetooth and click Scan to discover devices.",
-            "—",
-        ));
+        dev_card.append(&info_row("No Devices", "", "—"));
     } else {
         let mut rows = Vec::new();
         for dev in snap.all_devices.into_iter().take(20) {
@@ -159,7 +151,6 @@ fn render_bluetooth(root: &GtkBox, ctrl: Rc<SettingsController>, snap: BtSnapsho
             right.set_valign(Align::Center);
 
             if dev.connected {
-                right.append(&status_badge("Connected", "ok"));
                 let btn = Button::with_label("Disconnect");
                 btn.add_css_class("settings-secondary-btn");
                 let ctrl_c = Rc::clone(&ctrl);
@@ -181,7 +172,7 @@ fn render_bluetooth(root: &GtkBox, ctrl: Rc<SettingsController>, snap: BtSnapsho
                 right.append(&btn);
             } else if dev.paired {
                 let conn_btn = Button::with_label("Connect");
-                conn_btn.add_css_class("settings-action-btn");
+                conn_btn.add_css_class("settings-secondary-btn");
                 let ctrl_c = Rc::clone(&ctrl);
                 let path = dev.object_path.clone();
                 conn_btn.connect_clicked(move |_| {
@@ -233,7 +224,7 @@ fn render_bluetooth(root: &GtkBox, ctrl: Rc<SettingsController>, snap: BtSnapsho
                 right.append(&rem_btn);
             } else {
                 let pair_btn = Button::with_label("Pair");
-                pair_btn.add_css_class("settings-action-btn");
+                pair_btn.add_css_class("settings-secondary-btn");
                 let ctrl_c = Rc::clone(&ctrl);
                 let path = dev.object_path.clone();
                 pair_btn.connect_clicked(move |_| {
@@ -254,18 +245,10 @@ fn render_bluetooth(root: &GtkBox, ctrl: Rc<SettingsController>, snap: BtSnapsho
                 right.append(&pair_btn);
             }
 
-            let state_txt = if dev.connected {
-                "Connected"
-            } else if dev.paired {
-                "Not Connected"
-            } else {
-                "Nearby"
-            };
-            rows.push(setting_row(
-                &dev.name,
-                &format!("{} • {}", dev.address, state_txt),
-                &right,
-            ));
+            let state_txt = if dev.connected { "Connected" } else { "" };
+            let row = setting_row(&dev.name, state_txt, &right);
+            row.set_tooltip_text(Some(&dev.address));
+            rows.push(row);
         }
         append_rows(&dev_card, rows);
     }

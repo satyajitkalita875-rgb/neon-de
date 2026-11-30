@@ -49,7 +49,7 @@ fn render_power(root: &GtkBox, ctrl: Rc<SettingsController>, status: PowerStatus
         let pct = status.battery_percentage.clamp(0.0, 100.0);
         let bar = ProgressBar::new();
         bar.set_fraction(pct / 100.0);
-        bar.set_width_request(165);
+        bar.set_width_request(135);
         bar.set_valign(Align::Center);
         bar.set_show_text(true);
         bar.set_text(Some(&format!("{pct:.0}%")));
@@ -60,22 +60,18 @@ fn render_power(root: &GtkBox, ctrl: Rc<SettingsController>, status: PowerStatus
             &bar,
         ));
         if let Some(health) = status.battery_health_percent {
-            bat_rows.push(info_row(
-                "Battery Health",
-                "Maximum capacity relative to factory design.",
-                &format!("{health:.0}%"),
-            ));
+            bat_rows.push(info_row("Battery Health", "", &format!("{health:.0}%")));
         }
     } else {
         bat_rows.push(setting_row(
             "Power Source",
-            "Running on AC power.",
+            "",
             &status_badge("AC Power", "ok"),
         ));
     }
 
     if !status.available_profiles.is_empty() {
-        let seg = GtkBox::new(Orientation::Horizontal, 3);
+        let seg = GtkBox::new(Orientation::Horizontal, 2);
         seg.add_css_class("settings-seg-track");
         seg.set_valign(Align::Center);
 
@@ -112,11 +108,7 @@ fn render_power(root: &GtkBox, ctrl: Rc<SettingsController>, status: PowerStatus
             seg.append(&btn);
         }
 
-        bat_rows.push(setting_row(
-            "Power Mode",
-            "Active hardware performance profile.",
-            &seg,
-        ));
+        bat_rows.push(setting_row("Power Mode", "", &seg));
     }
 
     append_rows(&bat_card, bat_rows);

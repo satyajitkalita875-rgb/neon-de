@@ -62,8 +62,10 @@ pub enum SystemAction {
     SetSinkVolume(f32),
     SetSinkMute(bool),
     ToggleSinkMute,
+    SetSourceVolume(f32),
     ToggleSourceMute,
     SetDefaultSink(u32),
+    SetDefaultSource(u32),
     SetPowerProfile(String),
     SetBrightness(u32),
     MediaCommand { bus_name: Option<String>, method: String },
@@ -125,8 +127,10 @@ pub fn execute_system_action(action: &SystemAction) -> Result<(), String> {
         SystemAction::SetSinkVolume(vol) => audio::set_sink_volume(*vol),
         SystemAction::SetSinkMute(muted) => audio::set_sink_mute(*muted),
         SystemAction::ToggleSinkMute => audio::toggle_sink_mute(),
+        SystemAction::SetSourceVolume(vol) => audio::set_source_volume(*vol),
         SystemAction::ToggleSourceMute => audio::toggle_source_mute(),
         SystemAction::SetDefaultSink(id) => audio::set_default_sink(*id),
+        SystemAction::SetDefaultSource(id) => audio::set_default_source(*id),
         SystemAction::SetPowerProfile(profile) => power::set_power_profile(profile),
         SystemAction::SetBrightness(pct) => power::set_backlight_percent(*pct),
         SystemAction::MediaCommand { bus_name, method } => {
@@ -194,10 +198,12 @@ pub fn start_system_monitor(
                         }
                         // Drain any burst of rapid slider actions before re-querying.
                         let mut latest_vol: Option<f32> = None;
+                        let mut latest_mic_vol: Option<f32> = None;
                         let mut latest_brightness: Option<u32> = None;
                         while let Ok(next) = action_rx.try_recv() {
                             match next {
                                 SystemAction::SetSinkVolume(v) => latest_vol = Some(v),
+                                SystemAction::SetSourceVolume(v) => latest_mic_vol = Some(v),
                                 SystemAction::SetBrightness(b) => latest_brightness = Some(b),
                                 other => {
                                     if let Err(err) = execute_system_action(&other) {
@@ -210,6 +216,11 @@ pub fn start_system_monitor(
                             && let Err(err) = audio::set_sink_volume(v)
                         {
                             warn!(%err, "Coalesced sink volume action failed");
+                        }
+                        if let Some(v) = latest_mic_vol
+                            && let Err(err) = audio::set_source_volume(v)
+                        {
+                            warn!(%err, "Coalesced source volume action failed");
                         }
                         if let Some(b) = latest_brightness
                             && let Err(err) = power::set_backlight_percent(b)

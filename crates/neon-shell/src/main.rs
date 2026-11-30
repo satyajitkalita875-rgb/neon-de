@@ -15,6 +15,7 @@ mod overview;
 mod panel;
 mod polkit_dialog;
 mod power_menu;
+mod qs_icons;
 mod quick_settings;
 mod screenshot_ui;
 mod style;

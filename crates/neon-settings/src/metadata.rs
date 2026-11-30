@@ -89,29 +89,40 @@ pub const SETTINGS_REGISTRY: &[SettingMetadata] = &[
         description: "Configure desktop icons, GTK theme, system font, size, and text scaling.",
         keywords: "gtk icon theme whitesur papirus adwaita font typography scale text",
     },
-    // Desktop & Dock
+    // Desktop
     SettingMetadata {
-        id: "dock.shell",
-        category_id: "dock",
-        category_title: "Desktop & Dock",
-        name: "Dock & Top Bar",
-        description: "Control dock opacity, top bar visibility, opacity, clock, and workspaces button.",
-        keywords: "dock top bar panel transparency opacity clock workspaces menu bar",
+        id: "desktop.workspace",
+        category_id: "desktop",
+        category_title: "Desktop",
+        name: "Desktop Icons & Top Bar",
+        description: "Control desktop icons, top bar visibility, smart hide, opacity, clock, and workspaces button.",
+        keywords: "desktop icons top bar panel smart hide transparency opacity clock workspaces menu bar",
     },
+    // Dock & Taskbar
     SettingMetadata {
-        id: "dock.effects",
+        id: "dock.bar",
         category_id: "dock",
-        category_title: "Desktop & Dock",
+        category_title: "Dock & Taskbar",
+        name: "Dock, Taskbar & Dynamic Island",
+        description: "Configure panel mode, Dynamic Island, dock position, icon size, height, magnification, and visibility.",
+        keywords: "dock taskbar panel mode combined bottom dynamic island position icon size height magnification scale zoom animation auto hide smart hide opacity",
+    },
+    // Motion & Effects
+    SettingMetadata {
+        id: "effects.motion",
+        category_id: "effects",
+        category_title: "Motion & Effects",
         name: "Animations & Effects Preset",
-        description: "Switch Performance/Balanced/Visual presets, reduced motion, speed, and borders.",
-        keywords: "animation effects preset performance balanced visual reduced motion speed borders opacity",
+        description: "Switch Performance/Balanced/Visual presets, reduced motion, speed, transitions, and window borders.",
+        keywords: "animation effects motion preset performance balanced visual reduced speed spring dock borders opacity",
     },
+    // Windows & Tiling
     SettingMetadata {
-        id: "dock.windows",
-        category_id: "dock",
-        category_title: "Desktop & Dock",
-        name: "Window Snapping, Hyprland Auto-Tiling & Focus",
-        description: "Configure Hyprland auto-tiling (Dwindle / Master-Stack), Windows 11 Snap Layouts bar, drag-to-edge snapping, snap gap, and titlebar buttons.",
+        id: "windows.tiling",
+        category_id: "windows",
+        category_title: "Windows & Tiling",
+        name: "Auto-Tiling, Snapping & Focus",
+        description: "Configure auto-tiling (Dwindle / Master-Stack), Snap Layouts bar, edge snapping, gaps, and window buttons.",
         keywords: "window snapping tiling hyprland auto-tiling dwindle master stack snap layouts bar drag focus mouse gap titlebar traffic lights buttons close minimize maximize",
     },
     // Displays

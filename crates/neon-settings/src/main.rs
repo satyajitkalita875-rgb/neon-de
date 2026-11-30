@@ -8,7 +8,13 @@ mod state;
 mod system_info;
 mod ui;
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
 use clap::Parser;
 use gtk4::{
@@ -17,7 +23,7 @@ use gtk4::{
     Separator, Stack, StackTransitionType, WindowHandle, gdk, glib, prelude::*,
 };
 use neon_config::{WindowButtonLayout, default_config_path, load_or_default};
-use neon_ipc::default_socket_path;
+use neon_ipc::{IpcClient, IpcPayload, IpcRequest, IpcResult, default_socket_path};
 
 use crate::{
     metadata::search_settings,
@@ -63,7 +69,172 @@ fn build_nav_badge(icon_name: &str, badge_class: &str) -> GtkBox {
     badge
 }
 
-fn build_window_controls(window: &ApplicationWindow, right_order: bool) -> GtkBox {
+const DEFAULT_SETTINGS_WIDTH: i32 = 720;
+const DEFAULT_SETTINGS_HEIGHT: i32 = 605;
+
+#[derive(Clone)]
+struct VerticalZoomController {
+    native_vert_max: Rc<Cell<bool>>,
+    zoomed: Rc<Cell<bool>>,
+    restore_size: Rc<Cell<(i32, i32)>>,
+    ipc_socket: PathBuf,
+}
+
+impl VerticalZoomController {
+    fn new(ipc_socket: PathBuf) -> Self {
+        let native_vert_max = Rc::new(Cell::new(false));
+        let native_done = Rc::clone(&native_vert_max);
+        let sock = ipc_socket.clone();
+        crate::ui::run_async(
+            move || {
+                let Ok(mut client) = IpcClient::connect(&sock) else {
+                    return false;
+                };
+                match client.request(IpcRequest::GetState) {
+                    Ok(IpcResult::Ok {
+                        payload: IpcPayload::State { snapshot },
+                    }) => snapshot.appearance.protocol_rev >= 8,
+                    _ => false,
+                }
+            },
+            move |supported| {
+                native_done.set(supported);
+            },
+        );
+        Self {
+            native_vert_max,
+            zoomed: Rc::new(Cell::new(false)),
+            restore_size: Rc::new(Cell::new((DEFAULT_SETTINGS_WIDTH, DEFAULT_SETTINGS_HEIGHT))),
+            ipc_socket,
+        }
+    }
+
+    /// Toggles macOS-style vertical-only top-to-bottom maximize (centered horizontally).
+    /// On updated `neon-compositor` (`protocol_rev >= 8`) this delegates directly to native
+    /// `xdg_toplevel::maximize`; on older live compositors it resizes height to the work area
+    /// while keeping width compact and centering via `CenterWindow`.
+    fn toggle(&self, win: &ApplicationWindow) {
+        if self.native_vert_max.get() {
+            if win.is_maximized() {
+                win.unmaximize();
+            } else {
+                win.maximize();
+            }
+            return;
+        }
+        if self.zoomed.get() {
+            self.exit_fallback_zoom(win);
+        } else {
+            self.enter_fallback_zoom(win);
+        }
+    }
+
+    fn enter_fallback_zoom(&self, win: &ApplicationWindow) {
+        let cur_w = win.width().max(DEFAULT_SETTINGS_WIDTH).clamp(680, 760);
+        let cur_h = win.height().max(DEFAULT_SETTINGS_HEIGHT);
+        if !self.zoomed.get() {
+            self.restore_size.set((cur_w, cur_h));
+        }
+        self.zoomed.set(true);
+
+        let sock_query = self.ipc_socket.clone();
+        let sock_done = self.ipc_socket.clone();
+        let win_c = win.clone();
+        crate::ui::run_async(
+            move || query_fallback_work_area_height_and_id(&sock_query),
+            move |(target_h, win_id)| {
+                win_c.set_default_size(cur_w, target_h);
+                if let Some(id) = win_id {
+                    let sock_center = sock_done.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(40), move || {
+                        std::thread::spawn(move || {
+                            if let Ok(mut client) = IpcClient::connect(&sock_center) {
+                                let _ = client.request(IpcRequest::CenterWindow { window_id: id });
+                            }
+                        });
+                    });
+                }
+            },
+        );
+    }
+
+    fn exit_fallback_zoom(&self, win: &ApplicationWindow) {
+        self.zoomed.set(false);
+        let (rw, rh) = self.restore_size.get();
+        win.set_default_size(rw.clamp(680, 760), rh.clamp(460, 780));
+        let sock = self.ipc_socket.clone();
+        glib::timeout_add_local_once(Duration::from_millis(40), move || {
+            std::thread::spawn(move || {
+                if let Ok(mut client) = IpcClient::connect(&sock)
+                    && let Ok(IpcResult::Ok {
+                        payload: IpcPayload::State { snapshot },
+                    }) = client.request(IpcRequest::GetState)
+                    && let Some(id) = find_settings_window_id(&snapshot.windows)
+                {
+                    let _ = client.request(IpcRequest::CenterWindow { window_id: id });
+                }
+            });
+        });
+    }
+}
+
+fn find_settings_window_id(windows: &[neon_ipc::WindowInfo]) -> Option<u64> {
+    windows
+        .iter()
+        .find(|w| {
+            w.app_id
+                .as_deref()
+                .map(|a| {
+                    let low = a.to_ascii_lowercase();
+                    low.contains("neonde.settings") || low == "neon-settings"
+                })
+                .unwrap_or(false)
+        })
+        .map(|w| w.id)
+}
+
+fn query_fallback_work_area_height_and_id(sock: &PathBuf) -> (i32, Option<u64>) {
+    let Ok(mut client) = IpcClient::connect(sock) else {
+        return (960, None);
+    };
+    let Ok(IpcResult::Ok {
+        payload: IpcPayload::State { snapshot: state },
+    }) = client.request(IpcRequest::GetState)
+    else {
+        return (960, None);
+    };
+    let out_h = state
+        .outputs
+        .iter()
+        .find(|o| o.primary)
+        .or_else(|| state.outputs.first())
+        .map(|o| o.height)
+        .unwrap_or(1080);
+    let combined = state.appearance.panel_mode == "combined_bottom";
+    let top_reserve = if !combined && state.appearance.panel_visible && !state.appearance.panel_smart_hide
+    {
+        32
+    } else {
+        0
+    };
+    let bot_reserve = if state.appearance.dock_auto_hide || state.appearance.dock_smart_hide {
+        0
+    } else if combined {
+        state.appearance.dock_height as i32 + 12
+    } else if state.appearance.dock_position == "bottom" {
+        state.appearance.dock_height as i32 + 14
+    } else {
+        0
+    };
+    let work_h = (out_h - top_reserve - bot_reserve).clamp(560, out_h.max(560));
+    (work_h, find_settings_window_id(&state.windows))
+}
+
+fn build_window_controls(
+    window: &ApplicationWindow,
+    zoom: &VerticalZoomController,
+    right_order: bool,
+) -> GtkBox {
     let row = GtkBox::new(Orientation::Horizontal, 8);
     row.set_valign(Align::Center);
 
@@ -88,15 +259,12 @@ fn build_window_controls(window: &ApplicationWindow, right_order: bool) -> GtkBo
     let max_btn = Button::new();
     max_btn.add_css_class("mac-dot");
     max_btn.add_css_class("mac-dot-max");
-    max_btn.set_tooltip_text(Some("Maximize"));
+    max_btn.set_tooltip_text(Some("Maximize Vertically"));
     {
         let win = window.clone();
+        let zoom_c = zoom.clone();
         max_btn.connect_clicked(move |_| {
-            if win.is_maximized() {
-                win.unmaximize();
-            } else {
-                win.maximize();
-            }
+            zoom_c.toggle(&win);
         });
     }
 
@@ -159,11 +327,32 @@ fn main() {
         let window = ApplicationWindow::builder()
             .application(app)
             .title("Settings")
-            .default_width(820)
-            .default_height(580)
+            .default_width(DEFAULT_SETTINGS_WIDTH)
+            .default_height(DEFAULT_SETTINGS_HEIGHT)
             .decorated(false)
             .build();
         window.add_css_class("neon-settings-window");
+
+        let zoom = VerticalZoomController::new(ipc_socket.clone());
+        {
+            // Intercept double-click / Super+Up full-width maximize on pre-restart compositors
+            // (`protocol_rev < 8`) and convert it immediately into vertical-only centered zoom.
+            let zoom_c = zoom.clone();
+            window.connect_maximized_notify(move |win| {
+                if !zoom_c.native_vert_max.get() && win.is_maximized() {
+                    win.unmaximize();
+                    let win_idle = win.clone();
+                    let z = zoom_c.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(25), move || {
+                        if z.zoomed.get() {
+                            z.exit_fallback_zoom(&win_idle);
+                        } else {
+                            z.enter_fallback_zoom(&win_idle);
+                        }
+                    });
+                }
+            });
+        }
 
         // Auto-hiding transient feedback toast (hidden by default — zero permanent green bar)
         let status_bar = GtkBox::new(Orientation::Horizontal, 8);
@@ -201,7 +390,7 @@ fn main() {
         let sidebar_handle = WindowHandle::new();
         let sidebar_top_box = GtkBox::new(Orientation::Horizontal, 0);
         sidebar_top_box.set_valign(Align::Center);
-        let left_controls = build_window_controls(&window, false);
+        let left_controls = build_window_controls(&window, &zoom, false);
         let sidebar_top_spacer = GtkBox::new(Orientation::Horizontal, 0);
         sidebar_top_spacer.add_css_class("settings-sidebar-top-spacer");
         sidebar_top_box.append(&left_controls);
@@ -315,7 +504,7 @@ fn main() {
         page_title_label.set_halign(Align::Start);
         page_title_label.set_hexpand(true);
 
-        let right_controls = build_window_controls(&window, true);
+        let right_controls = build_window_controls(&window, &zoom, true);
 
         content_header.append(&back_btn);
         content_header.append(&fwd_btn);

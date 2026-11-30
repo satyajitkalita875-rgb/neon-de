@@ -98,7 +98,7 @@ pub fn append_rows(card: &GtkBox, rows: Vec<GtkBox>) {
 }
 
 pub fn setting_row(title: &str, subtitle: &str, control: &impl IsA<gtk4::Widget>) -> GtkBox {
-    let row = GtkBox::new(Orientation::Horizontal, 14);
+    let row = GtkBox::new(Orientation::Horizontal, 10);
     row.add_css_class("settings-row");
     row.set_valign(Align::Center);
 
@@ -172,7 +172,7 @@ pub fn slider_row(
 ) -> GtkBox {
     let scale = Scale::with_range(Orientation::Horizontal, min, max, step);
     scale.add_css_class("settings-scale");
-    scale.set_width_request(185);
+    scale.set_width_request(148);
     scale.set_draw_value(true);
     scale.set_digits(digits);
     scale.set_value(initial.clamp(min, max));

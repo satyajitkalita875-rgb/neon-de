@@ -27,16 +27,16 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
 
     // Instant identity hero card
     let hero_card = boxed_card();
-    let hero = GtkBox::new(Orientation::Horizontal, 14);
-    hero.set_margin_top(14);
-    hero.set_margin_bottom(14);
-    hero.set_margin_start(16);
-    hero.set_margin_end(16);
+    let hero = GtkBox::new(Orientation::Horizontal, 12);
+    hero.set_margin_top(10);
+    hero.set_margin_bottom(10);
+    hero.set_margin_start(12);
+    hero.set_margin_end(12);
     hero.set_valign(Align::Center);
 
     let emblem = Label::new(Some("N"));
     emblem.add_css_class("neon-brand-emblem");
-    emblem.set_size_request(44, 44);
+    emblem.set_size_request(36, 36);
     emblem.set_halign(Align::Center);
     emblem.set_valign(Align::Center);
 
@@ -146,11 +146,7 @@ fn render_about(root: &GtkBox, ctrl: Rc<SettingsController>, data: AboutData) {
         append_rows(
             &diag_card,
             vec![
-                setting_row(
-                    "Backend",
-                    &format!("Uptime: {}s", d.uptime_secs),
-                    &status_badge(&d.backend, "ok"),
-                ),
+                setting_row("Backend", "", &status_badge(&d.backend, "ok")),
                 info_row(
                     "Frames",
                     "",

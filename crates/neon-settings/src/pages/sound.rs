@@ -59,7 +59,7 @@ fn render_sound(root: &GtkBox, ctrl: Rc<SettingsController>, data: SoundData) {
     if !data.status.available {
         out_rows.push(setting_row(
             "Audio Service",
-            "PipeWire / WirePlumber is unavailable.",
+            "",
             &status_badge("Offline", "unavailable"),
         ));
     } else {
@@ -93,7 +93,7 @@ fn render_sound(root: &GtkBox, ctrl: Rc<SettingsController>, data: SoundData) {
 
         let vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
         vol_scale.add_css_class("settings-scale");
-        vol_scale.set_width_request(195);
+        vol_scale.set_width_request(148);
         vol_scale.set_draw_value(true);
         vol_scale.set_digits(0);
         vol_scale.set_value(f64::from(data.status.volume_percent()));
@@ -179,7 +179,7 @@ fn render_sound(root: &GtkBox, ctrl: Rc<SettingsController>, data: SoundData) {
 
     let mic_scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
     mic_scale.add_css_class("settings-scale");
-    mic_scale.set_width_request(195);
+    mic_scale.set_width_request(148);
     mic_scale.set_draw_value(true);
     mic_scale.set_digits(0);
     mic_scale.set_value((data.status.mic_volume * 100.0).round() as f64);
@@ -229,17 +229,13 @@ fn render_sound(root: &GtkBox, ctrl: Rc<SettingsController>, data: SoundData) {
     }
 
     if data.streams.is_empty() {
-        apps_card.append(&setting_row(
-            "No Active Audio Streams",
-            "Play audio in any app to adjust its individual volume here.",
-            &refresh_btn,
-        ));
+        apps_card.append(&setting_row("No Active Audio Streams", "", &refresh_btn));
     } else {
         let mut stream_rows = vec![setting_row("Active Streams", "", &refresh_btn)];
         for stream in data.streams {
             let s_scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
             s_scale.add_css_class("settings-scale");
-            s_scale.set_width_request(175);
+            s_scale.set_width_request(148);
             s_scale.set_draw_value(true);
             s_scale.set_digits(0);
             s_scale.set_value((stream.volume.unwrap_or(1.0) * 100.0).round() as f64);

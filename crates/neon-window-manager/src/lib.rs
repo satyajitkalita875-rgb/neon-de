@@ -183,6 +183,48 @@ impl WindowManager {
             || low.contains("xdg-desktop-portal")
     }
 
+    /// Detects macOS System Settings–style narrow utility windows that maximize vertically
+    /// top-to-bottom while remaining compact and horizontally centered instead of stretching
+    /// across the full display width.
+    pub fn is_vertical_maximize_app_id(app_id: Option<&str>) -> bool {
+        let Some(aid) = app_id else {
+            return false;
+        };
+        let low = aid.to_ascii_lowercase();
+        low.contains("neonde.settings") || low == "neon-settings"
+    }
+
+    /// Returns `true` when `id` uses macOS-style vertical-only centered maximize.
+    pub fn is_vertical_maximize(&self, id: WindowId) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|w| Self::is_vertical_maximize_app_id(w.app_id.as_deref()))
+    }
+
+    /// Computes the target geometry for `WindowMode::Maximized`: full `work_area` for regular
+    /// apps, or full vertical height + compact horizontally-centered width for Settings.
+    fn maximized_rect_for(win: &ManagedWindow, work_area: Rect) -> Rect {
+        if Self::is_vertical_maximize_app_id(win.app_id.as_deref()) {
+            let base_w = if win.floating_geometry.size.w > 0 {
+                win.floating_geometry.size.w
+            } else if win.current_geometry.size.w > 0 {
+                win.current_geometry.size.w
+            } else {
+                720
+            };
+            let max_w = work_area.size.w.max(320);
+            let target_w = base_w.clamp(680, 760).min(max_w);
+            let target_h = work_area.size.h.max(200);
+            let target_x = work_area.loc.x + ((work_area.size.w - target_w) / 2).max(0);
+            Rect::new(
+                Point::new(target_x, work_area.loc.y),
+                Size::new(target_w, target_h),
+            )
+        } else {
+            work_area
+        }
+    }
+
     /// Marks `id` with `float_override = true` once if its `app_id` or parent identifies a
     /// utility/dialog window. Returns `true` if `float_override` changed to `true`.
     pub fn evaluate_auto_float(&mut self, id: WindowId) -> bool {
@@ -1748,7 +1790,10 @@ impl WindowManager {
             WindowMode::Snapped(region) => {
                 win.current_geometry = region.target_rect(work_area, snap_gap);
             }
-            WindowMode::Maximized | WindowMode::Fullscreen => {
+            WindowMode::Maximized => {
+                win.current_geometry = Self::maximized_rect_for(win, work_area);
+            }
+            WindowMode::Fullscreen => {
                 win.current_geometry = work_area;
             }
             WindowMode::Minimized { .. } => {}
@@ -1781,7 +1826,11 @@ impl WindowManager {
                 let rect = region.target_rect(work_area, self.snap_gap);
                 (visible.then_some(rect.loc), Some(rect.size))
             }
-            WindowMode::Maximized | WindowMode::Fullscreen => {
+            WindowMode::Maximized => {
+                let rect = Self::maximized_rect_for(win, work_area);
+                (visible.then_some(rect.loc), Some(rect.size))
+            }
+            WindowMode::Fullscreen => {
                 (visible.then_some(work_area.loc), Some(work_area.size))
             }
             WindowMode::Minimized { .. } => (None, None),
@@ -2144,5 +2193,46 @@ mod tests {
         let _ = wm.set_auto_tiling(false, area);
         let restored_min = wm.restore_window(w2.id, area).unwrap();
         assert!(restored_min.mode.is_floating());
+    }
+
+    #[test]
+    fn settings_window_maximizes_vertically_centered_and_restores_cleanly() {
+        let mut wm = WindowManager::default();
+        let work_area = Rect::new(Point::new(0, 32), Size::new(1920, 996));
+
+        let settings = wm.register_window(work_area, None);
+        wm.get_mut(settings.id).unwrap().app_id = Some("org.neonde.settings".into());
+        wm.get_mut(settings.id).unwrap().title = Some("Settings".into());
+        wm.update_committed_size(settings.id, Size::new(720, 560), work_area);
+        wm.set_floating_location(settings.id, Point::new(140, 120));
+        assert!(wm.is_vertical_maximize(settings.id));
+
+        // Maximize grows top-to-bottom vertically while keeping compact width centered horizontally.
+        let max_up = wm.set_maximized(settings.id, true, work_area).unwrap();
+        assert_eq!(max_up.mode, WindowMode::Maximized);
+        assert_eq!(max_up.configure_size, Some(Size::new(720, 996)));
+        assert_eq!(max_up.target_location, Some(Point::new(600, 32)));
+        let rec = wm.get(settings.id).unwrap();
+        assert_eq!(rec.current_geometry, Rect::new(Point::new(600, 32), Size::new(720, 996)));
+
+        // Unmaximize restores exact prior floating position and compact size.
+        let unmax_up = wm.set_maximized(settings.id, false, work_area).unwrap();
+        assert_eq!(unmax_up.mode, WindowMode::Floating);
+        assert_eq!(unmax_up.configure_size, Some(Size::new(720, 560)));
+        assert_eq!(unmax_up.target_location, Some(Point::new(140, 120)));
+
+        // Moving in floating mode remains completely unrestricted.
+        wm.set_floating_location(settings.id, Point::new(310, 210));
+        assert_eq!(wm.get(settings.id).unwrap().current_geometry.loc, Point::new(310, 210));
+
+        // Regular applications continue to maximize to the full work area.
+        let browser = wm.register_window(work_area, None);
+        wm.get_mut(browser.id).unwrap().app_id = Some("firefox".into());
+        wm.get_mut(browser.id).unwrap().title = Some("Firefox".into());
+        wm.update_committed_size(browser.id, Size::new(1000, 700), work_area);
+        assert!(!wm.is_vertical_maximize(browser.id));
+        let b_max = wm.set_maximized(browser.id, true, work_area).unwrap();
+        assert_eq!(b_max.target_location, Some(Point::new(0, 32)));
+        assert_eq!(b_max.configure_size, Some(Size::new(1920, 996)));
     }
 }

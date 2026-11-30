@@ -58,10 +58,10 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
     page.append(&section_heading("Theme"));
     let style_card = boxed_card();
 
-    let preview_row = GtkBox::new(Orientation::Horizontal, 12);
+    let preview_row = GtkBox::new(Orientation::Horizontal, 10);
     preview_row.set_halign(Align::Center);
-    preview_row.set_margin_top(12);
-    preview_row.set_margin_bottom(10);
+    preview_row.set_margin_top(10);
+    preview_row.set_margin_bottom(8);
 
     let light_btn = build_style_preview_card("Light", "light");
     let dark_btn = build_style_preview_card("Dark", "dark");
@@ -110,7 +110,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
     style_card.append(&row_separator());
 
     // Accent swatches
-    let accent_row_ctrl = GtkBox::new(Orientation::Horizontal, 8);
+    let accent_row_ctrl = GtkBox::new(Orientation::Horizontal, 6);
     accent_row_ctrl.set_valign(Align::Center);
     let cur_accent = ctrl.config.borrow().appearance.accent_color.clone();
     let mut swatch_btns: Vec<(Button, &'static str, &'static str)> = Vec::new();
@@ -157,11 +157,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
     wp_actions.append(&auto_wp_btn);
     wp_actions.append(&add_wp_btn);
 
-    wp_card.append(&setting_row(
-        "Desktop Wallpaper",
-        "Pick a local wallpaper or choose any image.",
-        &wp_actions,
-    ));
+    wp_card.append(&setting_row("Desktop Wallpaper", "", &wp_actions));
     wp_card.append(&row_separator());
 
     let wp_flow = FlowBox::new();
@@ -169,12 +165,12 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
     wp_flow.set_max_children_per_line(4);
     wp_flow.set_min_children_per_line(3);
     wp_flow.set_homogeneous(true);
-    wp_flow.set_row_spacing(8);
-    wp_flow.set_column_spacing(8);
-    wp_flow.set_margin_top(10);
-    wp_flow.set_margin_bottom(10);
-    wp_flow.set_margin_start(12);
-    wp_flow.set_margin_end(12);
+    wp_flow.set_row_spacing(6);
+    wp_flow.set_column_spacing(6);
+    wp_flow.set_margin_top(8);
+    wp_flow.set_margin_bottom(8);
+    wp_flow.set_margin_start(10);
+    wp_flow.set_margin_end(10);
 
     let wp_buttons: Rc<RefCell<Vec<(Button, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let current_wp = ctrl.config.borrow().appearance.wallpaper_path.clone();
@@ -219,7 +215,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                         } else {
                             continue;
                         };
-                        pic.set_size_request(118, 72);
+                        pic.set_size_request(102, 62);
                         pic.set_content_fit(ContentFit::Cover);
                         pic.add_css_class("wp-thumb-pic");
 
@@ -325,7 +321,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
         vec![
             slider_row(
                 "System Blur",
-                "Controls blur intensity everywhere: Top Bar, Dock, Quick Settings, Workspaces, Power Menu, App Drawer, and glass surfaces (0% disables blur).",
+                "",
                 0.0,
                 100.0,
                 5.0,
@@ -354,7 +350,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
             ),
             slider_row(
                 "Window Corner Radius",
-                "Rounded corner radius in pixels.",
+                "",
                 0.0,
                 24.0,
                 1.0,
@@ -369,32 +365,22 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                     }
                 },
             ),
-            toggle_row(
-                "Window Shadows",
-                "Soft elevation shadows beneath floating windows.",
-                shadows_on,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |active| {
-                        ctrl_c.config.borrow_mut().effects.shadows_enabled = active;
-                        let req = build_effects_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated window shadows");
-                    }
-                },
-            ),
-            toggle_row(
-                "High Contrast",
-                "Opaque panel and dock surfaces with stronger borders.",
-                high_contrast,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |active| {
-                        ctrl_c.config.borrow_mut().privacy_accessibility.high_contrast = active;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated high contrast mode");
-                    }
-                },
-            ),
+            toggle_row("Window Shadows", "", shadows_on, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |active| {
+                    ctrl_c.config.borrow_mut().effects.shadows_enabled = active;
+                    let req = build_effects_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated window shadows");
+                }
+            }),
+            toggle_row("High Contrast", "", high_contrast, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |active| {
+                    ctrl_c.config.borrow_mut().privacy_accessibility.high_contrast = active;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated high contrast mode");
+                }
+            }),
         ],
     );
     page.append(&blur_card);
@@ -577,7 +563,7 @@ fn populate_toolkit_card(
 
     rows.push(slider_row(
         "Font Size",
-        "Point size for GTK applications.",
+        "",
         8.0,
         18.0,
         1.0,
@@ -601,7 +587,7 @@ fn populate_toolkit_card(
 
     rows.push(slider_row(
         "Text Scaling",
-        "Scales text across GTK applications.",
+        "",
         0.8,
         1.6,
         0.05,

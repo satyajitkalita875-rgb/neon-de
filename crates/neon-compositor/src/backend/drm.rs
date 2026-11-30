@@ -89,6 +89,7 @@ struct ActiveDrmOutput {
     crtc: crtc::Handle,
     output: Output,
     drm_output: NeonDrmOutput,
+    drm_modes: Vec<smithay::reexports::drm::control::Mode>,
     neon_renderer: NeonRenderer,
     pending_vblank_since: Option<std::time::Instant>,
 }
@@ -333,13 +334,37 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
         ) {
             Ok(drm_output) => {
                 let neon_renderer = NeonRenderer::new(&mut renderer, &output);
-                state.register_output(output.clone(), (next_output_x, 0).into());
+                let drm_modes: Vec<_> = conn_info.modes().to_vec();
+                let mut available_modes: Vec<neon_output::DisplayMode> = drm_modes
+                    .iter()
+                    .map(|m| {
+                        let om = OutputMode::from(*m);
+                        neon_output::DisplayMode {
+                            width: om.size.w,
+                            height: om.size.h,
+                            refresh_mhz: om.refresh,
+                        }
+                    })
+                    .collect();
+                available_modes.sort_by(|a, b| {
+                    b.width
+                        .cmp(&a.width)
+                        .then_with(|| b.height.cmp(&a.height))
+                        .then_with(|| b.refresh_mhz.cmp(&a.refresh_mhz))
+                });
+                available_modes.dedup();
+                state.register_output_with_modes(
+                    output.clone(),
+                    (next_output_x, 0).into(),
+                    available_modes,
+                );
                 next_output_x += output_mode.size.w;
                 info!(
                     connector = %conn_name,
                     width = output_mode.size.w,
                     height = output_mode.size.h,
                     refresh_mhz = output_mode.refresh,
+                    modes = drm_modes.len(),
                     "Initialized bare-metal DRM/KMS output"
                 );
                 used_crtcs.insert(crtc_handle);
@@ -349,6 +374,7 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
                         crtc: crtc_handle,
                         output,
                         drm_output,
+                        drm_modes,
                         neon_renderer,
                         pending_vblank_since: None,
                     },
@@ -534,7 +560,7 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
             .map_err(|err| anyhow::anyhow!("Failed to insert display poll source: {err}"))?;
     }
 
-    // 9. Frame pacing & IPC timer (~60 Hz, synchronized with DRM VBlank).
+    // 9. Frame pacing & IPC timer (dynamically paced to highest active output refresh rate).
     {
         let rt_for_timer = Rc::clone(&runtime);
         let ipc_for_timer = Rc::clone(&ipc_server);
@@ -544,8 +570,19 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
                 Timer::from_duration(Duration::from_millis(16)),
                 move |_, _, state| {
                     ipc_for_timer.borrow_mut().poll_requests(state);
-                    render_all_drm_outputs(&mut rt_for_timer.borrow_mut(), state);
-                    TimeoutAction::ToDuration(Duration::from_millis(16))
+                    let next_delay = {
+                        let mut rt = rt_for_timer.borrow_mut();
+                        render_all_drm_outputs(&mut rt, state);
+                        let max_hz = rt
+                            .outputs
+                            .values()
+                            .filter_map(|a| a.output.current_mode())
+                            .map(|m| (f64::from(m.refresh) / 1000.0).clamp(30.0, 360.0))
+                            .fold(60.0_f64, f64::max);
+                        let frame_us = (1_000_000.0 / max_hz).round() as u64;
+                        Duration::from_micros(frame_us.clamp(2_700, 33_333))
+                    };
+                    TimeoutAction::ToDuration(next_delay)
                 },
             )
             .map_err(|err| anyhow::anyhow!("Failed to insert DRM frame timer: {err}"))?;
@@ -599,6 +636,61 @@ fn spawn_sibling_binary(state: &NeonState, binary_name: &str) {
 fn render_all_drm_outputs(rt: &mut DrmRuntime, state: &mut NeonState) {
     if rt.paused {
         return;
+    }
+
+    // Apply any pending hardware DRM mode / refresh-rate switches before rendering.
+    if !state.pending_drm_mode_changes.is_empty() {
+        let mode_changes = std::mem::take(&mut state.pending_drm_mode_changes);
+        let empty_elements: DrmOutputRenderElements<GlesRenderer, NeonRenderElement> =
+            DrmOutputRenderElements::default();
+        for (out_name, target_w, target_h, target_mhz) in mode_changes {
+            if let Some(active) = rt
+                .outputs
+                .values_mut()
+                .find(|a| a.output.name() == out_name)
+            {
+                let chosen = active
+                    .drm_modes
+                    .iter()
+                    .copied()
+                    .filter(|m| {
+                        let om = OutputMode::from(*m);
+                        om.size.w == target_w && om.size.h == target_h
+                    })
+                    .min_by_key(|m| (OutputMode::from(*m).refresh - target_mhz).abs());
+                if let Some(drm_mode) = chosen {
+                    match active
+                        .drm_output
+                        .use_mode(drm_mode, &mut rt.renderer, &empty_elements)
+                    {
+                        Ok(()) => {
+                            let new_om = OutputMode::from(drm_mode);
+                            active
+                                .output
+                                .change_current_state(Some(new_om), None, None, None);
+                            active.pending_vblank_since = None;
+                            info!(
+                                output = %out_name,
+                                width = new_om.size.w,
+                                height = new_om.size.h,
+                                refresh_mhz = new_om.refresh,
+                                "Applied hardware DRM/KMS display mode switch"
+                            );
+                        }
+                        Err(err) => {
+                            warn!(
+                                output = %out_name,
+                                target_w,
+                                target_h,
+                                target_mhz,
+                                ?err,
+                                "Failed to apply DRM/KMS mode switch"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let is_locked = state.is_locked();

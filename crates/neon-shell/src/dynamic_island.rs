@@ -63,7 +63,8 @@ use crate::{
         draw_dock_pill_liquid_glass, draw_hud_bar, draw_media_progress_bar,
         draw_module_badge_tile, draw_module_vector_icon, draw_network_sparkline,
         draw_notch_backdrop, draw_notch_liquid_glass, draw_round_circle_button,
-        draw_round_pin_button, draw_sf_airplay_icon, draw_sf_play_pause_icon, draw_sf_skip_icon,
+        draw_round_pin_button, draw_round_pin_button_glass, draw_sf_airplay_icon,
+        draw_sf_play_pause_icon, draw_sf_skip_icon,
         draw_timer_ring, draw_timer_ruler, draw_ui_vector_icon, extract_neon_palette_from_texture,
     },
     notifications::{
@@ -71,8 +72,8 @@ use crate::{
     },
 };
 
-const CANVAS_W: i32 = 684;
-const CANVAS_H: i32 = 456;
+const CANVAS_W: i32 = 760;
+const CANVAS_H: i32 = 474;
 const SHELL_TOP_OFFSET: i32 = 10;
 const COMPACT_EAR_R: f64 = 12.0;
 const EXPANDED_EAR_R: f64 = 16.0;
@@ -1679,35 +1680,49 @@ impl DynamicIsland {
         // ---------------------------------------------------------------------
         // MODULE STORE & APPEARANCE SWITCHER (Clean 3×4 App Gallery, Zero Scroll!)
         // ---------------------------------------------------------------------
-        let store_page = GtkBox::new(Orientation::Vertical, 10);
+        let store_page = GtkBox::new(Orientation::Vertical, 11);
         store_page.add_css_class("neon-island-store-pad");
-        store_page.set_size_request(628, 308);
+        store_page.set_size_request(704, 346);
 
-        let store_head = GtkBox::new(Orientation::Horizontal, 8);
+        let store_head = GtkBox::new(Orientation::Horizontal, 10);
         store_head.set_valign(Align::Center);
         let store_title = Label::new(Some("Modules"));
         store_title.add_css_class("neon-island-title-lbl");
+
+        let store_count_pill = GtkBox::new(Orientation::Horizontal, 6);
+        store_count_pill.add_css_class("neon-notch-docked-pill");
+        store_count_pill.set_valign(Align::Center);
+        let store_count_dot = GtkBox::new(Orientation::Horizontal, 0);
+        store_count_dot.add_css_class("neon-notch-docked-dot");
+        store_count_dot.set_valign(Align::Center);
         let store_count_lbl = Label::new(Some("5/5 Docked"));
-        store_count_lbl.add_css_class("neon-island-count-chip");
+        store_count_lbl.add_css_class("neon-notch-docked-lbl");
+        store_count_pill.append(&store_count_dot);
+        store_count_pill.append(&store_count_lbl);
+
         let store_sp = GtkBox::new(Orientation::Horizontal, 0);
         store_sp.set_hexpand(true);
         let app_lbl = Label::new(Some("Style"));
-        app_lbl.add_css_class("neon-island-muted-xs");
+        app_lbl.add_css_class("neon-notch-style-lbl");
         let store_appearance_row = GtkBox::new(Orientation::Horizontal, 2);
         store_appearance_row.add_css_class("neon-notch-style-seg");
         store_head.append(&store_title);
-        store_head.append(&store_count_lbl);
+        store_head.append(&store_count_pill);
         store_head.append(&store_sp);
         store_head.append(&app_lbl);
         store_head.append(&store_appearance_row);
         store_page.append(&store_head);
 
+        let store_div = GtkBox::new(Orientation::Horizontal, 0);
+        store_div.add_css_class("neon-notch-store-divider");
+        store_page.append(&store_div);
+
         let store_grid = FlowBox::new();
         store_grid.add_css_class("neon-notch-store-grid");
         store_grid.set_max_children_per_line(3);
         store_grid.set_min_children_per_line(3);
-        store_grid.set_row_spacing(8);
-        store_grid.set_column_spacing(8);
+        store_grid.set_row_spacing(10);
+        store_grid.set_column_spacing(10);
         store_grid.set_homogeneous(true);
         store_grid.set_vexpand(true);
         store_grid.set_selection_mode(SelectionMode::None);
@@ -2170,11 +2185,11 @@ impl DynamicIsland {
             island.dock_store_canvas.set_draw_func(move |area, cr, w, h| {
                 let active = st_rc.borrow().active_module == NotchModule::Store;
                 let rgba = if active || store_hover.get() {
-                    (1.0, 1.0, 1.0, 0.98)
+                    (1.0, 1.0, 1.0, 1.0)
                 } else if widget_in_liquid_glass(area) {
-                    (0.90, 0.94, 1.0, 0.84)
+                    (0.92, 0.95, 1.0, 0.90)
                 } else {
-                    (0.62, 0.62, 0.66, 0.95)
+                    (0.88, 0.91, 0.96, 0.90)
                 };
                 draw_module_vector_icon(cr, f64::from(w), f64::from(h), NotchModule::Store, rgba);
             });
@@ -3401,7 +3416,7 @@ impl DynamicIsland {
     /// Updates compositor protocol capability & cached wallpaper glass surface cleanly even
     /// when `--open-island-test` freezes normal state machine updates.
     pub fn sync_compositor_backdrop_caps(&self, snapshot: &DesktopSnapshot) {
-        let gpu_ok = snapshot.appearance.protocol_rev >= neon_ipc::APPEARANCE_PROTOCOL_REV;
+        let gpu_ok = snapshot.appearance.protocol_rev >= 8;
         let is_light =
             snapshot.appearance.theme == "neon_light" || snapshot.appearance.theme == "light";
         let (out_w, out_h) = snapshot
@@ -4050,11 +4065,11 @@ impl DynamicIsland {
                 let is_lg = st_rc_dock.borrow().prefs.appearance == NotchAppearance::LiquidGlass
                     || widget_in_liquid_glass(area);
                 let rgba = if is_active || hov_draw.get() {
-                    (1.0, 1.0, 1.0, 0.98)
+                    (1.0, 1.0, 1.0, 1.0)
                 } else if is_lg {
-                    (0.90, 0.94, 1.0, 0.84)
+                    (0.92, 0.95, 1.0, 0.90)
                 } else {
-                    (0.62, 0.62, 0.66, 0.95)
+                    (0.88, 0.91, 0.96, 0.90)
                 };
                 draw_module_vector_icon(cr, f64::from(w), f64::from(h), module, rgba);
             });
@@ -4121,9 +4136,9 @@ impl DynamicIsland {
             open_btn.set_hexpand(true);
             open_btn.set_valign(Align::Center);
 
-            let open_row = GtkBox::new(Orientation::Horizontal, 8);
+            let open_row = GtkBox::new(Orientation::Horizontal, 10);
             open_row.set_valign(Align::Center);
-            let badge = build_module_badge_canvas(module, 32);
+            let badge = build_module_badge_canvas(module, 36);
 
             let col = GtkBox::new(Orientation::Vertical, 1);
             col.set_valign(Align::Center);
@@ -4132,13 +4147,13 @@ impl DynamicIsland {
             title.add_css_class("neon-notch-store-title");
             title.set_halign(Align::Start);
             title.set_xalign(0.0);
-            title.set_max_width_chars(13);
+            title.set_max_width_chars(16);
             title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             let sub = Label::new(Some(module.subtitle()));
             sub.add_css_class("neon-notch-store-sub");
             sub.set_halign(Align::Start);
             sub.set_xalign(0.0);
-            sub.set_max_width_chars(16);
+            sub.set_max_width_chars(21);
             sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             col.append(&title);
             col.append(&sub);
@@ -5831,7 +5846,7 @@ impl DynamicIsland {
             "battery" => (512.0, 176.0, 32.0),
             "awake" => (472.0, 168.0, 32.0),
             "hud" => (468.0, 164.0, 32.0),
-            "store" => (628.0, 308.0, 32.0),
+            "store" => (704.0, 346.0, 32.0),
             "notif" => {
                 let (_, nat_h, _, _) = self.notif_page.measure(Orientation::Vertical, 396);
                 let nh = f64::from((((nat_h + 11) / 2) * 2).clamp(74, 152));
@@ -6704,24 +6719,14 @@ fn build_round_pin_btn(pinned: bool, size: i32, accent: Rgb, tooltip: &str) -> B
     let hov_draw = Rc::clone(&hovered);
     canvas.set_draw_func(move |area, cr, w, h| {
         if !pinned && widget_in_liquid_glass(area) {
-            let bg = (1.0, 1.0, 1.0, if hov_draw.get() { 0.28 } else { 0.16 });
-            let fg = (1.0, 1.0, 1.0, 0.94);
-            draw_round_circle_button(
+            draw_round_pin_button_glass(
                 cr,
                 f64::from(w),
                 f64::from(h),
-                bg,
-                fg,
-                UiVectorIcon::Pin { pinned: false },
+                false,
+                hov_draw.get(),
+                accent,
             );
-            let cw = f64::from(w);
-            let ch = f64::from(h);
-            let r = (cw.min(ch) * 0.5 - 0.5).max(8.0);
-            cr.new_sub_path();
-            cr.arc(cw * 0.5, ch * 0.5, r, 0.0, std::f64::consts::TAU);
-            cr.set_source_rgba(1.0, 1.0, 1.0, if hov_draw.get() { 0.44 } else { 0.30 });
-            cr.set_line_width(0.95);
-            let _ = cr.stroke();
         } else {
             draw_round_pin_button(cr, f64::from(w), f64::from(h), pinned, hov_draw.get(), accent);
         }

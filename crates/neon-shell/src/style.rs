@@ -172,12 +172,17 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
     let d_dock_hide = scale_ms(dock_motion_on, 220);
     let d_dock_fx = scale_ms(dock_motion_on, 160);
     let dock_hop_tf = if dock_motion_on {
-        "translateY(-14px) scale(1.16)"
+        "translateY(-13px) scale(1.12)"
+    } else {
+        "none"
+    };
+    let dock_hop_tb_flush_tf = if dock_motion_on {
+        "translateY(-3px) scale(1.06)"
     } else {
         "none"
     };
     let dock_hop_v_tf = if dock_motion_on {
-        "scale(1.16)"
+        "scale(1.14)"
     } else {
         "none"
     };
@@ -233,6 +238,7 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
     let blur_s = appearance.blur_strength.clamp(0.0, 2.0);
     let accent = &appearance.accent_color;
     let dock_h = appearance.dock_height.clamp(36, 88);
+    let dock_wave_css = build_dock_wave_css(appearance.dock_magnification_scale);
     let panel_a = if high_contrast {
         1.0
     } else if reduce_blur {
@@ -452,31 +458,126 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
 
     let (
         qs_panel_bg,
+        qs_panel_grad,
         qs_inner_bg,
         qs_pill_bg,
         qs_pill_hover,
-        qs_pill_active_bg,
         qs_pill_active_fg,
         pm_scrim_bg,
     ) = if is_light {
         (
-            if high_contrast { "#FFFFFF" } else { "rgba(244, 248, 255, 0.72)" },
-            if high_contrast { "#F1F5F9" } else { "rgba(255, 255, 255, 0.58)" },
-            if high_contrast { "#E2E8F0" } else { "rgba(255, 255, 255, 0.62)" },
-            "rgba(255, 255, 255, 0.84)",
-            accent.as_str(),
+            if high_contrast {
+                "#FFFFFF"
+            } else if reduce_blur {
+                "rgba(247, 249, 253, 0.96)"
+            } else {
+                "rgba(246, 249, 255, 0.78)"
+            },
+            if high_contrast {
+                "none"
+            } else {
+                "linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.0) 42%)"
+            },
+            if high_contrast { "#F1F5F9" } else { "rgba(15, 23, 42, 0.045)" },
+            if high_contrast { "#E2E8F0" } else { "rgba(15, 23, 42, 0.06)" },
+            "rgba(15, 23, 42, 0.11)",
             "#FFFFFF",
             if high_contrast { "rgba(232, 238, 248, 0.90)" } else { "rgba(218, 226, 240, 0.42)" },
         )
     } else {
         (
-            if high_contrast { "#0B1120" } else { "rgba(15, 20, 32, 0.62)" },
-            if high_contrast { "#111827" } else { "rgba(255, 255, 255, 0.08)" },
-            if high_contrast { "#1E293B" } else { "rgba(255, 255, 255, 0.11)" },
-            "rgba(255, 255, 255, 0.18)",
-            accent.as_str(),
+            if high_contrast {
+                "#0B1120"
+            } else if reduce_blur {
+                "rgba(18, 20, 27, 0.95)"
+            } else {
+                "rgba(18, 21, 30, 0.74)"
+            },
+            if high_contrast {
+                "none"
+            } else {
+                "linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.0) 42%)"
+            },
+            if high_contrast { "#111827" } else { "rgba(255, 255, 255, 0.048)" },
+            if high_contrast { "#1E293B" } else { "rgba(255, 255, 255, 0.075)" },
+            "rgba(255, 255, 255, 0.13)",
             "#FFFFFF",
             if high_contrast { "rgba(6, 9, 16, 0.90)" } else { "rgba(7, 10, 18, 0.44)" },
+        )
+    };
+
+    // Derive sleek, restrained accent gradients from the user's live accent color (minimal shadow)
+    let accent_rgb = parse_hex_rgb(accent);
+    let accent_hi = mix_rgb(accent_rgb, (255, 255, 255), 0.15);
+    let accent_mid = format!("#{:02x}{:02x}{:02x}", accent_rgb.0, accent_rgb.1, accent_rgb.2);
+    let accent_lo = mix_rgb(accent_rgb, (6, 12, 24), 0.16);
+    let accent_h_hi = mix_rgb(accent_rgb, (255, 255, 255), 0.24);
+    let accent_h_mid = mix_rgb(accent_rgb, (255, 255, 255), 0.08);
+    let accent_h_lo = mix_rgb(accent_rgb, (6, 12, 24), 0.08);
+    let qs_active_grad = format!(
+        "linear-gradient(135deg, {accent_hi} 0%, {accent_mid} 58%, {accent_lo} 100%)"
+    );
+    let qs_active_hover_grad = format!(
+        "linear-gradient(135deg, {accent_h_hi} 0%, {accent_h_mid} 58%, {accent_h_lo} 100%)"
+    );
+    let qs_active_item_bg = format!(
+        "rgba({}, {}, {}, 0.18)",
+        accent_rgb.0, accent_rgb.1, accent_rgb.2
+    );
+    let accent_lum = (0.2126 * f32::from(accent_rgb.0)
+        + 0.7152 * f32::from(accent_rgb.1)
+        + 0.0722 * f32::from(accent_rgb.2))
+        / 255.0;
+    let qs_active_fg = if accent_lum > 0.78 {
+        "#090E1A"
+    } else {
+        qs_pill_active_fg
+    };
+    let (
+        qs_glass_pill_grad,
+        qs_glass_card_grad,
+        qs_glass_circle_grad,
+        qs_glass_circle_hover_grad,
+        qs_glass_border,
+        qs_glass_border_strong,
+        qs_tile_icon_bg,
+        qs_pill_shadow,
+        qs_card_shadow,
+        qs_circle_shadow,
+        qs_panel_inset,
+        shot_shutter_ring,
+        shot_shutter_ring_hover,
+    ) = if is_light {
+        (
+            "linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.68) 100%)",
+            "linear-gradient(180deg, rgba(255, 255, 255, 0.76) 0%, rgba(255, 255, 255, 0.58) 100%)",
+            "linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.68) 100%)",
+            "linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.80) 100%)",
+            "rgba(15, 23, 42, 0.09)",
+            "rgba(15, 23, 42, 0.13)",
+            "rgba(15, 23, 42, 0.07)",
+            "0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85)",
+            "0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85)",
+            "0 1px 3px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85)",
+            "inset 0 1px 0 rgba(255, 255, 255, 0.85)",
+            "rgba(15, 23, 42, 0.34)",
+            "rgba(15, 23, 42, 0.58)",
+        )
+    } else {
+        (
+            "linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.05) 100%)",
+            "linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.035) 100%)",
+            "linear-gradient(180deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.055) 100%)",
+            "linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.095) 100%)",
+            "rgba(255, 255, 255, 0.09)",
+            "rgba(255, 255, 255, 0.13)",
+            "rgba(255, 255, 255, 0.10)",
+            "0 1px 2px rgba(0, 0, 0, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.09)",
+            "0 1px 2px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.07)",
+            "0 1px 3px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.10)",
+            "inset 0 1px 0 rgba(255, 255, 255, 0.12)",
+            "rgba(255, 255, 255, 0.82)",
+            "#FFFFFF",
         )
     };
 
@@ -938,10 +1039,16 @@ button.neon-cc-toggle-btn.active {{
     padding: 0;
 }}
 
+/* 24px transparent click-through pop-out headroom above Combined Bottom Taskbar so clicked
+   launch-hop icons and magnified hover icons rise cleanly ABOVE the panel border without clipping. */
+.neon-dock-wrapper.combined-taskbar.combined-headroom {{
+    padding: 24px 0 0 0;
+}}
+
 .neon-taskbar-combined {{
     background-color: {panel_bg};
     border-top: 1px solid {border_glass};
-    box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.24);
     padding: 0 16px;
     min-height: {dock_h}px;
     color: {fg_primary};
@@ -1098,8 +1205,24 @@ button.neon-dock-item.dock-icon-enter {{
     transition: none;
 }}
 
+/* Critically-damped transform curve inside Combined Bottom Taskbar prevents downward spring
+   overshoot below the bottom edge of the screen when a clicked launch-hop settles back down. */
+.neon-dock-container.in-taskbar button.neon-dock-item {{
+    transition: transform 240ms cubic-bezier(0.22, 1.0, 0.36, 1.0),
+                margin-left {d_dock_wave}ms cubic-bezier(0.22, 1.0, 0.36, 1.0),
+                margin-right {d_dock_wave}ms cubic-bezier(0.22, 1.0, 0.36, 1.0),
+                margin-top {d_dock_wave}ms cubic-bezier(0.22, 1.0, 0.36, 1.0),
+                margin-bottom {d_dock_wave}ms cubic-bezier(0.22, 1.0, 0.36, 1.0),
+                opacity {d_dock_fx}ms {m3_fast_fx},
+                background-color {d_dock_fx}ms {m3_fast_fx};
+}}
+
 button.neon-dock-item.dock-launch-hop {{
     transform: {dock_hop_tf};
+}}
+
+.neon-dock-wrapper.combined-taskbar:not(.combined-headroom) .neon-dock-container.in-taskbar button.neon-dock-item.dock-launch-hop {{
+    transform: {dock_hop_tb_flush_tf};
 }}
 
 .neon-dock-container.dock-vertical button.neon-dock-item.dock-launch-hop {{
@@ -1141,66 +1264,22 @@ button.neon-dock-item:hover {{
     background-color: rgba(255, 255, 255, 0.11);
 }}
 
-/* macOS Gaussian Parabolic Wave Magnification — Floating Horizontal Dock */
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-1 {{ margin-left: 1px; margin-right: 1px; }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-2 {{ margin-left: 2px; margin-right: 2px; }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-3 {{ margin-left: 2px; margin-right: 2px; }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-4 {{ margin-left: 3px; margin-right: 3px; }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-5 {{ margin-left: 4px; margin-right: 4px; }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-6 {{ margin-left: 5px; margin-right: 5px; }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-7 {{ margin-left: 5px; margin-right: 5px; }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-8 {{ margin-left: 6px; margin-right: 6px; }}
+/* macOS Gaussian Parabolic Wave Magnification (live-scaled by dock_magnification_scale) */
+{dock_wave_css}
 
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-1 .neon-dock-icon-slot {{ transform: translateY(-1px) scale(1.05); }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-2 .neon-dock-icon-slot {{ transform: translateY(-2px) scale(1.10); }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-3 .neon-dock-icon-slot {{ transform: translateY(-3px) scale(1.15); }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-4 .neon-dock-icon-slot {{ transform: translateY(-4px) scale(1.20); }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-5 .neon-dock-icon-slot {{ transform: translateY(-5px) scale(1.25); }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-6 .neon-dock-icon-slot {{ transform: translateY(-6px) scale(1.29); }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-7 .neon-dock-icon-slot {{ transform: translateY(-7px) scale(1.33); }}
-.neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-8 .neon-dock-icon-slot {{ transform: translateY(-8px) scale(1.36); }}
-
-/* macOS Gaussian Parabolic Wave Magnification — Combined Bottom Taskbar (zero edge clipping) */
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-1 {{ margin-left: 1px; margin-right: 1px; }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-2 {{ margin-left: 2px; margin-right: 2px; }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-3 {{ margin-left: 2px; margin-right: 2px; }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-4 {{ margin-left: 3px; margin-right: 3px; }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-5 {{ margin-left: 4px; margin-right: 4px; }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-6 {{ margin-left: 5px; margin-right: 5px; }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-7 {{ margin-left: 5px; margin-right: 5px; }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-8 {{ margin-left: 6px; margin-right: 6px; }}
-
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-1 .neon-dock-icon-slot {{ transform: scale(1.03); }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-2 .neon-dock-icon-slot {{ transform: scale(1.06); }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-3 .neon-dock-icon-slot {{ transform: scale(1.09); }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-4 .neon-dock-icon-slot {{ transform: translateY(-0.5px) scale(1.12); }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-5 .neon-dock-icon-slot {{ transform: translateY(-0.5px) scale(1.15); }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-6 .neon-dock-icon-slot {{ transform: translateY(-1px) scale(1.18); }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-7 .neon-dock-icon-slot {{ transform: translateY(-1px) scale(1.20); }}
-.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-8 .neon-dock-icon-slot {{ transform: translateY(-1px) scale(1.22); }}
-
-/* macOS Gaussian Parabolic Wave Magnification — Vertical Left/Right Dock */
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-1 {{ margin: 1px 0; }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-2 {{ margin: 2px 0; }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-3 {{ margin: 2px 0; }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-4 {{ margin: 3px 0; }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-5 {{ margin: 4px 0; }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-6 {{ margin: 5px 0; }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-7 {{ margin: 5px 0; }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-8 {{ margin: 6px 0; }}
-
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-1 .neon-dock-icon-slot {{ transform: scale(1.05); }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-2 .neon-dock-icon-slot {{ transform: scale(1.10); }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-3 .neon-dock-icon-slot {{ transform: scale(1.14); }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-4 .neon-dock-icon-slot {{ transform: scale(1.19); }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-5 .neon-dock-icon-slot {{ transform: scale(1.23); }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-6 .neon-dock-icon-slot {{ transform: scale(1.27); }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-7 .neon-dock-icon-slot {{ transform: scale(1.31); }}
-.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-8 .neon-dock-icon-slot {{ transform: scale(1.34); }}
+/* Avoid double-stacking hover wave magnification on top of the click launch-hop transform. */
+button.neon-dock-item.dock-launch-hop .neon-dock-icon-slot,
+.neon-dock-container.dock-magnify button.neon-dock-item.dock-launch-hop .neon-dock-icon-slot,
+.neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-launch-hop .neon-dock-icon-slot,
+.neon-dock-wrapper.combined-taskbar.combined-headroom .neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-launch-hop .neon-dock-icon-slot,
+.neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-launch-hop .neon-dock-icon-slot {{
+    transform: scale(1.0);
+}}
 
 button.neon-dock-item:active .neon-dock-icon-slot,
 .neon-dock-container.dock-magnify button.neon-dock-item:active .neon-dock-icon-slot,
 .neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item:active .neon-dock-icon-slot,
+.neon-dock-wrapper.combined-taskbar.combined-headroom .neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item:active .neon-dock-icon-slot,
 .neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item:active .neon-dock-icon-slot {{
     transform: scale(0.88);
 }}
@@ -1235,29 +1314,30 @@ button.neon-dock-item.focused {{
     margin: 0 5px;
 }}
 
-/* Floating Liquid Glass Above-Icon App Title Pill (macOS Dock Tooltip) */
+/* Minimal Long-Dwell Floating Dock App Name (plain normal text, no pill box) */
 .neon-dock-tooltip-wrap {{
     background-color: transparent;
     background-image: none;
     border: none;
     box-shadow: none;
-    padding: 8px 14px 10px 14px;
+    padding: 4px 8px 6px 8px;
 }}
 
 .neon-dock-tooltip-pill {{
-    background-color: {popover_bg};
-    background-image: {cc_glass_grad};
-    border: 1px solid {cc_glass_border};
-    border-radius: 14px;
-    padding: 5px 14px;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0;
+    padding: 0 2px;
+    box-shadow: none;
 }}
 
 .neon-dock-tooltip-label {{
-    color: {fg_primary};
+    color: #FFFFFF;
     font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.15px;
+    font-weight: 500;
+    letter-spacing: 0.1px;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.88), 0 0 2px rgba(0, 0, 0, 0.72);
 }}
 
 /* ===================== LIQUID GLASS FLOATING CONTROL CENTER ===================== */
@@ -1440,14 +1520,14 @@ button.neon-cc-media-btn:disabled {{
 .neon-cc-title {{
     color: {fg_primary};
     font-weight: 700;
-    font-size: 13px;
+    font-size: 12px;
     letter-spacing: 0.1px;
 }}
 
 .neon-cc-sub {{
     color: {fg_muted};
     font-weight: 500;
-    font-size: 11px;
+    font-size: 10.5px;
 }}
 
 .neon-qs-title {{
@@ -1517,9 +1597,9 @@ button.neon-cc-output-circle:hover {{
     transform: scale(1.06);
 }}
 
-/* Sleek Liquid Glass Sliders (Thin translucent track + crisp white fill + round white knob) */
+/* Sleek Minimal Sliders (Clean translucent track + crisp bright fill + smooth round knob) */
 scale.neon-cc-slider {{
-    padding: 7px 0;
+    padding: 5px 0;
     margin: 0;
 }}
 
@@ -1528,8 +1608,8 @@ scale.neon-cc-slider > trough {{
     background-color: {cc_slider_trough};
     border: none;
     border-radius: 999px;
-    min-height: 6px;
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
+    min-height: 5px;
+    box-shadow: none;
 }}
 
 scale.neon-cc-slider > trough > highlight {{
@@ -1547,20 +1627,20 @@ scale.neon-cc-slider > trough > slider:active {{
     background-color: #FFFFFF;
     border: none;
     outline: none;
-    border-radius: 9px;
-    min-width: 18px;
-    min-height: 18px;
-    margin: -6px 0;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30);
+    border-radius: 999px;
+    min-width: 14px;
+    min-height: 14px;
+    margin: -4.5px 0;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
     transition: transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
 scale.neon-cc-slider:hover > trough > slider {{
-    transform: scale(1.14);
+    transform: scale(1.10);
 }}
 
 scale.neon-cc-slider:active > trough > slider {{
-    transform: scale(1.22);
+    transform: scale(1.18);
 }}
 
 /* Compact System Power Glass Pill (exact 316 px border-box = 302+12+2) */
@@ -2549,84 +2629,107 @@ button.neon-notif-action-btn:active {{
     transform: scale(0.95);
 }}
 
-/* ===================== FROSTED GLASS QUICK SETTINGS (MATERIAL 3 EXPRESSIVE) ===================== */
+/* ===================== MODERN REFINED QUICK SETTINGS ===================== */
 
 .neon-qs-panel-card {{
     background-color: {qs_panel_bg};
-    background-image: {cc_glass_grad};
-    border: 1px solid {cc_glass_border};
-    border-radius: 24px;
-    padding: 14px;
-    box-shadow: {specular_inset};
+    background-image: {qs_panel_grad};
+    border: 1px solid {qs_glass_border_strong};
+    border-radius: 22px;
+    padding: 11px;
+    box-shadow: {qs_panel_inset};
     color: {fg_primary};
+}}
+
+.neon-qs-page {{
+    padding: 2px;
 }}
 
 .neon-qs-status-pill {{
-    background-color: {qs_inner_bg};
-    border: 1px solid {border_subtle};
+    background-color: transparent;
+    background-image: {qs_glass_pill_grad};
+    border: 1px solid {qs_glass_border};
     border-radius: 999px;
-    padding: 4px 11px;
+    padding: 3px 10px;
     min-height: 24px;
+    box-shadow: {qs_pill_shadow};
 }}
 
 button.neon-qs-header-power-btn {{
-    background-image: none;
-    background-color: {qs_pill_bg};
-    border: 1px solid {border_subtle};
-    box-shadow: none;
+    background-color: transparent;
+    background-image: {qs_glass_pill_grad};
+    border: 1px solid {qs_glass_border};
+    box-shadow: {qs_pill_shadow};
     border-radius: 999px;
-    padding: 4px 12px;
-    min-height: 28px;
+    padding: 3px 10px;
+    min-height: 24px;
     color: {fg_primary};
-    transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-color {d_fast_fx}ms {m3_fast_fx},
+    transition: border-color {d_fast_fx}ms {m3_fast_fx},
                 transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
 button.neon-qs-header-power-btn:hover {{
-    background-color: {qs_pill_hover};
-    border-color: {cc_glass_border};
-    transform: scale(1.05);
+    background-image: {qs_glass_circle_hover_grad};
+    border-color: {qs_glass_border_strong};
 }}
 
 button.neon-qs-header-power-btn:active {{
-    transform: scale(0.92);
+    transform: scale(0.95);
 }}
 
 .neon-qs-header-btn-lbl {{
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     color: {fg_primary};
 }}
 
-/* Equal-Length Split Connectivity Pills (Material 3 Expressive Shape Morphing) */
+/* Compact 2x1 Split Connectivity Tiles */
 .neon-qs-split-pill {{
-    background-color: {qs_pill_bg};
-    border: 1px solid {border_subtle};
-    border-radius: 16px;
-    min-height: 54px;
+    background-color: transparent;
+    background-image: {qs_glass_card_grad};
+    border: 1px solid {qs_glass_border};
+    border-radius: 14px;
+    min-height: 44px;
+    box-shadow: {qs_pill_shadow};
     color: {fg_primary};
-    transition: background-color {d_def_fx}ms {m3_def_fx},
-                border-color {d_def_fx}ms {m3_def_fx},
-                border-radius {d_def_fx}ms {m3_def_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
+    transition: border-color {d_def_fx}ms {m3_def_fx};
 }}
 
 .neon-qs-split-pill.active {{
-    background-color: alpha({qs_pill_active_bg}, 0.88);
-    border-color: rgba(255, 255, 255, 0.28);
-    border-radius: 26px;
-    color: {qs_pill_active_fg};
+    background-color: {accent_mid};
+    background-image: {qs_active_grad};
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 14px;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.12),
+                inset 0 1px 0 rgba(255, 255, 255, 0.26);
+    color: {qs_active_fg};
+}}
+
+.neon-qs-split-pill.active:hover {{
+    background-image: {qs_active_hover_grad};
+}}
+
+.neon-qs-tile-icon-circle {{
+    background-color: {qs_tile_icon_bg};
+    border: 1px solid {qs_glass_border};
+    border-radius: 999px;
+    min-width: 28px;
+    min-height: 28px;
+    box-shadow: none;
+}}
+
+.neon-qs-split-pill.active .neon-qs-tile-icon-circle {{
+    background-color: rgba(255, 255, 255, 0.20);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    box-shadow: none;
 }}
 
 .neon-qs-split-pill.active .neon-qs-pill-title,
 .neon-qs-split-pill.active .neon-qs-pill-sub,
 .neon-qs-split-pill.active .neon-qs-split-icon,
-.neon-qs-split-pill.active .neon-qs-tiling-layout-lbl,
 .neon-qs-split-pill.active button.neon-qs-split-main,
-.neon-qs-split-pill.active button.neon-qs-split-arrow,
-.neon-qs-split-pill.active button.neon-qs-split-layout-btn {{
-    color: {qs_pill_active_fg};
+.neon-qs-split-pill.active button.neon-qs-split-arrow {{
+    color: {qs_active_fg};
 }}
 
 button.neon-qs-split-main {{
@@ -2634,24 +2737,24 @@ button.neon-qs-split-main {{
     background-color: transparent;
     border: none;
     box-shadow: none;
-    border-radius: 24px 0 0 24px;
-    padding: 8px 8px 8px 12px;
+    border-radius: 14px 0 0 14px;
+    padding: 4px 4px 4px 8px;
     color: {fg_primary};
     transition: background-color {d_fast_fx}ms {m3_fast_fx}, transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
 button.neon-qs-split-main:hover {{
-    background-color: rgba(255, 255, 255, 0.11);
+    background-color: rgba(255, 255, 255, 0.08);
 }}
 
 button.neon-qs-split-main:active {{
-    transform: scale(0.95);
+    transform: scale(0.97);
 }}
 
 .neon-qs-split-sep {{
     background-color: rgba(255, 255, 255, 0.16);
     min-width: 1px;
-    margin: 10px 0;
+    margin: 8px 0;
 }}
 
 button.neon-qs-split-arrow {{
@@ -2659,51 +2762,24 @@ button.neon-qs-split-arrow {{
     background-color: transparent;
     border: none;
     box-shadow: none;
-    border-radius: 0 24px 24px 0;
-    min-width: 30px;
-    padding: 0 6px;
+    border-radius: 0 14px 14px 0;
+    min-width: 24px;
+    padding: 0 5px;
     color: {fg_primary};
     transition: background-color {d_fast_fx}ms {m3_fast_fx}, transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
 button.neon-qs-split-arrow:hover {{
-    background-color: rgba(255, 255, 255, 0.15);
+    background-color: rgba(255, 255, 255, 0.12);
 }}
 
 button.neon-qs-split-arrow:active {{
-    transform: scale(0.88);
+    transform: scale(0.92);
 }}
 
-button.neon-qs-split-layout-btn {{
-    background-image: none;
-    background-color: transparent;
-    border: none;
-    box-shadow: none;
-    border-radius: 0 24px 24px 0;
-    min-width: 84px;
-    padding: 0 12px;
-    color: {fg_primary};
-    transition: background-color {d_fast_fx}ms {m3_fast_fx}, transform {d_fast_sp}ms {m3_fast_sp};
-}}
-
-button.neon-qs-split-layout-btn:hover {{
-    background-color: rgba(255, 255, 255, 0.15);
-}}
-
-button.neon-qs-split-layout-btn:active {{
-    transform: scale(0.93);
-}}
-
-.neon-qs-tiling-layout-lbl {{
-    font-size: 11.5px;
-    font-weight: 700;
-    color: {fg_primary};
-}}
-
-/* Material 3 Expressive Elastic Chevron Flip */
 .neon-qs-chevron {{
     transform: rotate(0deg);
-    transition: transform {d_fast_sp}ms {m3_fast_sp};
+    transition: transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-qs-chevron.expanded {{
@@ -2711,99 +2787,343 @@ button.neon-qs-split-layout-btn:active {{
 }}
 
 .neon-qs-pill-title {{
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 700;
     color: {fg_primary};
 }}
 
 .neon-qs-pill-sub {{
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 500;
     color: {fg_muted};
-    opacity: 0.90;
+    opacity: 0.88;
 }}
 
-/* Inline Expandable Dropdown Card (Material 3 Expressive Spring Reveal) */
-.neon-qs-dropdown-card {{
+/* Unified Recessed Sliders Card (Display, Sound Output & Mic Input Sliders) */
+.neon-qs-inner-card {{
+    background-color: transparent;
+    background-image: {qs_glass_card_grad};
+    border: 1px solid {qs_glass_border};
+    border-radius: 16px;
+    padding: 9px 12px 10px 12px;
+    box-shadow: {qs_card_shadow};
+}}
+
+/* Inline Output / Input Audio Device Selector Pill & Dropdown List */
+button.neon-qs-device-btn {{
+    background-image: none;
+    background-color: {qs_pill_bg};
+    border: 1px solid {qs_glass_border};
+    box-shadow: none;
+    border-radius: 999px;
+    padding: 1px 8px;
+    min-height: 20px;
+    color: {fg_primary};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-qs-device-btn:hover {{
+    background-color: {qs_pill_hover};
+    border-color: {qs_glass_border_strong};
+}}
+
+.neon-qs-device-btn-lbl {{
+    font-size: 10px;
+    font-weight: 500;
+    color: {fg_primary};
+    opacity: 0.88;
+}}
+
+.neon-qs-device-list {{
     background-color: {qs_inner_bg};
-    border: 1px solid {border_subtle};
-    border-radius: 18px;
-    padding: 10px 12px;
-    transition: opacity {d_def_fx}ms {m3_def_fx},
-                transform {d_def_sp}ms {m3_def_sp},
-                border-radius {d_def_fx}ms {m3_def_fx};
-}}
-
-.neon-qs-dropdown-card.dd-closed {{
-    opacity: 0;
-    transform: translateY(-10px) scale(0.95);
+    border: 1px solid {qs_glass_border};
     border-radius: 12px;
+    padding: 4px;
+    margin-top: 4px;
 }}
 
-.neon-qs-dropdown-card.dd-swap {{
-    opacity: 0.45;
-    transform: translateY(-4px) scale(0.98);
-    transition: opacity {d_fast_fx}ms {m3_fast_fx}, transform {d_fast_fx}ms {m3_fast_fx};
+button.neon-qs-device-item {{
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 8px;
+    padding: 5px 8px;
+    color: {fg_primary};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx};
 }}
 
-.neon-qs-dropdown-card.dd-open {{
-    opacity: 1;
-    transform: translateY(0px) scale(1.0);
-    border-radius: 18px;
+button.neon-qs-device-item:hover {{
+    background-color: {qs_pill_hover};
+}}
+
+button.neon-qs-device-item.active {{
+    background-color: {qs_active_item_bg};
+}}
+
+.neon-qs-device-item-lbl {{
+    font-size: 11px;
+    font-weight: 600;
+    color: {fg_primary};
+}}
+
+/* Compact Circular Quick-Toggle Row (Tiling, Layout, Dark Mode, Screenshot) */
+.neon-qs-circles-row {{
+    padding: 2px 2px;
+}}
+
+button.neon-qs-circle-btn {{
+    background-color: transparent;
+    background-image: {qs_glass_circle_grad};
+    border: 1px solid {qs_glass_border};
+    box-shadow: {qs_circle_shadow};
+    border-radius: 999px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    margin: 0;
+    color: {fg_primary};
+    transition: border-color {d_def_fx}ms {m3_def_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-qs-circle-btn:hover {{
+    background-image: {qs_glass_circle_hover_grad};
+    border-color: {qs_glass_border_strong};
+}}
+
+button.neon-qs-circle-btn:active {{
+    transform: scale(0.94);
+}}
+
+button.neon-qs-circle-btn.active {{
+    background-color: {accent_mid};
+    background-image: {qs_active_grad};
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.12),
+                inset 0 1px 0 rgba(255, 255, 255, 0.30);
+    color: {qs_active_fg};
+}}
+
+button.neon-qs-circle-btn.active:hover {{
+    background-image: {qs_active_hover_grad};
+}}
+
+button.neon-qs-circle-btn.active .neon-qs-circle-icon {{
+    color: {qs_active_fg};
+}}
+
+.neon-qs-circle-lbl {{
+    font-size: 10.5px;
+    font-weight: 600;
+    color: {fg_primary};
+    opacity: 0.86;
+}}
+
+/* Compact Rounded Pill Power Mode Switcher */
+.neon-qs-seg-track {{
+    background-color: {qs_inner_bg};
+    border: 1px solid {qs_glass_border};
+    border-radius: 999px;
+    padding: 3px;
+    box-shadow: none;
+}}
+
+button.neon-qs-seg-btn {{
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: 999px;
+    padding: 4px 4px;
+    min-height: 24px;
+    color: {fg_muted};
+    font-size: 11px;
+    font-weight: 600;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-qs-seg-btn:hover {{
+    color: {fg_primary};
+    background-color: rgba(255, 255, 255, 0.06);
+}}
+
+button.neon-qs-seg-btn:active {{
+    transform: scale(0.96);
+}}
+
+button.neon-qs-seg-btn.active {{
+    background-color: {accent_mid};
+    background-image: {qs_active_grad};
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14),
+                inset 0 1px 0 rgba(255, 255, 255, 0.26);
+    color: {qs_active_fg};
+    font-weight: 700;
+    border-radius: 999px;
+}}
+
+/* Refined In-Place Wi-Fi & Bluetooth Drop-Down Sub-Menus */
+.neon-qs-sub-header {{
+    padding: 1px 1px 2px 1px;
+}}
+
+button.neon-qs-back-btn,
+button.neon-qs-sub-icon-btn {{
+    background-image: none;
+    background-color: {qs_pill_bg};
+    border: 1px solid {qs_glass_border};
+    box-shadow: none;
+    border-radius: 999px;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    margin: 0;
+    color: {fg_primary};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-qs-back-btn:hover,
+button.neon-qs-sub-icon-btn:hover {{
+    background-color: {qs_pill_hover};
+    border-color: {qs_glass_border_strong};
+}}
+
+button.neon-qs-back-btn:active,
+button.neon-qs-sub-icon-btn:active {{
+    transform: scale(0.93);
+}}
+
+.neon-qs-subpage-title {{
+    font-size: 13.5px;
+    font-weight: 700;
+    color: {fg_primary};
+}}
+
+.neon-qs-subpage-status {{
+    font-size: 10.5px;
+    font-weight: 500;
+    color: {fg_muted};
+    opacity: 0.84;
+}}
+
+.neon-qs-subpage-card {{
+    background-color: {qs_inner_bg};
+    border: 1px solid {qs_glass_border};
+    border-radius: 16px;
+    padding: 5px;
+    min-height: 224px;
+    box-shadow: none;
+}}
+
+switch.neon-qs-sub-switch {{
+    background-image: none;
+    background-color: {qs_pill_bg};
+    border: 1px solid {qs_glass_border};
+    box-shadow: none;
+    border-radius: 999px;
+    min-width: 38px;
+    min-height: 22px;
+    padding: 0;
+}}
+
+switch.neon-qs-sub-switch:checked {{
+    background-image: none;
+    background-color: {accent};
+    border-color: alpha({accent}, 0.85);
+}}
+
+switch.neon-qs-sub-switch slider {{
+    background-image: none;
+    background-color: #FFFFFF;
+    border: none;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.20);
+    border-radius: 999px;
+    min-width: 16px;
+    min-height: 16px;
+    margin: 2px;
 }}
 
 button.neon-qs-dd-item {{
     background-image: none;
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
     box-shadow: none;
-    border-radius: 12px;
-    padding: 7px 9px;
+    border-radius: 11px;
+    padding: 6px 8px;
     color: {fg_primary};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_sp}ms {m3_fast_sp},
-                border-radius {d_def_fx}ms {m3_def_fx};
+                border-color {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-qs-dd-item:hover {{
     background-color: {qs_pill_hover};
-    transform: translateX(3px);
 }}
 
 button.neon-qs-dd-item:active {{
-    transform: scale(0.97);
-    border-radius: 16px;
+    background-color: {qs_pill_bg};
 }}
 
 button.neon-qs-dd-item.connected {{
-    background-color: alpha({accent}, 0.22);
-    border-radius: 14px;
+    background-color: alpha({accent}, 0.14);
+    border-color: alpha({accent}, 0.28);
+    border-radius: 11px;
+}}
+
+.neon-qs-dd-icon-circle {{
+    background-color: {qs_pill_bg};
+    border: 1px solid {qs_glass_border};
+    border-radius: 999px;
+    min-width: 28px;
+    min-height: 28px;
+    color: {fg_primary};
+}}
+
+.neon-qs-dd-icon-circle.connected {{
+    background-color: {accent_mid};
+    background-image: {qs_active_grad};
+    border-color: rgba(255, 255, 255, 0.22);
+    color: {qs_active_fg};
 }}
 
 .neon-qs-dd-name {{
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 600;
     color: {fg_primary};
 }}
 
-.neon-qs-dd-badge {{
-    background-color: alpha({accent}, 0.28);
-    color: {fg_primary};
-    border-radius: 999px;
-    padding: 2px 8px;
-    font-size: 10.5px;
-    font-weight: 700;
+.neon-qs-dd-sub {{
+    font-size: 10px;
+    font-weight: 500;
+    color: {fg_muted};
+    opacity: 0.82;
+}}
+
+.neon-qs-dd-sub.connected {{
+    color: {accent};
+    font-weight: 600;
+    opacity: 1.0;
+}}
+
+.neon-qs-dd-check {{
+    color: {accent};
 }}
 
 .neon-qs-pw-entry {{
     background-image: none;
     background-color: {qs_pill_bg};
     color: {fg_primary};
-    border: 1px solid {border_subtle};
-    border-radius: 12px;
+    border: 1px solid {qs_glass_border};
+    border-radius: 11px;
     padding: 4px 10px;
-    min-height: 28px;
+    min-height: 30px;
     font-size: 12px;
+    box-shadow: none;
     transition: border-color 180ms ease;
 }}
 
@@ -2811,90 +3131,22 @@ button.neon-qs-dd-item.connected {{
     border-color: {accent};
 }}
 
-/* Inner Glass Cards (Display & Sound stack, Power Mode) */
-.neon-qs-inner-card {{
-    background-color: {qs_inner_bg};
-    border: 1px solid {border_subtle};
-    border-radius: 18px;
-    padding: 10px 13px 11px 13px;
-}}
-
-.neon-qs-seg-track {{
-    background-color: {slider_trough};
-    border: 1px solid {border_subtle};
-    border-radius: 14px;
-    padding: 3px;
-}}
-
-button.neon-qs-seg-btn {{
-    background-image: none;
-    background-color: transparent;
-    border: none;
-    box-shadow: none;
-    border-radius: 10px;
-    padding: 6px 4px;
-    min-height: 26px;
-    color: {fg_muted};
+button.neon-qs-pw-connect-btn {{
+    background-image: {qs_active_grad};
+    background-color: {accent_mid};
+    color: {qs_active_fg};
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 11px;
+    padding: 0 12px;
+    min-height: 30px;
     font-size: 11.5px;
     font-weight: 600;
-    transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_def_fx}ms {m3_def_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
-}}
-
-button.neon-qs-seg-btn:hover {{
-    color: {fg_primary};
-    background-color: rgba(255, 255, 255, 0.08);
-}}
-
-button.neon-qs-seg-btn:active {{
-    transform: scale(0.94);
-}}
-
-button.neon-qs-seg-btn.active {{
-    background-color: {accent};
-    color: #FFFFFF;
-    border-radius: 12px;
-    box-shadow: 0 2px 10px alpha({accent}, 0.38);
-}}
-
-/* Bottom Equal-Length Pills (Material 3 Expressive Shape Morphing: Dark Mode + Screenshot) */
-button.neon-qs-action-pill {{
-    background-image: none;
-    background-color: {qs_pill_bg};
-    border: 1px solid {border_subtle};
     box-shadow: none;
-    border-radius: 15px;
-    min-height: 44px;
-    padding: 0 12px;
-    color: {fg_primary};
-    transition: background-color {d_def_fx}ms {m3_def_fx},
-                border-color {d_def_fx}ms {m3_def_fx},
-                border-radius {d_def_fx}ms {m3_def_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
+    transition: opacity {d_fast_fx}ms {m3_fast_fx};
 }}
 
-button.neon-qs-action-pill:hover {{
-    background-color: {qs_pill_hover};
-    border-color: {cc_glass_border};
-    transform: scale(1.03);
-}}
-
-button.neon-qs-action-pill:active {{
-    transform: scale(0.93);
-    border-radius: 11px;
-}}
-
-button.neon-qs-action-pill.active {{
-    background-color: alpha({qs_pill_active_bg}, 0.88);
-    border-color: rgba(255, 255, 255, 0.28);
-    border-radius: 24px;
-    color: {qs_pill_active_fg};
-}}
-
-button.neon-qs-action-pill.active .neon-qs-pill-title {{
-    color: {qs_pill_active_fg};
+button.neon-qs-pw-connect-btn:hover {{
+    background-image: {qs_active_hover_grad};
 }}
 
 /* ===================== FULLSCREEN POWER MENU (MATERIAL 3 EXPRESSIVE CHOREOGRAPHY) ===================== */
@@ -3002,7 +3254,7 @@ button.neon-pm-action-btn {{
     transition: none;
 }}
 
-/* ===================== LIQUID GLASS SCREENSHOT & SCREEN RECORD UI (MATCHES CONTROL CENTER) ===================== */
+/* ===================== REFINED SCREENSHOT & SCREEN RECORD UI ===================== */
 
 .neon-shot-bar-surface {{
     background-color: transparent;
@@ -3013,12 +3265,12 @@ button.neon-pm-action-btn {{
 }}
 
 .neon-gnome-shot-bar {{
-    background-color: {cc_glass_bg};
-    background-image: {cc_glass_grad};
-    border: 1px solid {cc_glass_border};
+    background-color: {qs_panel_bg};
+    background-image: {qs_panel_grad};
+    border: 1px solid {qs_glass_border_strong};
     border-radius: 26px;
-    padding: 14px 20px;
-    box-shadow: {cc_glass_shadow};
+    padding: 12px 16px 11px 16px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.20), {qs_panel_inset};
     color: {fg_primary};
     opacity: 1;
     transform: translateY(0px) scale(1.0);
@@ -3027,7 +3279,7 @@ button.neon-pm-action-btn {{
 
 .neon-gnome-shot-bar.shot-closed {{
     opacity: 0;
-    transform: translateY(38px) scale(0.90);
+    transform: translateY(32px) scale(0.92);
     transition: none;
 }}
 
@@ -3038,54 +3290,123 @@ button.neon-pm-action-btn {{
 
 .neon-gnome-shot-bar.shot-closing {{
     opacity: 0;
-    transform: translateY(28px) scale(0.92);
+    transform: translateY(24px) scale(0.94);
     transition: transform {d_slow_fx}ms {m3_slow_fx}, opacity {d_fast_fx}ms {m3_fast_fx};
+}}
+
+.neon-shot-mode-track {{
+    background-color: {qs_inner_bg};
+    border: 1px solid {qs_glass_border};
+    border-radius: 999px;
+    padding: 3px;
 }}
 
 button.neon-shot-mode-btn {{
     background-image: none;
-    background-color: {cc_badge_idle};
-    color: {fg_primary};
-    border: 1px solid {border_subtle};
+    background-color: transparent;
+    color: {fg_muted};
+    border: 1px solid transparent;
     box-shadow: none;
-    border-radius: 18px;
-    padding: 7px 14px;
-    font-size: 13px;
+    border-radius: 999px;
+    padding: 5px 12px;
+    min-height: 26px;
+    font-size: 12px;
     font-weight: 600;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                color 180ms {m3_fast_fx};
+}}
+
+button.neon-shot-mode-btn > box,
+button.neon-shot-kind-btn > box {{
+    transform: scale(1.0);
+    transition: transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-shot-mode-btn:hover {{
+    background-color: {qs_pill_hover};
+    color: {fg_primary};
+}}
+
+button.neon-shot-mode-btn:active > box {{
+    transform: scale(0.94);
+}}
+
+button.neon-shot-mode-btn.tab-pop > box,
+button.neon-shot-kind-btn.tab-pop > box {{
+    transform: scale(0.92);
+    transition: none;
+}}
+
+/* Active tab pill background is rendered behind the button by the 60–120fps M3 Expressive Cairo spring */
+button.neon-shot-mode-btn.active,
+button.neon-shot-mode-btn.active:hover {{
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    color: {qs_active_fg};
+    box-shadow: none;
+}}
+
+button.neon-shot-toggle-btn {{
+    background-color: {qs_pill_bg};
+    border: 1px solid {qs_glass_border};
+    color: {fg_primary};
+}}
+
+button.neon-shot-toggle-btn:hover {{
+    background-color: {qs_pill_hover};
+    border-color: {qs_glass_border_strong};
+}}
+
+button.neon-shot-toggle-btn.active,
+button.neon-shot-toggle-btn.active:hover {{
+    background-image: linear-gradient(135deg, #f87171 0%, #ef4444 100%);
+    background-color: #EF4444;
+    border-color: rgba(254, 202, 202, 0.36);
+    color: #FFFFFF;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}}
+
+.neon-shot-sep {{
+    background-color: {qs_glass_border};
+    min-width: 1px;
+    min-height: 18px;
+    margin: 0 1px;
+}}
+
+/* True 1:1 30×30 Circular Close Button */
+button.neon-shot-close-btn {{
+    background-image: none;
+    background-color: {qs_pill_bg};
+    color: {fg_primary};
+    border: 1px solid {qs_glass_border};
+    box-shadow: none;
+    border-radius: 999px;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    margin: 0;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
                 transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
-button.neon-shot-mode-btn:hover {{
-    background-color: {cc_glass_hover};
-    border-color: {cc_glass_border};
-    color: {fg_primary};
-    transform: scale(1.04);
-}}
-
-button.neon-shot-mode-btn:active {{
-    transform: scale(0.94);
-}}
-
-button.neon-shot-mode-btn.active {{
-    background-color: {accent};
-    border-color: alpha({accent}, 0.85);
+button.neon-shot-close-btn:hover {{
+    background-color: rgba(239, 68, 68, 0.88);
+    border-color: rgba(254, 202, 202, 0.42);
     color: #FFFFFF;
-    box-shadow: 0 4px 12px alpha({accent}, 0.34);
 }}
 
-button.neon-shot-toggle-btn.active {{
-    background-color: rgba(239, 68, 68, 0.86);
-    border-color: rgba(254, 202, 202, 0.50);
-    color: #FFFFFF;
+button.neon-shot-close-btn:active {{
+    transform: scale(0.92);
 }}
 
 .neon-shot-kind-track {{
-    background-color: {cc_badge_idle};
-    border: 1px solid {border_subtle};
-    border-radius: 18px;
+    background-color: {qs_inner_bg};
+    border: 1px solid {qs_glass_border};
+    border-radius: 999px;
     padding: 3px;
 }}
 
@@ -3093,81 +3414,129 @@ button.neon-shot-kind-btn {{
     background-image: none;
     background-color: transparent;
     color: {fg_muted};
-    border: none;
+    border: 1px solid transparent;
     box-shadow: none;
-    border-radius: 15px;
+    border-radius: 999px;
     padding: 6px 13px;
-    font-size: 12.5px;
+    min-height: 28px;
+    font-size: 12px;
     font-weight: 600;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                color {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-shot-kind-btn:hover {{
     color: {fg_primary};
 }}
 
-button.neon-shot-kind-btn:active {{
+button.neon-shot-kind-btn:active > box {{
     transform: scale(0.94);
 }}
 
-button.neon-shot-kind-btn.active {{
-    background-color: {cc_glass_hover};
+button.neon-shot-kind-btn.active,
+button.neon-shot-kind-btn.active:hover {{
+    background-color: transparent;
+    border-color: transparent;
     color: {fg_primary};
     box-shadow: none;
 }}
 
+button.neon-shot-kind-btn.active.record,
+button.neon-shot-kind-btn.active.record:hover {{
+    background-color: transparent;
+    border-color: transparent;
+    color: #FCA5A5;
+}}
+
+/* True 1:1 Concentric Circular Shutter / Record Button (52×52 outer ring + 42×42 inner disc) */
 button.neon-shot-shutter {{
-    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(236, 242, 252, 0.92) 100%);
-    background-color: #FFFFFF;
-    color: #0F172A;
-    border: 3px solid {cc_glass_border};
-    border-radius: 28px;
-    min-width: 56px;
-    min-height: 56px;
+    background-image: none;
+    background-color: transparent;
+    border: 2px solid {shot_shutter_ring};
+    border-radius: 999px;
+    min-width: 52px;
+    min-height: 52px;
     padding: 0;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30);
-    transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-color {d_fast_fx}ms {m3_fast_fx},
+    margin: 0;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+    transition: border-color 220ms {m3_fast_fx},
                 transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
+button.neon-shot-shutter.shutter-morph {{
+    transform: scale(0.84);
+    transition: none;
+}}
+
 button.neon-shot-shutter:hover {{
-    background-color: #F1F5F9;
-    transform: scale(1.08);
+    border-color: {shot_shutter_ring_hover};
+    transform: scale(1.04);
 }}
 
 button.neon-shot-shutter:active {{
-    transform: scale(0.90);
+    transform: scale(0.92);
+}}
+
+.neon-shot-shutter-disc {{
+    background-image: linear-gradient(180deg, #FFFFFF 0%, #EDF2F8 100%);
+    background-color: #FFFFFF;
+    color: #0F172A;
+    border: none;
+    border-radius: 999px;
+    min-width: 42px;
+    min-height: 42px;
+    padding: 0;
+    margin: 0;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90);
+    transition: background-color 220ms {m3_fast_fx},
+                color 220ms {m3_fast_fx};
+}}
+
+.neon-shot-hint {{
+    opacity: 1;
+    transform: translateY(0px);
+    transition: opacity 220ms {m3_fast_fx},
+                transform 240ms cubic-bezier(0.22, 1.0, 0.36, 1.0);
+}}
+
+.neon-shot-hint.hint-swap {{
+    opacity: 0.22;
+    transform: translateY(3px);
+    transition: none;
 }}
 
 button.neon-shot-shutter.record {{
-    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.02) 100%);
-    background-color: #EF4444;
-    color: #FFFFFF;
-    border: 3px solid rgba(254, 202, 202, 0.58);
-    box-shadow: 0 6px 20px rgba(239, 68, 68, 0.42);
+    border-color: rgba(254, 202, 202, 0.78);
+    box-shadow: 0 2px 10px rgba(239, 68, 68, 0.28);
 }}
 
 button.neon-shot-shutter.record:hover {{
-    background-color: #DC2626;
+    border-color: #FECACA;
+}}
+
+button.neon-shot-shutter.record .neon-shot-shutter-disc {{
+    background-image: linear-gradient(135deg, #f87171 0%, #ef4444 55%, #dc2626 100%);
+    background-color: #EF4444;
+    color: #FFFFFF;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }}
 
 button.neon-shot-stop-btn {{
-    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.02) 100%);
-    background-color: rgba(220, 38, 38, 0.86);
+    background-image: linear-gradient(135deg, #f87171 0%, #dc2626 100%);
+    background-color: #DC2626;
     color: #FFFFFF;
-    border: 1px solid rgba(254, 202, 202, 0.48);
-    box-shadow: 0 4px 14px rgba(220, 38, 38, 0.36);
-    border-radius: 18px;
-    padding: 8px 16px;
-    font-size: 12.5px;
+    border: 1px solid rgba(254, 202, 202, 0.36);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+    border-radius: 999px;
+    padding: 6px 14px;
+    min-height: 30px;
+    font-size: 12px;
     font-weight: 700;
 }}
 
 button.neon-shot-stop-btn:hover {{
-    background-color: rgba(239, 68, 68, 0.94);
+    background-color: #EF4444;
 }}
 
 /* ===================== MACOS RIGHT-CLICK CONTEXT MENU ===================== */
@@ -4429,10 +4798,10 @@ button.neon-island-clip-del-btn:hover {{
 }}
 
 .neon-notch-dock-sep {{
-    background-color: rgba(255, 255, 255, 0.16);
+    background-color: rgba(255, 255, 255, 0.28);
     min-width: 1px;
     min-height: 16px;
-    margin: 0 2px;
+    margin: 0 4px;
 }}
 
 button.neon-notch-dock-btn {{
@@ -4440,21 +4809,26 @@ button.neon-notch-dock-btn {{
     background-color: transparent;
     border: none;
     box-shadow: none;
-    border-radius: 14px;
+    border-radius: 999px;
     min-width: 34px;
-    min-height: 28px;
+    min-height: 30px;
     padding: 0;
-    color: #98989F;
-    transition: background-color {d_fast_fx}ms {m3_fast_fx};
+    color: #E2E8F0;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
 button.neon-notch-dock-btn:hover {{
-    background-color: #1C1C1E;
+    background-color: rgba(255, 255, 255, 0.16);
     color: #FFFFFF;
 }}
 
+button.neon-notch-dock-btn:active {{
+    transform: scale(0.90);
+}}
+
 button.neon-notch-dock-btn.active {{
-    background-color: #2C2C2E;
+    background-color: rgba(255, 255, 255, 0.22);
     color: #FFFFFF;
 }}
 
@@ -4995,7 +5369,42 @@ scale.neon-island-slider > trough > slider:active {{
 }}
 
 .neon-island-store-pad {{
-    padding: 14px 16px;
+    padding: 14px 20px 18px 20px;
+}}
+
+.neon-notch-docked-pill {{
+    background-color: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.34);
+    border-radius: 999px;
+    padding: 2px 10px;
+    min-height: 22px;
+}}
+
+.neon-notch-docked-dot {{
+    background-color: #34D399;
+    border-radius: 999px;
+    min-width: 7px;
+    min-height: 7px;
+    box-shadow: 0 0 6px rgba(52, 211, 153, 0.72);
+}}
+
+.neon-notch-docked-lbl {{
+    font-size: 11px;
+    font-weight: 600;
+    color: #6EE7B7;
+    font-feature-settings: "tnum";
+}}
+
+.neon-notch-style-lbl {{
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #CBD5E1;
+}}
+
+.neon-notch-store-divider {{
+    background-color: rgba(255, 255, 255, 0.08);
+    min-height: 1px;
+    margin: 2px 0;
 }}
 
 flowbox.neon-notch-store-grid,
@@ -5008,36 +5417,61 @@ flowbox.neon-notch-store-grid > flowboxchild {{
 }}
 
 .neon-notch-style-seg {{
-    background-color: #1C1C1E;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 11px;
+    background-color: rgba(0, 0, 0, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 999px;
     padding: 2px;
 }}
 
+.neon-notch-style-seg button.neon-island-filter-pill {{
+    border-radius: 999px;
+    padding: 2px 11px;
+    min-height: 24px;
+    color: #CBD5E1;
+    border: 1px solid transparent;
+    font-weight: 500;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+.neon-notch-style-seg button.neon-island-filter-pill:hover {{
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #FFFFFF;
+}}
+
+.neon-notch-style-seg button.neon-island-filter-pill.active {{
+    background-color: rgba(255, 255, 255, 0.20);
+    border-color: rgba(255, 255, 255, 0.40);
+    color: #FFFFFF;
+    font-weight: 700;
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.18);
+}}
+
 .neon-notch-store-card {{
-    background-color: #1C1C1E;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 14px;
-    padding: 7px 9px;
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 16px;
+    padding: 8px 10px;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-notch-store-card:hover {{
-    background-color: #262629;
-    border-color: rgba(255, 255, 255, 0.16);
+    background-color: rgba(255, 255, 255, 0.09);
+    border-color: rgba(255, 255, 255, 0.20);
 }}
 
 .neon-notch-store-title {{
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     color: #FFFFFF;
 }}
 
 .neon-notch-store-sub {{
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 500;
-    color: #AEAEB2;
+    color: #CBD5E1;
 }}
 
 /* Apple iOS-style vivid colored module badges */
@@ -5446,4 +5880,107 @@ button.neon-dock-preview-close:hover {{
 }}
 "#
     )
+}
+
+fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        )
+    {
+        return (r, g, b);
+    }
+    (56, 189, 248)
+}
+
+fn mix_rgb((r, g, b): (u8, u8, u8), (tr, tg, tb): (u8, u8, u8), t: f32) -> String {
+    let blend = |a: u8, b: u8| -> u8 {
+        (f32::from(a) * (1.0 - t) + f32::from(b) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", blend(r, tr), blend(g, tg), blend(b, tb))
+}
+
+/// Generates all 8 Gaussian wave magnification steps for Floating Horizontal Dock, Combined
+/// Bottom Taskbar, and Vertical Left/Right Dock scaled live from `dock_magnification_scale`.
+pub(crate) fn build_dock_wave_css(raw_scale: f32) -> String {
+    use std::fmt::Write;
+    let peak = raw_scale.clamp(1.10, 1.80);
+    let delta = peak - 1.0;
+    // Flush Combined Bottom Taskbar has zero outer wrapper padding, so cap its scale & lift so
+    // icons swell cleanly up to full bar height without slicing off at the top bar border.
+    let tb_delta = delta * 0.55;
+    // When Combined Bottom Taskbar has 24px transparent pop-out headroom above it, icons can
+    // lift cleanly above the panel border just like the floating dock.
+    let tb_hr_delta = delta * 0.72;
+    let v_delta = delta * 0.90;
+    let mut out = String::with_capacity(3400);
+
+    for lvl in 1..=8 {
+        let t = (lvl as f32) / 8.0;
+        let m = (delta * 18.0 * t).round().clamp(1.0, 14.0) as i32;
+        let _ = writeln!(
+            out,
+            ".neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-{lvl} {{ margin-left: {m}px; margin-right: {m}px; }}"
+        );
+    }
+    for lvl in 1..=8 {
+        let t = (lvl as f32) / 8.0;
+        let s = 1.0 + delta * t;
+        let lift = -(delta * 17.5 * t).min(10.5);
+        let _ = writeln!(
+            out,
+            ".neon-dock-container.dock-magnify button.neon-dock-item.dock-mag-{lvl} .neon-dock-icon-slot {{ transform: translateY({lift:.1}px) scale({s:.3}); }}"
+        );
+    }
+
+    for lvl in 1..=8 {
+        let t = (lvl as f32) / 8.0;
+        let m = (tb_delta * 16.0 * t).round().clamp(1.0, 9.0) as i32;
+        let _ = writeln!(
+            out,
+            ".neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-{lvl} {{ margin-left: {m}px; margin-right: {m}px; }}"
+        );
+    }
+    for lvl in 1..=8 {
+        let t = (lvl as f32) / 8.0;
+        let s = 1.0 + tb_delta * t;
+        let lift = -(tb_delta * 3.5 * t).min(1.5);
+        let _ = writeln!(
+            out,
+            ".neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-{lvl} .neon-dock-icon-slot {{ transform: translateY({lift:.1}px) scale({s:.3}); }}"
+        );
+    }
+    for lvl in 1..=8 {
+        let t = (lvl as f32) / 8.0;
+        let s = 1.0 + tb_hr_delta * t;
+        let lift = -(tb_hr_delta * 12.0 * t).min(9.0);
+        let _ = writeln!(
+            out,
+            ".neon-dock-wrapper.combined-taskbar.combined-headroom .neon-dock-container.in-taskbar.dock-magnify button.neon-dock-item.dock-mag-{lvl} .neon-dock-icon-slot {{ transform: translateY({lift:.1}px) scale({s:.3}); }}"
+        );
+    }
+
+    for lvl in 1..=8 {
+        let t = (lvl as f32) / 8.0;
+        let m = (v_delta * 18.0 * t).round().clamp(1.0, 13.0) as i32;
+        let _ = writeln!(
+            out,
+            ".neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-{lvl} {{ margin: {m}px 0; }}"
+        );
+    }
+    for lvl in 1..=8 {
+        let t = (lvl as f32) / 8.0;
+        let s = 1.0 + v_delta * t;
+        let _ = writeln!(
+            out,
+            ".neon-dock-container.dock-vertical.dock-magnify button.neon-dock-item.dock-mag-{lvl} .neon-dock-icon-slot {{ transform: scale({s:.3}); }}"
+        );
+    }
+
+    out
 }

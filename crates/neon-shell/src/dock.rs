@@ -70,6 +70,10 @@ struct DockWaveState {
     pitch: f64,
     vertical: bool,
     dirty: bool,
+    last_window_pos: Option<(f64, f64)>,
+    pending_replay: bool,
+    pending_settle: bool,
+    settled_anim_gen: u64,
 }
 
 fn truncate_dock_label(raw: &str, max_chars: usize) -> String {
@@ -86,8 +90,11 @@ fn truncate_dock_label(raw: &str, max_chars: usize) -> String {
     }
 }
 
-/// Compact Liquid Glass floating app-title pill rendered cleanly ABOVE bottom dock/panel icons
-/// (or beside vertical left/right dock icons) so titles never hide below the screen edge.
+/// Dwell duration before showing an icon's plain text name when the cursor rests on a dock icon.
+const DOCK_LABEL_DWELL_MS: u64 = 950;
+
+/// Minimal floating normal-text app name rendered cleanly above bottom dock/panel icons
+/// (or beside vertical left/right dock icons) only after a long cursor dwell.
 #[derive(Clone)]
 struct DockLabelPopup {
     window: ApplicationWindow,
@@ -114,8 +121,7 @@ impl DockLabelPopup {
             window.set_exclusive_zone(-1);
         }
 
-        // Transparent outer margin ensures the pill's rounded corners and drop shadow
-        // render with silky-smooth anti-aliasing and never hard-clip at the surface edge.
+        // Transparent outer margin ensures text shadow renders smoothly without edge clipping.
         let wrap = GtkBox::new(Orientation::Horizontal, 0);
         wrap.add_css_class("neon-dock-tooltip-wrap");
         wrap.set_halign(Align::Center);
@@ -146,8 +152,52 @@ impl DockLabelPopup {
         }
     }
 
+    /// Hides any active label immediately and schedules showing plain normal text only if the
+    /// cursor stays resting on `button` for `DOCK_LABEL_DWELL_MS`.
+    fn schedule_show(
+        &self,
+        title: String,
+        hide_state: Rc<RefCell<DockHideState>>,
+        context_menu: ContextMenuOverlay,
+        container: GtkBox,
+        taskbar_box: CenterBox,
+        button: Button,
+    ) {
+        self.hide_immediate();
+        if title.trim().is_empty() {
+            return;
+        }
+        let expected = self.token.get();
+        let popup = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(DOCK_LABEL_DWELL_MS), move || {
+            if popup.token.get() != expected {
+                return;
+            }
+            let (pos, combined, band) = {
+                let st = hide_state.borrow();
+                if !st.currently_shown
+                    || st.preview_open
+                    || st.overview_open
+                    || st.workspaces_open
+                    || st.qs_open
+                    || st.nc_open
+                {
+                    return;
+                }
+                (
+                    st.position.clone(),
+                    st.combined_mode,
+                    dock_band_px_for_preview(&st, &container, &taskbar_box),
+                )
+            };
+            let (out_w, out_h) = context_menu.output_size();
+            let (sx, sy) = dock_button_center_screen_coords(&context_menu, &container, &button, &pos);
+            popup.show_now(&title, sx, sy, &pos, band, combined, out_w, out_h);
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn show(
+    fn show_now(
         &self,
         title: &str,
         screen_x: i32,
@@ -163,13 +213,12 @@ impl DockLabelPopup {
             self.hide_immediate();
             return;
         }
-        self.token.set(self.token.get().wrapping_add(1));
         self.label.set_text(&display);
 
         let (text_w, text_h) = self.label.create_pango_layout(Some(&display)).pixel_size();
-        // Pill padding (14px * 2) + transparent wrap padding (14px * 2) + 2px border
-        let total_w = (text_w + 58).clamp(72, 340);
-        let total_h = (text_h + 32).clamp(44, 64);
+        // Compact transparent wrap padding for plain floating text + subtle text-shadow halo.
+        let total_w = (text_w + 22).clamp(36, 300);
+        let total_h = (text_h + 12).clamp(24, 42);
 
         if gtk4_layer_shell::is_supported() {
             match pos {
@@ -178,7 +227,7 @@ impl DockLabelPopup {
                     self.window.set_anchor(Edge::Top, true);
                     self.window.set_anchor(Edge::Right, false);
                     self.window.set_anchor(Edge::Bottom, false);
-                    self.window.set_margin(Edge::Left, (band_px + 4).max(0));
+                    self.window.set_margin(Edge::Left, (band_px + 6).max(0));
                     self.window.set_margin(
                         Edge::Top,
                         (screen_y - total_h / 2).clamp(4, (out_h - total_h - 4).max(4)),
@@ -191,7 +240,7 @@ impl DockLabelPopup {
                     self.window.set_anchor(Edge::Top, true);
                     self.window.set_anchor(Edge::Left, false);
                     self.window.set_anchor(Edge::Bottom, false);
-                    self.window.set_margin(Edge::Right, (band_px + 4).max(0));
+                    self.window.set_margin(Edge::Right, (band_px + 6).max(0));
                     self.window.set_margin(
                         Edge::Top,
                         (screen_y - total_h / 2).clamp(4, (out_h - total_h - 4).max(4)),
@@ -200,8 +249,8 @@ impl DockLabelPopup {
                     self.window.set_margin(Edge::Bottom, 0);
                 }
                 _ => {
-                    // Wrap already includes 10px bottom shadow padding, so net visual gap is 8px / 12px.
-                    let lift = if combined { 0 } else { 4 };
+                    // Float plain text cleanly above magnified icons with zero pill box overlap.
+                    let lift = if combined { 6 } else { 14 };
                     self.window.set_anchor(Edge::Bottom, true);
                     self.window.set_anchor(Edge::Left, true);
                     self.window.set_anchor(Edge::Top, false);
@@ -222,17 +271,6 @@ impl DockLabelPopup {
         self.window.present();
     }
 
-    fn schedule_hide(&self) {
-        let expected = self.token.get();
-        let token = Rc::clone(&self.token);
-        let win = self.window.clone();
-        glib::timeout_add_local_once(Duration::from_millis(55), move || {
-            if token.get() == expected && win.is_visible() {
-                win.set_visible(false);
-            }
-        });
-    }
-
     fn hide_immediate(&self) {
         self.token.set(self.token.get().wrapping_add(1));
         if self.window.is_visible() {
@@ -241,9 +279,16 @@ impl DockLabelPopup {
     }
 }
 
+/// Transparent top headroom (in logical px) above the Combined Bottom Taskbar so clicked
+/// launch-hop icons and magnified hover icons pop cleanly ABOVE the panel border without clipping,
+/// while `set_input_region` keeps that top strip 100% click-through to windows above the bar.
+const COMBINED_TOP_HEADROOM_PX: i32 = 24;
+
 #[derive(Default)]
 struct DockHideState {
     combined_mode: bool,
+    combined_headroom: i32,
+    combined_out_w: i32,
     auto_hide: bool,
     smart_hide: bool,
     magnification: bool,
@@ -318,6 +363,7 @@ pub struct Dock {
     last_position: RefCell<String>,
     last_combined_mode: Cell<bool>,
     last_combined_width: Cell<i32>,
+    last_combined_headroom: Cell<i32>,
     last_icon_size: Cell<u32>,
     last_dock_height: Cell<u32>,
     last_magnification: Cell<bool>,
@@ -365,13 +411,13 @@ impl Dock {
             window.set_exclusive_zone(68);
         }
 
-        // Invisible 3px screen-edge pointer sensor for Auto-Hide & Smart-Hide reveal.
+        // Invisible 4px screen-edge pointer sensor for reliable Auto-Hide & Smart-Hide reveal.
         let sensor_window = ApplicationWindow::builder()
             .application(app)
             .title("NEON DE Dock Sensor")
             .decorated(false)
             .resizable(false)
-            .default_height(3)
+            .default_height(4)
             .build();
         sensor_window.add_css_class("neon-edge-sensor-window");
         if gtk4_layer_shell::is_supported() {
@@ -386,17 +432,19 @@ impl Dock {
         }
         let sensor_strip = GtkBox::new(Orientation::Horizontal, 0);
         sensor_strip.add_css_class("neon-edge-sensor-strip");
-        sensor_strip.set_size_request(-1, 3);
+        sensor_strip.set_size_request(-1, 4);
         sensor_strip.set_hexpand(true);
         sensor_window.set_child(Some(&sensor_strip));
         sensor_window.set_visible(false);
 
         let wrapper = GtkBox::new(Orientation::Horizontal, 0);
         wrapper.add_css_class("neon-dock-wrapper");
+        wrapper.set_overflow(gtk4::Overflow::Visible);
         wrapper.set_hexpand(true);
         wrapper.set_vexpand(true);
 
         let taskbar_box = CenterBox::new();
+        taskbar_box.set_overflow(gtk4::Overflow::Visible);
         taskbar_box.set_hexpand(true);
         taskbar_box.set_vexpand(true);
         taskbar_box.set_halign(Align::Fill);
@@ -405,10 +453,12 @@ impl Dock {
         let container = GtkBox::new(Orientation::Horizontal, 4);
         container.add_css_class("neon-dock-container");
         container.add_css_class("dock-magnify");
+        container.set_overflow(gtk4::Overflow::Visible);
         container.set_halign(Align::Center);
         container.set_valign(Align::Center);
 
         let pinned_box = GtkBox::new(Orientation::Horizontal, 4);
+        pinned_box.set_overflow(gtk4::Overflow::Visible);
         pinned_box.set_halign(Align::Center);
         pinned_box.set_valign(Align::Center);
         container.append(&pinned_box);
@@ -421,6 +471,7 @@ impl Dock {
         container.append(&separator);
 
         let running_box = GtkBox::new(Orientation::Horizontal, 4);
+        running_box.set_overflow(gtk4::Overflow::Visible);
         running_box.set_halign(Align::Center);
         running_box.set_valign(Align::Center);
         running_box.set_visible(false);
@@ -765,21 +816,18 @@ impl Dock {
             let btn_h = settings_btn.clone();
             let st_h = Rc::clone(&hide_state);
             hover_ctrl.connect_enter(move |_, _, _| {
-                let st = st_h.borrow();
-                if st.overview_open || st.workspaces_open || st.qs_open || st.nc_open {
-                    return;
-                }
-                let pos = st.position.clone();
-                let combined = st.combined_mode;
-                let band = dock_band_px_for_preview(&st, &cont_h, &tb_h);
-                drop(st);
-                let (out_w, out_h) = cm_h.output_size();
-                let (sx, sy) = dock_button_center_screen_coords(&cm_h, &cont_h, &btn_h, &pos);
-                lbl_in.show("Settings", sx, sy, &pos, band, combined, out_w, out_h);
+                lbl_in.schedule_show(
+                    "Settings".into(),
+                    Rc::clone(&st_h),
+                    cm_h.clone(),
+                    cont_h.clone(),
+                    tb_h.clone(),
+                    btn_h.clone(),
+                );
             });
             let lbl_out = dock_label.clone();
             hover_ctrl.connect_leave(move |_| {
-                lbl_out.schedule_hide();
+                lbl_out.hide_immediate();
             });
             settings_btn.add_controller(hover_ctrl);
         }
@@ -822,43 +870,48 @@ impl Dock {
             let btn_h = grid_btn.clone();
             let st_h = Rc::clone(&hide_state);
             hover_ctrl.connect_enter(move |_, _, _| {
-                let st = st_h.borrow();
-                if st.overview_open || st.workspaces_open || st.qs_open || st.nc_open {
-                    return;
-                }
-                let pos = st.position.clone();
-                let combined = st.combined_mode;
-                let band = dock_band_px_for_preview(&st, &cont_h, &tb_h);
-                drop(st);
-                let (out_w, out_h) = cm_h.output_size();
-                let (sx, sy) = dock_button_center_screen_coords(&cm_h, &cont_h, &btn_h, &pos);
-                lbl_in.show("Applications", sx, sy, &pos, band, combined, out_w, out_h);
+                lbl_in.schedule_show(
+                    "Applications".into(),
+                    Rc::clone(&st_h),
+                    cm_h.clone(),
+                    cont_h.clone(),
+                    tb_h.clone(),
+                    btn_h.clone(),
+                );
             });
             let lbl_out = dock_label.clone();
             hover_ctrl.connect_leave(move |_| {
-                lbl_out.schedule_hide();
+                lbl_out.hide_immediate();
             });
             grid_btn.add_controller(hover_ctrl);
         }
         container.append(&grid_btn);
 
-        // macOS Gaussian parabolic wave magnification across the hovered icon and its neighbors.
+        // macOS Gaussian parabolic wave magnification attached directly to `window` in Capture
+        // phase (unaffected by `wrapper`'s `.dock-hidden` slide-in transform and spanning right
+        // to the very bottom/side screen edge) so hovering under the floating dock pill or along
+        // the bottom edge of the Combined Bottom Taskbar reliably animates the icon above it.
         {
             let wave_motion = EventControllerMotion::new();
+            wave_motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
             {
                 let wave_c = Rc::clone(&wave_state);
+                let win_c = window.clone();
+                let wrap_c = wrapper.clone();
                 let cont_c = container.clone();
                 let st_c = Rc::clone(&hide_state);
                 wave_motion.connect_enter(move |_, mx, my| {
-                    update_dock_wave(&wave_c, &cont_c, &st_c, mx, my);
+                    update_dock_wave_from_window(&wave_c, &win_c, &wrap_c, &cont_c, &st_c, mx, my);
                 });
             }
             {
                 let wave_c = Rc::clone(&wave_state);
+                let win_c = window.clone();
+                let wrap_c = wrapper.clone();
                 let cont_c = container.clone();
                 let st_c = Rc::clone(&hide_state);
                 wave_motion.connect_motion(move |_, mx, my| {
-                    update_dock_wave(&wave_c, &cont_c, &st_c, mx, my);
+                    update_dock_wave_from_window(&wave_c, &win_c, &wrap_c, &cont_c, &st_c, mx, my);
                 });
             }
             {
@@ -867,12 +920,13 @@ impl Dock {
                 let lbl_c = dock_label.clone();
                 let prev_c = dock_preview.clone();
                 wave_motion.connect_leave(move |_| {
+                    wave_c.borrow_mut().last_window_pos = None;
                     clear_dock_wave(&wave_c, &cont_c);
                     lbl_c.hide_immediate();
                     prev_c.on_dock_item_leave();
                 });
             }
-            container.add_controller(wave_motion);
+            window.add_controller(wave_motion);
         }
 
         // Right-clicking empty dock / taskbar area opens context-appropriate settings & toggles.
@@ -941,9 +995,11 @@ impl Dock {
         window.set_child(Some(&wrapper));
         window.present();
 
-        // Pointer hover tracking on Dock & edge sensor
+        // Pointer hover tracking on Dock window (Capture phase so `.dock-hidden` transform never
+        // drops bottom-edge enter events) & edge sensor.
         {
             let motion = EventControllerMotion::new();
+            motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
             let st_in = Rc::clone(&hide_state);
             let win_in = window.clone();
             let sen_in = sensor_window.clone();
@@ -961,7 +1017,7 @@ impl Dock {
                 st_out.borrow_mut().hovered_dock = false;
                 sync_dock_visibility(&st_out, &win_out, &sen_out, &wrap_out, true);
             });
-            wrapper.add_controller(motion);
+            window.add_controller(motion);
         }
         {
             let motion = EventControllerMotion::new();
@@ -999,6 +1055,21 @@ impl Dock {
                 }
                 st_c.borrow_mut().preview_open = open;
                 sync_dock_visibility(&st_c, &win_c, &sen_c, &wrap_c, !open);
+            });
+        }
+
+        // Re-apply the Combined Bottom Taskbar's click-through top headroom input region whenever
+        // the layer-shell window maps (e.g. after Auto-Hide reveal or panel mode switch).
+        {
+            let st_map = Rc::clone(&hide_state);
+            let win_map = window.clone();
+            window.connect_map(move |_| {
+                sync_dock_input_region(&win_map, &st_map);
+                let win_idle = win_map.clone();
+                let st_idle = Rc::clone(&st_map);
+                glib::idle_add_local_once(move || {
+                    sync_dock_input_region(&win_idle, &st_idle);
+                });
             });
         }
 
@@ -1053,6 +1124,7 @@ impl Dock {
             last_position: RefCell::new("bottom".into()),
             last_combined_mode: Cell::new(false),
             last_combined_width: Cell::new(0),
+            last_combined_headroom: Cell::new(0),
             last_icon_size: Cell::new(36),
             last_dock_height: Cell::new(52),
             last_magnification: Cell::new(true),
@@ -1124,15 +1196,18 @@ impl Dock {
                         return;
                     }
                     let pos = st.position.clone();
-                    let combined = st.combined_mode;
-                    let preview_open = st.preview_open;
                     let band = dock_band_px_for_preview(&st, &cont_h, &tb_h);
                     drop(st);
                     let (out_w, out_h) = cm_h.output_size();
                     let (sx, sy) = dock_button_center_screen_coords(&cm_h, &cont_h, &btn_h, &pos);
-                    if !preview_open {
-                        lbl_in.show(&pin_name, sx, sy, &pos, band, combined, out_w, out_h);
-                    }
+                    lbl_in.schedule_show(
+                        pin_name.clone(),
+                        Rc::clone(&st_h),
+                        cm_h.clone(),
+                        cont_h.clone(),
+                        tb_h.clone(),
+                        btn_h.clone(),
+                    );
                     prev_in.schedule_hover(DockPreviewAnchor {
                         target: DockPreviewTarget::PinnedApp {
                             app_id: pin_id.clone(),
@@ -1150,7 +1225,7 @@ impl Dock {
                 let lbl_out = self.dock_label.clone();
                 hover_ctrl.connect_leave(move |_| {
                     prev_out.on_dock_item_leave();
-                    lbl_out.schedule_hide();
+                    lbl_out.hide_immediate();
                 });
                 btn.add_controller(hover_ctrl);
             }
@@ -1178,7 +1253,14 @@ impl Dock {
         }
     }
 
-    fn apply_position(&self, pos: &str, combined: bool, out_w: i32, dock_height: u32) {
+    fn apply_position(
+        &self,
+        pos: &str,
+        combined: bool,
+        out_w: i32,
+        dock_height: u32,
+        headroom: i32,
+    ) {
         invalidate_dock_wave(&self.wave_state, &self.container);
         self.dock_label.hide_immediate();
         let was_visible = self.window.is_visible();
@@ -1208,17 +1290,31 @@ impl Dock {
 
         if combined {
             self.wrapper.add_css_class("combined-taskbar");
+            if headroom > 0 {
+                self.wrapper.add_css_class("combined-headroom");
+            } else {
+                self.wrapper.remove_css_class("combined-headroom");
+            }
             self.taskbar_box.add_css_class("neon-taskbar-combined");
             self.container.add_css_class("in-taskbar");
             self.container.remove_css_class("drawer-open");
+            // Stretch icon containers full-height so bottom-edge (Fitts's Law) pointer hits
+            // directly hover, animate, and click icons without dead space below them.
+            self.container.set_valign(Align::Fill);
+            self.pinned_box.set_valign(Align::Fill);
+            self.running_box.set_valign(Align::Fill);
             self.left_zone.set_visible(true);
             self.right_zone.set_visible(true);
             self.window.set_resizable(true);
         } else {
             self.wrapper.remove_css_class("combined-taskbar");
+            self.wrapper.remove_css_class("combined-headroom");
             self.taskbar_box.remove_css_class("neon-taskbar-combined");
             self.taskbar_box.remove_css_class("drawer-open");
             self.container.remove_css_class("in-taskbar");
+            self.container.set_valign(Align::Center);
+            self.pinned_box.set_valign(Align::Center);
+            self.running_box.set_valign(Align::Center);
             self.left_zone.set_visible(false);
             self.right_zone.set_visible(false);
             self.window.set_resizable(false);
@@ -1243,7 +1339,7 @@ impl Dock {
                 self.sensor_window.set_anchor(Edge::Top, false);
                 self.sensor_window.set_anchor(Edge::Left, true);
                 self.sensor_window.set_anchor(Edge::Right, true);
-                self.sensor_strip.set_size_request(-1, 3);
+                self.sensor_strip.set_size_request(-1, 4);
                 self.sensor_strip.set_hexpand(true);
                 self.sensor_strip.set_vexpand(false);
             } else {
@@ -1260,11 +1356,11 @@ impl Dock {
                 self.sensor_window
                     .set_anchor(Edge::Right, pos == "right" || !vertical);
                 if vertical {
-                    self.sensor_strip.set_size_request(3, -1);
+                    self.sensor_strip.set_size_request(4, -1);
                     self.sensor_strip.set_hexpand(false);
                     self.sensor_strip.set_vexpand(true);
                 } else {
-                    self.sensor_strip.set_size_request(-1, 3);
+                    self.sensor_strip.set_size_request(-1, 4);
                     self.sensor_strip.set_hexpand(true);
                     self.sensor_strip.set_vexpand(false);
                 }
@@ -1273,10 +1369,12 @@ impl Dock {
         let target_h = dock_height.clamp(36, 88) as i32;
         if combined {
             self.last_combined_width.set(out_w);
+            self.last_combined_headroom.set(headroom);
             self.taskbar_box.set_size_request(out_w, target_h);
-            self.window.set_default_size(out_w, target_h);
+            self.window.set_default_size(out_w, target_h + headroom);
         } else {
             self.last_combined_width.set(0);
+            self.last_combined_headroom.set(0);
             self.taskbar_box.set_size_request(-1, -1);
             self.window.set_default_size(1, 1);
         }
@@ -1286,6 +1384,12 @@ impl Dock {
             self.window.set_visible(true);
             self.window.present();
         }
+        sync_dock_input_region(&self.window, &self.hide_state);
+        let win_idle = self.window.clone();
+        let st_idle = Rc::clone(&self.hide_state);
+        glib::idle_add_local_once(move || {
+            sync_dock_input_region(&win_idle, &st_idle);
+        });
     }
 
     /// Returns the visual height of the Combined Bottom Taskbar for positioning popups cleanly above it.
@@ -1418,7 +1522,15 @@ impl Dock {
         };
         let eff_pos = if combined { "bottom" } else { norm_pos };
         let desired_height = snapshot.appearance.dock_height.clamp(36, 88);
+        let desired_headroom = if combined
+            && (snapshot.appearance.protocol_rev >= 9 || !snapshot.effects.blur_enabled)
+        {
+            COMBINED_TOP_HEADROOM_PX
+        } else {
+            0
+        };
         let height_changed = self.last_dock_height.get() != desired_height;
+        let headroom_changed = self.last_combined_headroom.get() != desired_headroom;
         let combined_width_changed = combined && self.last_combined_width.get() != out_w;
         if self.last_position.borrow().as_str() != norm_pos
             || self.last_combined_mode.get() != combined
@@ -1427,24 +1539,46 @@ impl Dock {
             *self.last_position.borrow_mut() = norm_pos.to_string();
             self.last_combined_mode.set(combined);
             self.last_dock_height.set(desired_height);
+            self.last_combined_headroom.set(desired_headroom);
             {
                 let mut st = self.hide_state.borrow_mut();
                 st.position = eff_pos.to_string();
                 st.combined_mode = combined;
+                st.combined_headroom = desired_headroom;
+                st.combined_out_w = out_w;
                 st.dock_height = desired_height;
             }
-            self.apply_position(norm_pos, combined, out_w, desired_height);
-        } else if height_changed {
+            self.apply_position(norm_pos, combined, out_w, desired_height, desired_headroom);
+        } else if height_changed || headroom_changed {
             self.last_dock_height.set(desired_height);
-            self.hide_state.borrow_mut().dock_height = desired_height;
+            self.last_combined_headroom.set(desired_headroom);
+            {
+                let mut st = self.hide_state.borrow_mut();
+                st.dock_height = desired_height;
+                st.combined_headroom = desired_headroom;
+                st.combined_out_w = out_w;
+            }
             if combined {
+                if desired_headroom > 0 {
+                    self.wrapper.add_css_class("combined-headroom");
+                } else {
+                    self.wrapper.remove_css_class("combined-headroom");
+                }
                 self.taskbar_box
                     .set_size_request(out_w, desired_height as i32);
-                self.window.set_default_size(out_w, desired_height as i32);
+                self.window
+                    .set_default_size(out_w, desired_height as i32 + desired_headroom);
             } else {
+                self.wrapper.remove_css_class("combined-headroom");
                 self.window.set_default_size(1, 1);
             }
             self.window.queue_resize();
+            sync_dock_input_region(&self.window, &self.hide_state);
+            let win_idle = self.window.clone();
+            let st_idle = Rc::clone(&self.hide_state);
+            glib::idle_add_local_once(move || {
+                sync_dock_input_region(&win_idle, &st_idle);
+            });
         }
 
         if combined {
@@ -1561,11 +1695,13 @@ impl Dock {
             if combined {
                 self.taskbar_box
                     .set_size_request(out_w, desired_height as i32);
-                self.window.set_default_size(out_w, desired_height as i32);
+                self.window
+                    .set_default_size(out_w, desired_height as i32 + desired_headroom);
             } else {
                 self.window.set_default_size(1, 1);
             }
             self.window.queue_resize();
+            sync_dock_input_region(&self.window, &self.hide_state);
         }
 
         // 2. Fullscreen, Auto-Hide, and Smart-Hide overlap state (strictly scoped to the active
@@ -1731,15 +1867,18 @@ impl Dock {
                         return;
                     }
                     let pos = st.position.clone();
-                    let combined = st.combined_mode;
-                    let preview_open = st.preview_open;
                     let band = dock_band_px_for_preview(&st, &cont_h, &tb_h);
                     drop(st);
                     let (out_w, out_h) = cm_h.output_size();
                     let (sx, sy) = dock_button_center_screen_coords(&cm_h, &cont_h, &btn_h, &pos);
-                    if !preview_open {
-                        lbl_in.show(&hover_title, sx, sy, &pos, band, combined, out_w, out_h);
-                    }
+                    lbl_in.schedule_show(
+                        hover_title.clone(),
+                        Rc::clone(&st_h),
+                        cm_h.clone(),
+                        cont_h.clone(),
+                        tb_h.clone(),
+                        btn_h.clone(),
+                    );
                     prev_in.schedule_hover(DockPreviewAnchor {
                         target: DockPreviewTarget::Window(win_id),
                         screen_x: sx,
@@ -1754,7 +1893,7 @@ impl Dock {
                 let lbl_out = self.dock_label.clone();
                 hover_ctrl.connect_leave(move |_| {
                     prev_out.on_dock_item_leave();
-                    lbl_out.schedule_hide();
+                    lbl_out.hide_immediate();
                 });
                 btn.add_controller(hover_ctrl);
             }
@@ -2139,6 +2278,30 @@ fn sync_dock_visibility(
     });
 }
 
+/// Restricts Wayland pointer input strictly to the visible Combined Bottom Taskbar bar when
+/// transparent top pop-out headroom is active so windows right above the panel remain clickable.
+fn sync_dock_input_region(window: &ApplicationWindow, hide_state: &Rc<RefCell<DockHideState>>) {
+    let Some(surf) = window.surface() else {
+        return;
+    };
+    let (combined, out_w, bar_h, headroom) = {
+        let st = hide_state.borrow();
+        (
+            st.combined_mode,
+            st.combined_out_w.max(window.width()),
+            st.dock_height.clamp(36, 88) as i32,
+            st.combined_headroom,
+        )
+    };
+    if combined && headroom > 0 && out_w > 0 && bar_h > 0 {
+        let rect = gtk4::cairo::RectangleInt::new(0, headroom, out_w, bar_h);
+        let region = gtk4::cairo::Region::create_rectangle(&rect);
+        surf.set_input_region(Some(&region));
+    } else {
+        surf.set_input_region(None);
+    }
+}
+
 /// Triggers an expressive Material 3 spring launch hop on a clicked Dock icon.
 fn trigger_dock_launch_hop(btn: &Button) {
     btn.add_css_class("dock-launch-hop");
@@ -2246,8 +2409,9 @@ fn make_widget_dock_button(
 ) -> Button {
     let btn = Button::new();
     btn.add_css_class("neon-dock-item");
+    btn.set_overflow(gtk4::Overflow::Visible);
     btn.set_halign(Align::Center);
-    btn.set_valign(Align::Center);
+    btn.set_valign(Align::Fill);
     if focused {
         btn.add_css_class("focused");
     }
@@ -2520,6 +2684,178 @@ fn invalidate_dock_wave(wave: &Rc<RefCell<DockWaveState>>, container: &GtkBox) {
     w.dirty = true;
 }
 
+/// Returns true when a pointer position mapped onto the dock icon container's primary axis
+/// is over (or directly adjacent to) the icon strip, allowing edge-of-screen hover right below
+/// the dock or bottom taskbar to animate icons while ignoring far-left/right taskbar zones.
+pub(crate) fn is_cursor_within_dock_axis(axis_pos: f64, container_span: f64, pitch: f64) -> bool {
+    if container_span < 20.0 {
+        return false;
+    }
+    let edge_pad = (pitch.max(24.0) * 0.65).clamp(20.0, 48.0);
+    axis_pos >= -edge_pad && axis_pos <= container_span + edge_pad
+}
+
+/// Returns true when a pointer in top-level dock `window` coordinates lies on or below the
+/// floating dock pill / combined bottom taskbar (or on the screen-edge side of a vertical dock).
+/// Once already magnified, the full transparent magnification headroom stays active so rising
+/// icons never lose hover mid-wave.
+pub(crate) fn is_cursor_within_dock_cross_axis(
+    mx: f64,
+    my: f64,
+    win_w: f64,
+    win_h: f64,
+    combined: bool,
+    position: &str,
+    already_active: bool,
+) -> bool {
+    if combined || already_active || win_w < 1.0 || win_h < 1.0 {
+        return true;
+    }
+    match position {
+        "left" => mx <= (win_w - 4.0).max(16.0),
+        "right" => mx >= 4.0_f64.min(win_w * 0.25),
+        _ => my >= 8.0_f64.min(win_h * 0.25),
+    }
+}
+
+fn update_dock_wave_from_window(
+    wave: &Rc<RefCell<DockWaveState>>,
+    window: &ApplicationWindow,
+    wrapper: &GtkBox,
+    container: &GtkBox,
+    hide_state: &Rc<RefCell<DockHideState>>,
+    mx: f64,
+    my: f64,
+) {
+    let (mag, combined, position, vertical, icon_size, anim_gen) = {
+        let st = hide_state.borrow();
+        let vertical = !st.combined_mode && (st.position == "left" || st.position == "right");
+        (
+            st.magnification,
+            st.combined_mode,
+            st.position.clone(),
+            vertical,
+            st.icon_size,
+            st.anim_gen,
+        )
+    };
+    {
+        wave.borrow_mut().last_window_pos = Some((mx, my));
+    }
+    if !mag {
+        clear_dock_wave(wave, container);
+        return;
+    }
+
+    let live_span = if vertical {
+        f64::from(container.height())
+    } else {
+        f64::from(container.width())
+    };
+    let hidden_slide = wrapper.has_css_class("dock-hidden");
+    if live_span < 20.0 || hidden_slide {
+        // First frames right after Auto-Hide/Smart-Hide reveal: replay once `.dock-hidden` clears
+        // and GTK lays out `container` so a pointer parked at the bottom edge animates automatically.
+        let should_schedule = {
+            let mut w = wave.borrow_mut();
+            if !w.pending_replay {
+                w.pending_replay = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_schedule {
+            let wave_c = Rc::clone(wave);
+            let win_c = window.clone();
+            let wrap_c = wrapper.clone();
+            let cont_c = container.clone();
+            let st_c = Rc::clone(hide_state);
+            glib::timeout_add_local_once(Duration::from_millis(55), move || {
+                let pos = {
+                    let mut w = wave_c.borrow_mut();
+                    w.pending_replay = false;
+                    w.dirty = true;
+                    w.last_window_pos
+                };
+                if let Some((rx, ry)) = pos {
+                    update_dock_wave_from_window(&wave_c, &win_c, &wrap_c, &cont_c, &st_c, rx, ry);
+                }
+            });
+        }
+        return;
+    }
+
+    // After a reveal slide-in transition finishes settling from `scale(0.96)` -> `scale(1.0)`,
+    // refresh cached icon centers once so wave coordinates stay exact without needing mouse motion.
+    let need_settle = {
+        let mut w = wave.borrow_mut();
+        if w.settled_anim_gen != anim_gen && !w.pending_settle {
+            w.pending_settle = true;
+            true
+        } else {
+            false
+        }
+    };
+    if need_settle {
+        let wave_c = Rc::clone(wave);
+        let win_c = window.clone();
+        let wrap_c = wrapper.clone();
+        let cont_c = container.clone();
+        let st_c = Rc::clone(hide_state);
+        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            let pos = {
+                let mut w = wave_c.borrow_mut();
+                w.pending_settle = false;
+                w.settled_anim_gen = st_c.borrow().anim_gen;
+                w.dirty = true;
+                w.last_window_pos
+            };
+            if let Some((rx, ry)) = pos {
+                update_dock_wave_from_window(&wave_c, &win_c, &wrap_c, &cont_c, &st_c, rx, ry);
+            }
+        });
+    }
+
+    let already_active = wave.borrow().levels.iter().any(|&l| l > 0);
+    if !is_cursor_within_dock_cross_axis(
+        mx,
+        my,
+        f64::from(window.width()),
+        f64::from(window.height()),
+        combined,
+        &position,
+        already_active,
+    ) {
+        clear_dock_wave(wave, container);
+        return;
+    }
+
+    let Some(pt) = window.compute_point(
+        container,
+        &gtk4::graphene::Point::new(mx as f32, my as f32),
+    ) else {
+        return;
+    };
+    let cx = f64::from(pt.x());
+    let cy = f64::from(pt.y());
+    let pitch = {
+        let p = wave.borrow().pitch;
+        if p > 16.0 {
+            p
+        } else {
+            f64::from(icon_size.clamp(22, 64)) + 12.0
+        }
+    };
+    let axis_pos = if vertical { cy } else { cx };
+    if !is_cursor_within_dock_axis(axis_pos, live_span, pitch) {
+        clear_dock_wave(wave, container);
+        return;
+    }
+
+    update_dock_wave(wave, container, hide_state, cx, cy);
+}
+
 fn update_dock_wave(
     wave: &Rc<RefCell<DockWaveState>>,
     container: &GtkBox,
@@ -2695,5 +3031,62 @@ mod tests {
         assert!(neighbor_1 >= 5 && neighbor_1 < peak);
         assert!(neighbor_2 >= 1 && neighbor_2 < neighbor_1);
         assert_eq!(far, 0);
+    }
+
+    #[test]
+    fn dock_wrapper_axis_check_triggers_over_strip_and_clears_over_taskbar_wings() {
+        let span = 320.0;
+        let pitch = 48.0;
+        // Anywhere across the icon strip and slightly into its side padding triggers animation.
+        assert!(is_cursor_within_dock_axis(0.0, span, pitch));
+        assert!(is_cursor_within_dock_axis(160.0, span, pitch));
+        assert!(is_cursor_within_dock_axis(320.0, span, pitch));
+        assert!(is_cursor_within_dock_axis(-10.0, span, pitch));
+        assert!(is_cursor_within_dock_axis(330.0, span, pitch));
+
+        // Cursor out over the Combined Bottom Taskbar left/right zones clears the wave cleanly.
+        assert!(!is_cursor_within_dock_axis(-80.0, span, pitch));
+        assert!(!is_cursor_within_dock_axis(410.0, span, pitch));
+    }
+
+    #[test]
+    fn dock_wave_css_scales_peak_transform_with_configured_magnification() {
+        let subtle = crate::style::build_dock_wave_css(1.10);
+        let dramatic = crate::style::build_dock_wave_css(1.80);
+
+        assert!(subtle.contains("scale(1.100)"));
+        assert!(dramatic.contains("scale(1.800)"));
+        assert_ne!(subtle, dramatic);
+    }
+
+    #[test]
+    fn dock_cross_axis_triggers_under_floating_dock_and_full_bottom_taskbar() {
+        // Bottom edge right under the floating dock pill (y = 75 in a 76px window) animates.
+        assert!(is_cursor_within_dock_cross_axis(200.0, 75.0, 420.0, 76.0, false, "bottom", false));
+        // Over the floating dock pill itself animates.
+        assert!(is_cursor_within_dock_cross_axis(200.0, 40.0, 420.0, 76.0, false, "bottom", false));
+        // Far above the floating pill in transparent headroom does not start wave prematurely,
+        // unless wave is already active (tracking a lifted icon).
+        assert!(!is_cursor_within_dock_cross_axis(200.0, 2.0, 420.0, 76.0, false, "bottom", false));
+        assert!(is_cursor_within_dock_cross_axis(200.0, 2.0, 420.0, 76.0, false, "bottom", true));
+        // Combined Bottom Taskbar animates across its entire height right to the bottom screen pixel.
+        assert!(is_cursor_within_dock_cross_axis(640.0, 0.0, 1280.0, 52.0, true, "bottom", false));
+        assert!(is_cursor_within_dock_cross_axis(640.0, 51.0, 1280.0, 52.0, true, "bottom", false));
+    }
+
+    #[test]
+    fn dock_hover_label_waits_for_long_dwell_and_uses_plain_text_style() {
+        assert!(DOCK_LABEL_DWELL_MS >= 850);
+        let css = crate::style::build_shell_css(
+            &neon_ipc::AppearanceInfo::default(),
+            &neon_ipc::EffectsInfo::default(),
+        );
+        let pill_idx = css
+            .find(".neon-dock-tooltip-pill {")
+            .expect("dock tooltip pill selector exists");
+        let pill_block = &css[pill_idx..pill_idx + 220];
+        assert!(pill_block.contains("background-color: transparent;"));
+        assert!(pill_block.contains("border: none;"));
+        assert!(pill_block.contains("box-shadow: none;"));
     }
 }

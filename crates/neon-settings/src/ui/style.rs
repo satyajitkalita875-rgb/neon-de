@@ -315,8 +315,8 @@ button.settings-about-footer-btn.active label {{
 
 .settings-content-header {{
     background-color: {win_bg};
-    padding: 10px 18px 8px 14px;
-    min-height: 36px;
+    padding: 8px 14px 6px 10px;
+    min-height: 32px;
 }}
 
 button.nav-chevron-btn {{
@@ -326,8 +326,8 @@ button.nav-chevron-btn {{
     border: none;
     box-shadow: none;
     border-radius: 6px;
-    min-width: 26px;
-    min-height: 26px;
+    min-width: 24px;
+    min-height: 24px;
     padding: 0;
 }}
 
@@ -340,66 +340,66 @@ button.nav-chevron-btn:disabled {{
 }}
 
 .settings-header-title {{
-    font-size: 14.5px;
+    font-size: 13.5px;
     font-weight: 700;
     color: {fg};
-    margin-left: 6px;
+    margin-left: 5px;
 }}
 
 /* ===================== CONTENT CLAMP, SECTIONS & BOXED CARDS ===================== */
 
 .settings-content-clamp {{
-    padding: 6px 22px 24px 22px;
+    padding: 4px 16px 18px 16px;
 }}
 
 .settings-section-title {{
-    font-size: 12.5px;
-    font-weight: 700;
+    font-size: 12px;
+    font-weight: 600;
     color: {fg};
-    margin-top: 12px;
-    margin-bottom: 6px;
-    margin-left: 4px;
+    margin-top: 10px;
+    margin-bottom: 5px;
+    margin-left: 3px;
 }}
 
 .settings-card {{
     background-color: {card_bg};
     border: 1px solid {card_border};
-    border-radius: 10px;
-    padding: 2px 0;
-    margin-bottom: 10px;
+    border-radius: 9px;
+    padding: 0;
+    margin-bottom: 8px;
     box-shadow: {card_shadow};
 }}
 
 .settings-row {{
-    padding: 9px 14px;
-    min-height: 26px;
+    padding: 6px 12px;
+    min-height: 22px;
 }}
 
 .settings-row-sep {{
     background-color: {row_sep};
     min-height: 1px;
-    margin: 0 14px;
+    margin: 0 12px;
 }}
 
 .settings-row-title {{
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 500;
     color: {fg};
 }}
 
 .settings-row-desc {{
-    font-size: 11.5px;
+    font-size: 11px;
     color: {muted};
 }}
 
-/* ===================== STATUS BADGES ===================== */
+/* ===================== STATUS BADGES & PROGRESS ===================== */
 
 .settings-badge {{
     background-color: {seg_track};
     color: {muted};
     border-radius: 999px;
-    padding: 2px 9px;
-    font-size: 11px;
+    padding: 1px 7px;
+    font-size: 10.5px;
     font-weight: 600;
 }}
 
@@ -418,7 +418,27 @@ button.nav-chevron-btn:disabled {{
     color: {muted};
 }}
 
-/* ===================== MATERIAL 3 EXPRESSIVE BUTTONS ===================== */
+progressbar > trough {{
+    background-color: {trough_bg};
+    border: none;
+    border-radius: 999px;
+    min-height: 6px;
+}}
+
+progressbar > trough > progress {{
+    background-color: {accent};
+    border: none;
+    border-radius: 999px;
+    min-height: 6px;
+}}
+
+progressbar > text {{
+    font-size: 11px;
+    color: {muted};
+    margin-bottom: 2px;
+}}
+
+/* ===================== COMPACT macOS SYSTEM SETTINGS BUTTONS ===================== */
 
 button.settings-action-btn,
 button.settings-secondary-btn {{
@@ -427,85 +447,76 @@ button.settings-secondary-btn {{
     color: {fg};
     border: 1px solid {btn_border};
     border-top-color: {btn_top_hl};
-    border-radius: 8px;
-    padding: 4px 12px;
-    min-height: 24px;
-    font-size: 12.5px;
+    border-radius: 6px;
+    padding: 2px 9px;
+    min-height: 20px;
+    font-size: 11.5px;
     font-weight: 500;
-    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.14);
-    transition: background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                border-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                border-radius 220ms cubic-bezier(0.34, 0.80, 0.34, 1.00),
-                transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.12);
+    transition: background-color 120ms ease-out,
+                border-color 120ms ease-out;
 }}
 
 button.settings-action-btn:hover,
 button.settings-secondary-btn:hover {{
     background-color: {btn_hover};
-    border-radius: 12px;
-    transform: scale(1.03);
 }}
 
 button.settings-action-btn:active,
 button.settings-secondary-btn:active {{
     background-color: {btn_active};
-    border-radius: 6px;
-    transform: scale(0.94);
 }}
 
 button.settings-destructive-btn {{
     background-image: none;
-    background-color: alpha(#FF453A, 0.16);
+    background-color: alpha(#FF453A, 0.12);
     color: #FF6961;
-    border: 1px solid alpha(#FF453A, 0.30);
-    border-radius: 8px;
-    padding: 4px 12px;
-    min-height: 24px;
-    font-size: 12.5px;
-    font-weight: 600;
+    border: 1px solid alpha(#FF453A, 0.24);
+    border-radius: 6px;
+    padding: 2px 9px;
+    min-height: 20px;
+    font-size: 11.5px;
+    font-weight: 500;
     box-shadow: none;
-    transition: background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                border-radius 220ms cubic-bezier(0.34, 0.80, 0.34, 1.00),
-                transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    transition: background-color 120ms ease-out,
+                color 120ms ease-out,
+                border-color 120ms ease-out;
 }}
 
 button.settings-destructive-btn:hover {{
     background-color: #D93025;
     color: #FFFFFF;
     border-color: #D93025;
-    border-radius: 12px;
-    transform: scale(1.03);
 }}
 
 button.settings-destructive-btn:active {{
-    transform: scale(0.94);
+    background-color: #B7251B;
 }}
 
-/* ===================== MATERIAL 3 EXPRESSIVE SWITCHES, SEGMENTED & SLIDERS ===================== */
+/* ===================== COMPACT macOS SWITCHES, DROPDOWNS, SEGMENTED & SLIDERS ===================== */
 
 switch {{
     background-image: none;
     background-color: {switch_off};
-    border: 1.5px solid {btn_border};
+    border: 1px solid {card_border};
     border-radius: 999px;
-    min-width: 46px;
-    min-height: 26px;
+    min-width: 32px;
+    min-height: 18px;
     padding: 2px;
     box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
-    transition: background-color 180ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                border-color 180ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
+    transition: background-color 140ms ease-out,
+                border-color 140ms ease-out;
 }}
 
 switch:hover {{
-    border-color: alpha({accent}, 0.55);
+    border-color: alpha({accent}, 0.45);
 }}
 
 switch:checked {{
     background-image: none;
     background-color: {accent};
     border-color: {accent};
-    box-shadow: 0 2px 10px alpha({accent}, 0.34);
+    box-shadow: none;
 }}
 
 switch > image {{
@@ -515,7 +526,6 @@ switch > image {{
     min-height: 0;
 }}
 
-/* Authentic Material 3 Expressive thumb: compact when OFF, springs larger when ON, squishes on press */
 switch > slider {{
     background-image: none;
     background-color: #FFFFFF;
@@ -523,33 +533,9 @@ switch > slider {{
     outline: none;
     margin: 0;
     border-radius: 999px;
-    min-width: 20px;
-    min-height: 20px;
-    transform: scale(0.76);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
-    transition: transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90),
-                background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
-}}
-
-switch:hover > slider {{
-    transform: scale(0.86);
-}}
-
-switch:active > slider {{
-    transform: scaleX(1.14) scaleY(0.96);
-}}
-
-switch:checked > slider {{
-    transform: scale(1.0);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30);
-}}
-
-switch:checked:hover > slider {{
-    transform: scale(1.08);
-}}
-
-switch:checked:active > slider {{
-    transform: scaleX(1.20) scaleY(1.04);
+    min-width: 14px;
+    min-height: 14px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
 }}
 
 dropdown > button {{
@@ -557,29 +543,28 @@ dropdown > button {{
     background-color: {btn_bg};
     color: {fg};
     border: 1px solid {btn_border};
-    border-radius: 8px;
-    padding: 3px 10px;
-    min-height: 24px;
-    font-size: 12.5px;
-    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.12);
-    transition: background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                border-radius 220ms cubic-bezier(0.34, 0.80, 0.34, 1.00),
-                transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    border-top-color: {btn_top_hl};
+    border-radius: 6px;
+    padding: 2px 8px;
+    min-height: 20px;
+    font-size: 11.5px;
+    font-weight: 500;
+    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.10);
+    transition: background-color 120ms ease-out;
 }}
 
 dropdown > button:hover {{
     background-color: {btn_hover};
-    border-radius: 11px;
 }}
 
 dropdown > button:active {{
-    transform: scale(0.96);
+    background-color: {btn_active};
 }}
 
 .settings-seg-track {{
     background-color: {seg_track};
     border: 1px solid {card_border};
-    border-radius: 10px;
+    border-radius: 7px;
     padding: 2px;
 }}
 
@@ -588,36 +573,31 @@ button.settings-seg-btn {{
     background-color: transparent;
     border: none;
     box-shadow: none;
-    border-radius: 7px;
-    padding: 4px 11px;
-    font-size: 12px;
+    border-radius: 5px;
+    padding: 2px 9px;
+    min-height: 18px;
+    font-size: 11.5px;
     font-weight: 500;
     color: {muted};
-    transition: background-color 180ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                border-radius 220ms cubic-bezier(0.34, 0.80, 0.34, 1.00),
-                transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    transition: background-color 120ms ease-out,
+                color 120ms ease-out;
 }}
 
 button.settings-seg-btn:hover {{
     color: {fg};
 }}
 
-button.settings-seg-btn:active {{
-    transform: scale(0.93);
-}}
-
 button.settings-seg-btn.active {{
     background-color: {seg_active};
     color: {fg};
     font-weight: 600;
-    border-radius: 10px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.20);
+    border-radius: 5px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
 }}
 
 scale,
 scale.settings-scale {{
-    padding: 8px 0;
+    padding: 5px 0;
     margin: 0;
 }}
 
@@ -627,7 +607,7 @@ scale.settings-scale > trough {{
     background-color: {trough_bg};
     border: none;
     border-radius: 999px;
-    min-height: 5px;
+    min-height: 4px;
     box-shadow: none;
 }}
 
@@ -648,28 +628,26 @@ scale.settings-scale > trough > slider {{
     border: none;
     outline: none;
     border-radius: 999px;
-    min-width: 17px;
-    min-height: 17px;
-    margin: -6px 0;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.34);
-    transition: transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    min-width: 13px;
+    min-height: 13px;
+    margin: -4.5px 0;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
+    transition: transform 140ms ease-out;
 }}
 
 scale:hover > trough > slider,
 scale.settings-scale:hover > trough > slider {{
-    transform: scale(1.16);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+    transform: scale(1.08);
 }}
 
 scale:active > trough > slider,
 scale.settings-scale:active > trough > slider {{
-    transform: scale(1.26);
-    box-shadow: 0 2px 10px alpha({accent}, 0.48);
+    transform: scale(1.12);
 }}
 
 scale > value,
 scale.settings-scale > value {{
-    font-size: 11.5px;
+    font-size: 11px;
     color: {muted};
 }}
 
@@ -680,31 +658,26 @@ button.style-preview-btn {{
     background-color: transparent;
     border: none;
     box-shadow: none;
-    padding: 4px;
-    border-radius: 12px;
-    transition: transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    padding: 3px;
+    border-radius: 9px;
+    transition: transform 140ms ease-out;
 }}
 
 button.style-preview-btn:hover {{
-    transform: translateY(-2px) scale(1.03);
-}}
-
-button.style-preview-btn:active {{
-    transform: scale(0.95);
+    transform: translateY(-1px);
 }}
 
 .style-preview-frame {{
-    border-radius: 10px;
-    min-width: 120px;
-    min-height: 74px;
-    border: 2.5px solid transparent;
-    padding: 8px;
-    transition: border-color 160ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
+    border-radius: 8px;
+    min-width: 96px;
+    min-height: 60px;
+    border: 2px solid transparent;
+    padding: 6px;
+    transition: border-color 140ms ease-out;
 }}
 
 button.style-preview-btn.active .style-preview-frame {{
     border-color: {accent};
-    box-shadow: 0 4px 14px alpha({accent}, 0.28);
 }}
 
 .style-preview-light-bg {{
@@ -721,44 +694,40 @@ button.style-preview-btn.active .style-preview-frame {{
 
 .style-mini-win-light {{
     background-color: #FFFFFF;
-    border-radius: 5px;
-    min-width: 64px;
-    min-height: 40px;
-    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.24);
+    border-radius: 4px;
+    min-width: 52px;
+    min-height: 32px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
 }}
 
 .style-mini-win-dark {{
     background-color: #242428;
     border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 5px;
-    min-width: 64px;
-    min-height: 40px;
-    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.36);
+    border-radius: 4px;
+    min-width: 52px;
+    min-height: 32px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.34);
 }}
 
 button.accent-circle {{
     background-image: none;
-    border-radius: 11px;
-    min-width: 22px;
-    min-height: 22px;
+    border-radius: 9px;
+    min-width: 17px;
+    min-height: 17px;
     padding: 0;
     border: 2px solid transparent;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-    transition: transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90),
-                border-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.20);
+    transition: transform 140ms ease-out,
+                border-color 140ms ease-out;
 }}
 
 button.accent-circle:hover {{
-    transform: scale(1.16);
-}}
-
-button.accent-circle:active {{
-    transform: scale(0.90);
+    transform: scale(1.12);
 }}
 
 button.accent-circle.active {{
-    border: 2.5px solid {fg};
-    transform: scale(1.10);
+    border: 2px solid {fg};
+    transform: scale(1.06);
 }}
 
 button.accent-blue    {{ background-color: #0A84FF; }}
@@ -772,21 +741,15 @@ button.accent-pink    {{ background-color: #EC4899; }}
 button.wp-thumb-btn {{
     background-image: none;
     background-color: {seg_track};
-    border: 2.5px solid transparent;
+    border: 2px solid transparent;
     box-shadow: none;
-    border-radius: 10px;
+    border-radius: 8px;
     padding: 2px;
-    transition: transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90),
-                border-color 160ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
+    transition: border-color 140ms ease-out;
 }}
 
 button.wp-thumb-btn:hover {{
     border-color: {btn_border};
-    transform: translateY(-2px) scale(1.03);
-}}
-
-button.wp-thumb-btn:active {{
-    transform: scale(0.95);
 }}
 
 button.wp-thumb-btn.active {{
@@ -794,12 +757,12 @@ button.wp-thumb-btn.active {{
 }}
 
 .wp-thumb-pic {{
-    border-radius: 6px;
+    border-radius: 5px;
 }}
 
 .wp-placeholder {{
     background-color: {seg_track};
-    border-radius: 6px;
+    border-radius: 5px;
 }}
 
 /* ===================== SEARCH HITS, KEYCAPS, MONITOR CANVAS & TOAST ===================== */
@@ -809,8 +772,8 @@ button.search-hit-btn {{
     background-color: transparent;
     border: none;
     box-shadow: none;
-    border-radius: 8px;
-    padding: 8px 12px;
+    border-radius: 7px;
+    padding: 6px 10px;
     color: {fg};
 }}
 
@@ -819,10 +782,10 @@ button.search-hit-btn:hover {{
 }}
 
 .settings-status-bar {{
-    padding: 5px 14px;
+    padding: 4px 12px;
     border-top: 1px solid {card_border};
     background-color: {sidebar_bg};
-    font-size: 11.5px;
+    font-size: 11px;
     color: {muted};
 }}
 
@@ -838,23 +801,23 @@ popover > contents {{
     background-color: {card_bg};
     color: {fg};
     border: 1px solid {card_border};
-    border-radius: 9px;
+    border-radius: 8px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
 }}
 
 .monitor-canvas {{
     background-color: {seg_track};
     border: 1px solid {card_border};
-    border-radius: 8px;
+    border-radius: 7px;
 }}
 
 .kbd-pill {{
     background-color: {btn_bg};
     border: 1px solid {btn_border};
-    border-radius: 5px;
-    padding: 2px 8px;
+    border-radius: 4px;
+    padding: 1px 6px;
     font-family: monospace;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
     color: {fg};
 }}
@@ -862,8 +825,8 @@ popover > contents {{
 .neon-brand-emblem {{
     background-image: linear-gradient(135deg, #0A84FF 0%, #5E5CE6 100%);
     color: #FFFFFF;
-    border-radius: 11px;
-    font-size: 20px;
+    border-radius: 9px;
+    font-size: 17px;
     font-weight: 800;
 }}
 "#

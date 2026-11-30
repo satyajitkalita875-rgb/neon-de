@@ -66,7 +66,7 @@ fn render_storage(root: &GtkBox, ctrl: Rc<SettingsController>, snap: StorageAndD
             if dev.mountpoint.is_some() {
                 let bar = ProgressBar::new();
                 bar.set_fraction(f64::from(dev.used_percent) / 100.0);
-                bar.set_width_request(120);
+                bar.set_width_request(100);
                 bar.set_show_text(true);
                 bar.set_text(Some(&format!("{}%", dev.used_percent)));
                 right.append(&bar);
@@ -98,27 +98,17 @@ fn render_storage(root: &GtkBox, ctrl: Rc<SettingsController>, snap: StorageAndD
             }
 
             let title = match &dev.mountpoint {
-                Some(mp) => format!("{}  ({})", mp, dev.device),
+                Some(mp) => mp.clone(),
                 None => dev.device.clone(),
             };
             let sub = if dev.mountpoint.is_some() {
-                format!(
-                    "{} • {} used / {} ({} free){}",
-                    dev.fstype,
-                    dev.used_human,
-                    dev.size_human,
-                    dev.avail_human,
-                    if dev.removable { " • Removable" } else { "" }
-                )
+                format!("{} / {} · {}", dev.used_human, dev.size_human, dev.fstype)
             } else {
-                format!(
-                    "{} • {}{}",
-                    dev.fstype,
-                    dev.size_human,
-                    if dev.removable { " • Removable" } else { "" }
-                )
+                format!("{} · {}", dev.size_human, dev.fstype)
             };
-            rows.push(setting_row(&title, &sub, &right));
+            let row = setting_row(&title, &sub, &right);
+            row.set_tooltip_text(Some(&dev.device));
+            rows.push(row);
         }
         append_rows(&disk_card, rows);
     }
@@ -129,11 +119,7 @@ fn render_storage(root: &GtkBox, ctrl: Rc<SettingsController>, snap: StorageAndD
         root.append(&section_heading("Printers"));
         let pr_card = boxed_card();
         if snap.printers.is_empty() {
-            pr_card.append(&setting_row(
-                "Printers",
-                "CUPS is running; no printers configured.",
-                &status_badge("0 Printers", ""),
-            ));
+            pr_card.append(&setting_row("Printers", "", &status_badge("None", "")));
         } else {
             let mut rows = Vec::new();
             for pr in snap.printers {
@@ -142,11 +128,7 @@ fn render_storage(root: &GtkBox, ctrl: Rc<SettingsController>, snap: StorageAndD
                 } else {
                     status_badge("Ready", "")
                 };
-                let sub = match pr.uri {
-                    Some(uri) => format!("{} • {}", pr.status, uri),
-                    None => pr.status,
-                };
-                rows.push(setting_row(&pr.name, &sub, &badge));
+                rows.push(setting_row(&pr.name, "", &badge));
             }
             append_rows(&pr_card, rows);
         }

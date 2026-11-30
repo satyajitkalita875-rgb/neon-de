@@ -25,6 +25,10 @@ pub struct AudioStatus {
     pub mic_muted: bool,
     pub default_sink_name: Option<String>,
     pub sinks: Vec<AudioSink>,
+    #[serde(default)]
+    pub default_source_name: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<AudioSink>,
 }
 
 impl Default for AudioStatus {
@@ -37,6 +41,8 @@ impl Default for AudioStatus {
             mic_muted: false,
             default_sink_name: None,
             sinks: Vec::new(),
+            default_source_name: None,
+            sources: Vec::new(),
         }
     }
 }
@@ -45,6 +51,11 @@ impl AudioStatus {
     /// Volume percentage rounded to integer (0–150).
     pub fn volume_percent(&self) -> u32 {
         (self.volume.clamp(0.0, 1.5) * 100.0).round() as u32
+    }
+
+    /// Microphone input volume percentage rounded to integer (0–150).
+    pub fn mic_volume_percent(&self) -> u32 {
+        (self.mic_volume.clamp(0.0, 1.5) * 100.0).round() as u32
     }
 
     /// Compact label for the Top Panel status pill.
@@ -67,11 +78,19 @@ pub fn query_audio_status() -> AudioStatus {
     };
     let (mic_volume, mic_muted) =
         query_wpctl_volume("@DEFAULT_AUDIO_SOURCE@").unwrap_or((1.0, false));
-    let sinks = query_wpctl_sinks();
+    let (sinks, sources) = match run_wpctl(&["status"]) {
+        Ok(stdout) => (parse_wpctl_sinks(&stdout), parse_wpctl_sources(&stdout)),
+        Err(_) => (Vec::new(), Vec::new()),
+    };
     let default_sink_name = sinks
         .iter()
         .find(|s| s.is_default)
         .or_else(|| sinks.first())
+        .map(|s| s.name.clone());
+    let default_source_name = sources
+        .iter()
+        .find(|s| s.is_default)
+        .or_else(|| sources.first())
         .map(|s| s.name.clone());
 
     AudioStatus {
@@ -82,6 +101,8 @@ pub fn query_audio_status() -> AudioStatus {
         mic_muted,
         default_sink_name,
         sinks,
+        default_source_name,
+        sources,
     }
 }
 
@@ -279,11 +300,9 @@ fn query_wpctl_volume(target: &str) -> Option<(f32, bool)> {
     parse_wpctl_volume(&stdout)
 }
 
-fn query_wpctl_sinks() -> Vec<AudioSink> {
-    match run_wpctl(&["status"]) {
-        Ok(stdout) => parse_wpctl_sinks(&stdout),
-        Err(_) => Vec::new(),
-    }
+/// Parses the `Audio -> Sources:` section of `wpctl status`.
+pub fn parse_wpctl_sources(output: &str) -> Vec<AudioSink> {
+    parse_wpctl_section(output, "Sources:")
 }
 
 /// Parses `wpctl get-volume` output like `Volume: 0.73` or `Volume: 0.45 [MUTED]`.
@@ -418,5 +437,12 @@ Video
         assert_eq!(sinks[1].id, 61);
         assert!(!sinks[1].is_default);
         assert!(sinks[1].muted);
+
+        let sources = parse_wpctl_sources(sample);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].id, 57);
+        assert!(sources[0].is_default);
+        assert_eq!(sources[0].name, "Internal Microphone");
+        assert_eq!(sources[0].volume, Some(1.0));
     }
 }

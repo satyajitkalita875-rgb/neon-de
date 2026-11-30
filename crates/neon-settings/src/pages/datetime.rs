@@ -124,16 +124,8 @@ fn render_datetime(root: &GtkBox, ctrl: Rc<SettingsController>, data: DateTimeDa
         &time_card,
         vec![
             setting_row("Current Time", &data.status.timezone, &current_time_val),
-            setting_row(
-                "12-Hour Clock (AM/PM)",
-                "Display time with AM/PM in the top bar and menus.",
-                &clock_12h_sw,
-            ),
-            setting_row(
-                "Set Time Automatically (NTP)",
-                "Synchronize clock via systemd-timedated.",
-                &ntp_sw,
-            ),
+            setting_row("12-Hour Clock", "", &clock_12h_sw),
+            setting_row("Set Time Automatically", "", &ntp_sw),
             setting_row("Sync Status", "", &sync_badge),
         ],
     );
@@ -211,11 +203,11 @@ fn render_datetime(root: &GtkBox, ctrl: Rc<SettingsController>, data: DateTimeDa
                 });
             }
 
-            let right = GtkBox::new(Orientation::Horizontal, 8);
+            let right = GtkBox::new(Orientation::Horizontal, 6);
             right.set_valign(Align::Center);
             right.append(&dd);
             right.append(&apply_btn);
-            holder.append(&setting_row("Timezone", &format!("Current: {cur_tz}"), &right));
+            holder.append(&setting_row("Timezone", "", &right));
         })
     };
 

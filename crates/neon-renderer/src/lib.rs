@@ -1493,8 +1493,22 @@ impl NeonRenderer {
                     "neon-dock" => {
                         let out_w_logical = ((out_phys.w as f64) / scale_f).round() as i32;
                         if geo.size.w >= out_w_logical - 8 && geo.loc.x <= 4 {
-                            // Full-width Combined Bottom Taskbar renders edge-to-edge without outer padding.
-                            Some((*geo, 0.0))
+                            // Full-width Combined Bottom Taskbar includes 24px transparent top
+                            // pop-out headroom (`padding: 24px 0 0 0;`) so clicked & magnified
+                            // icons rise cleanly above the blurred bar without clipping.
+                            const COMBINED_HEADROOM: i32 = 24;
+                            let bar_h = geo.size.h - COMBINED_HEADROOM;
+                            if bar_h >= 28 {
+                                Some((
+                                    Rectangle::new(
+                                        (geo.loc.x, geo.loc.y + COMBINED_HEADROOM).into(),
+                                        (geo.size.w, bar_h).into(),
+                                    ),
+                                    0.0,
+                                ))
+                            } else {
+                                Some((*geo, 0.0))
+                            }
                         } else if geo.size.h > geo.size.w {
                             // Vertical Left/Right dock wrapper uses `padding: 16px 7px;`
                             let pw = geo.size.w - 14;

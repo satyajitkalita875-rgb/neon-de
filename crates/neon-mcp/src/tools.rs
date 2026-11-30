@@ -621,6 +621,7 @@ pub fn dispatch_tool(name: &str, args: &Value, bridge: &NeonBridge) -> Result<Va
                 dock_icon_size: opt_u32(args, "dock_icon_size"),
                 dock_height: opt_u32(args, "dock_height"),
                 dock_magnification: opt_bool(args, "dock_magnification"),
+                dock_magnification_scale: opt_f32(args, "dock_magnification_scale"),
                 panel_transparency: opt_f32(args, "panel_transparency"),
                 panel_visible: opt_bool(args, "panel_visible"),
                 panel_smart_hide: opt_bool(args, "panel_smart_hide"),
@@ -678,6 +679,7 @@ pub fn dispatch_tool(name: &str, args: &Value, bridge: &NeonBridge) -> Result<Va
                 scale: opt_f64(args, "scale"),
                 primary: opt_bool(args, "primary"),
                 transform: opt_str(args, "transform"),
+                refresh_mhz: opt_i32(args, "refresh_mhz"),
             };
             match bridge.request(req)? {
                 IpcPayload::Outputs { outputs } => Ok(json!({ "ok": true, "outputs": outputs })),

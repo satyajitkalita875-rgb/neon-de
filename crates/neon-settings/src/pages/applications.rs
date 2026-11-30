@@ -202,7 +202,7 @@ fn render_apps(root: &GtkBox, ctrl: Rc<SettingsController>, data: AppsData) {
                 for app in filtered {
                     let source = apps::detect_install_source(app);
                     let source_label = source.label();
-                    let uninstall_btn = Button::with_label("Uninstall…");
+                    let uninstall_btn = Button::with_label("Remove");
                     uninstall_btn.add_css_class("settings-destructive-btn");
                     let ctrl_a = Rc::clone(&ctrl_c);
                     let app_clone = app.clone();
@@ -223,7 +223,7 @@ fn render_apps(root: &GtkBox, ctrl: Rc<SettingsController>, data: AppsData) {
                             true,
                             move || {
                                 btn_c.set_sensitive(false);
-                                btn_c.set_label("Uninstalling…");
+                                btn_c.set_label("Removing…");
                                 ctrl_inner.set_status_info(&format!(
                                     "Uninstalling {}…",
                                     app_run.name
@@ -239,7 +239,7 @@ fn render_apps(root: &GtkBox, ctrl: Rc<SettingsController>, data: AppsData) {
                                         }
                                         Err(e) => {
                                             btn_done.set_sensitive(true);
-                                            btn_done.set_label("Uninstall…");
+                                            btn_done.set_label("Remove");
                                             ctrl_done.set_status_err(&format!(
                                                 "Uninstall failed: {e}"
                                             ));
@@ -249,11 +249,18 @@ fn render_apps(root: &GtkBox, ctrl: Rc<SettingsController>, data: AppsData) {
                             },
                         );
                     });
-                    let sub = match app.comment.as_deref().filter(|s| !s.trim().is_empty()) {
-                        Some(comment) => format!("{source_label} • {comment}"),
-                        None => format!("{source_label} • {}", app.desktop_id),
-                    };
-                    rows.push(setting_row(&app.name, &sub, &uninstall_btn));
+                    let right = GtkBox::new(Orientation::Horizontal, 8);
+                    right.set_valign(Align::Center);
+                    let src_lbl = gtk4::Label::new(Some(source_label));
+                    src_lbl.add_css_class("settings-row-desc");
+                    src_lbl.set_valign(Align::Center);
+                    right.append(&src_lbl);
+                    right.append(&uninstall_btn);
+                    let row = setting_row(&app.name, "", &right);
+                    if let Some(comment) = app.comment.as_deref().filter(|s| !s.trim().is_empty()) {
+                        row.set_tooltip_text(Some(comment));
+                    }
+                    rows.push(row);
                 }
                 append_rows(&card, rows);
             }

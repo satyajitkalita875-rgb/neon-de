@@ -1,4 +1,4 @@
-//! Clean page router for the 12 genuine, working NEON DE Settings categories.
+//! Clean page router for the 15 genuine, working NEON DE Settings categories.
 
 pub mod about;
 pub mod appearance;
@@ -25,7 +25,10 @@ pub fn build_page(category_id: &str, ctrl: Rc<SettingsController>) -> ScrolledWi
         "network" => network::build_page(ctrl),
         "bluetooth" => bluetooth::build_page(ctrl),
         "appearance" => appearance::build_page(ctrl),
-        "dock" => dock_panels::build_page(ctrl),
+        "desktop" => dock_panels::build_desktop_page(ctrl),
+        "dock" => dock_panels::build_dock_page(ctrl),
+        "effects" => dock_panels::build_effects_page(ctrl),
+        "windows" => dock_panels::build_windows_page(ctrl),
         "displays" => displays::build_page(ctrl),
         "sound" => sound::build_page(ctrl),
         "power" => power::build_page(ctrl),

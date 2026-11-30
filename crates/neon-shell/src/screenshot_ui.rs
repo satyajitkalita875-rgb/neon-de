@@ -23,14 +23,655 @@ use std::{
 
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, EventControllerKey,
-    GestureClick, GestureDrag, Image, Label, Orientation, gdk, glib, prelude::*,
+    GestureClick, GestureDrag, Label, Orientation, Overlay, Revealer, RevealerTransitionType,
+    Separator, gdk, glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use neon_ipc::{DesktopSnapshot, IpcRequest, WindowInfo};
 use neon_system::notifications::{NotificationStore, NotificationUrgency};
 use tracing::{info, warn};
 
-use crate::ipc_bridge::IpcCommandSender;
+use crate::{ipc_bridge::IpcCommandSender, island_visuals::Spring1D};
+
+/// Official Material Design 3 Expressive Fast Spatial spring physics for segmented tab indicators.
+/// Leading edge launches ahead with organic overshoot (`zeta = 0.62, omega0 = 26.5`); trailing edge
+/// follows slightly behind (`zeta = 0.68, omega0 = 21.5`), producing authentic elastic pill stretch.
+const M3_LEAD_ZETA: f64 = 0.62;
+const M3_LEAD_OMEGA: f64 = 26.5;
+const M3_TRAIL_ZETA: f64 = 0.68;
+const M3_TRAIL_OMEGA: f64 = 21.5;
+const M3_EFFECTS_ZETA: f64 = 0.96;
+const M3_EFFECTS_OMEGA: f64 = 18.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabIndicatorStyle {
+    AccentMode,
+    KindMorph,
+}
+
+/// Velocity-preserving Material Design 3 Expressive 2-edge elastic pill spring.
+#[derive(Debug, Clone, Copy)]
+struct M3TabSpring {
+    left: Spring1D,
+    right: Spring1D,
+    color_t: Spring1D,
+    moving_right: bool,
+    initialized: bool,
+}
+
+impl M3TabSpring {
+    const fn new() -> Self {
+        Self {
+            left: Spring1D::new(0.0),
+            right: Spring1D::new(0.0),
+            color_t: Spring1D::new(0.0),
+            moving_right: true,
+            initialized: false,
+        }
+    }
+
+    fn snap(&mut self, x: f64, w: f64, color_target: f64) {
+        self.left.snap(x);
+        self.right.snap(x + w);
+        self.color_t.snap(color_target);
+        self.initialized = true;
+    }
+
+    fn retarget(&mut self, x: f64, w: f64, color_target: f64) {
+        let next_right = x + w;
+        if !self.initialized {
+            self.snap(x, w, color_target);
+            return;
+        }
+        let cur_center = (self.left.value + self.right.value) * 0.5;
+        let dst_center = (x + next_right) * 0.5;
+        self.moving_right = dst_center >= cur_center;
+        self.left.set_target(x);
+        self.right.set_target(next_right);
+        self.color_t.set_target(color_target);
+    }
+
+    fn step(&mut self, dt: f64) -> bool {
+        let (l_zeta, l_omega, r_zeta, r_omega) = if self.moving_right {
+            (M3_TRAIL_ZETA, M3_TRAIL_OMEGA, M3_LEAD_ZETA, M3_LEAD_OMEGA)
+        } else {
+            (M3_LEAD_ZETA, M3_LEAD_OMEGA, M3_TRAIL_ZETA, M3_TRAIL_OMEGA)
+        };
+        let a = self.left.step(dt, l_zeta, l_omega, 0.18);
+        let b = self.right.step(dt, r_zeta, r_omega, 0.18);
+        let c = self.color_t.step(dt, M3_EFFECTS_ZETA, M3_EFFECTS_OMEGA, 0.004);
+        a || b || c
+    }
+
+    fn is_settled(&self) -> bool {
+        self.left.is_settled(0.18)
+            && self.right.is_settled(0.18)
+            && self.color_t.is_settled(0.004)
+    }
+}
+
+fn parse_accent_rgb(hex: &str) -> (f64, f64, f64) {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        )
+    {
+        return (f64::from(r) / 255.0, f64::from(g) / 255.0, f64::from(b) / 255.0);
+    }
+    (0.039, 0.518, 1.0) // #0A84FF fallback
+}
+
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+/// Returns the realized `(x, width)` bounds of a segmented tab button in `canvas` coordinates,
+/// returning `None` until both the canvas and button have completed initial GTK layout allocation.
+fn button_bounds_in_canvas(btn: &Button, canvas: &DrawingArea) -> Option<(f64, f64)> {
+    if canvas.width() <= 32 || btn.width() <= 0 {
+        return None;
+    }
+    let bounds = btn.compute_bounds(canvas)?;
+    let w = f64::from(bounds.width());
+    if w <= 16.0 {
+        return None;
+    }
+    Some((f64::from(bounds.x()), w))
+}
+
+/// Animated M3 Expressive sliding pill indicator rendered behind segmented tab buttons via Cairo.
+#[derive(Clone)]
+struct M3TabIndicator {
+    overlay: Overlay,
+    canvas: DrawingArea,
+    buttons: Rc<Vec<Button>>,
+    style: TabIndicatorStyle,
+    active_index: Rc<Cell<usize>>,
+    spring: Rc<RefCell<M3TabSpring>>,
+    running: Rc<Cell<bool>>,
+    last_frame_us: Rc<Cell<Option<i64>>>,
+    snapshot: Rc<RefCell<Option<DesktopSnapshot>>>,
+}
+
+impl M3TabIndicator {
+    fn new(
+        track_css_class: &str,
+        buttons: Vec<Button>,
+        style: TabIndicatorStyle,
+        snapshot: Rc<RefCell<Option<DesktopSnapshot>>>,
+    ) -> Self {
+        let overlay = Overlay::new();
+        overlay.add_css_class(track_css_class);
+        overlay.set_valign(Align::Center);
+
+        let canvas = DrawingArea::new();
+        canvas.set_hexpand(true);
+        canvas.set_vexpand(true);
+        canvas.set_can_target(false);
+        overlay.set_child(Some(&canvas));
+
+        let row = GtkBox::new(Orientation::Horizontal, 3);
+        row.set_valign(Align::Center);
+        for btn in &buttons {
+            row.append(btn);
+        }
+        overlay.add_overlay(&row);
+        overlay.set_measure_overlay(&row, true);
+
+        let buttons_rc = Rc::new(buttons);
+        let active_index = Rc::new(Cell::new(0usize));
+        let spring = Rc::new(RefCell::new(M3TabSpring::new()));
+        let running = Rc::new(Cell::new(false));
+        let last_frame_us = Rc::new(Cell::new(None));
+
+        {
+            let sp_draw = Rc::clone(&spring);
+            let btns_draw = Rc::clone(&buttons_rc);
+            let idx_draw = Rc::clone(&active_index);
+            let run_draw = Rc::clone(&running);
+            let snap_draw = Rc::clone(&snapshot);
+            canvas.set_draw_func(move |area, cr, w, h| {
+                let wf = f64::from(w);
+                let hf = f64::from(h);
+                if wf <= 32.0 || hf < 8.0 {
+                    return;
+                }
+                // Lazily snap on first realized layout frame, and self-heal if settled button
+                // geometry ever changes (e.g. DPI/font change or toolbar resize).
+                let mut sp = sp_draw.borrow_mut();
+                if let Some(btn) = btns_draw.get(idx_draw.get())
+                    && let Some((bx, bw)) = button_bounds_in_canvas(btn, area)
+                {
+                    if !sp.initialized {
+                        let c_target =
+                            if style == TabIndicatorStyle::KindMorph && idx_draw.get() == 1 {
+                                1.0
+                            } else {
+                                0.0
+                            };
+                        sp.snap(bx, bw, c_target);
+                    } else if !run_draw.get()
+                        && ((sp.left.target - bx).abs() > 1.0
+                            || (sp.right.target - (bx + bw)).abs() > 1.0)
+                    {
+                        let c_target = sp.color_t.target;
+                        sp.snap(bx, bw, c_target);
+                    }
+                }
+                if !sp.initialized {
+                    return;
+                }
+                let x0 = sp.left.value.clamp(0.5, (wf - 8.0).max(0.5));
+                let x1 = sp.right.value.clamp(x0 + 8.0, (wf - 0.5).max(x0 + 8.0));
+                let pw = (x1 - x0).max(8.0);
+                let ph = (hf - 1.0).max(8.0);
+                let py = 0.5;
+                let radius = ph * 0.5;
+                let color_t = sp.color_t.value.clamp(0.0, 1.0);
+                let vel_glow = ((sp.left.velocity.abs() + sp.right.velocity.abs()) / 950.0)
+                    .clamp(0.0, 1.0);
+                drop(sp);
+
+                let (is_light, accent_hex) = snap_draw
+                    .borrow()
+                    .as_ref()
+                    .map(|s| {
+                        (
+                            s.appearance.theme == "neon_light" || s.appearance.theme == "light",
+                            s.appearance.accent_color.clone(),
+                        )
+                    })
+                    .unwrap_or((false, "#0A84FF".into()));
+
+                cr.set_antialias(gtk4::cairo::Antialias::Best);
+                rounded_rect_path(cr, x0, py, pw, ph, radius);
+
+                match style {
+                    TabIndicatorStyle::AccentMode => {
+                        let (ar, ag, ab) = parse_accent_rgb(&accent_hex);
+                        let lift = 0.15 + 0.07 * vel_glow;
+                        let hi = (lerp(ar, 1.0, lift), lerp(ag, 1.0, lift), lerp(ab, 1.0, lift));
+                        let lo = (
+                            lerp(ar, 0.024, 0.16),
+                            lerp(ag, 0.047, 0.16),
+                            lerp(ab, 0.094, 0.16),
+                        );
+                        let grad = gtk4::cairo::LinearGradient::new(x0, py, x0 + pw, py + ph);
+                        grad.add_color_stop_rgba(0.0, hi.0, hi.1, hi.2, 1.0);
+                        grad.add_color_stop_rgba(0.58, ar, ag, ab, 1.0);
+                        grad.add_color_stop_rgba(1.0, lo.0, lo.1, lo.2, 1.0);
+                        let _ = cr.set_source(&grad);
+                        let _ = cr.fill_preserve();
+
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.22 + 0.10 * vel_glow);
+                        cr.set_line_width(1.0);
+                        let _ = cr.stroke();
+                    }
+                    TabIndicatorStyle::KindMorph => {
+                        let (base_r, base_g, base_b, base_a) = if is_light {
+                            (0.059, 0.090, 0.165, 0.11)
+                        } else {
+                            (1.0, 1.0, 1.0, 0.13)
+                        };
+                        let (rec_r, rec_g, rec_b, rec_a) = (0.937, 0.267, 0.267, 0.23);
+                        cr.set_source_rgba(
+                            lerp(base_r, rec_r, color_t),
+                            lerp(base_g, rec_g, color_t),
+                            lerp(base_b, rec_b, color_t),
+                            (lerp(base_a, rec_a, color_t) + 0.05 * vel_glow).min(0.45),
+                        );
+                        let _ = cr.fill_preserve();
+
+                        let (br0, bg0, bb0, ba0) = if is_light {
+                            (0.059, 0.090, 0.165, 0.14)
+                        } else {
+                            (1.0, 1.0, 1.0, 0.14)
+                        };
+                        let (br1, bg1, bb1, ba1) = (0.973, 0.443, 0.443, 0.44);
+                        cr.set_source_rgba(
+                            lerp(br0, br1, color_t),
+                            lerp(bg0, bg1, color_t),
+                            lerp(bb0, bb1, color_t),
+                            (lerp(ba0, ba1, color_t) + 0.10 * vel_glow).min(0.70),
+                        );
+                        cr.set_line_width(1.0);
+                        let _ = cr.stroke();
+                    }
+                }
+            });
+        }
+
+        Self {
+            overlay,
+            canvas,
+            buttons: buttons_rc,
+            style,
+            active_index,
+            spring,
+            running,
+            last_frame_us,
+            snapshot,
+        }
+    }
+
+    fn widget(&self) -> &Overlay {
+        &self.overlay
+    }
+
+    fn snap_to_active(&self) {
+        let idx = self.active_index.get();
+        let color_target = if self.style == TabIndicatorStyle::KindMorph && idx == 1 {
+            1.0
+        } else {
+            0.0
+        };
+        if let Some(btn) = self.buttons.get(idx)
+            && let Some((bx, bw)) = button_bounds_in_canvas(btn, &self.canvas)
+        {
+            self.spring.borrow_mut().snap(bx, bw, color_target);
+        } else {
+            self.spring.borrow_mut().initialized = false;
+        }
+        self.canvas.queue_draw();
+    }
+
+    fn select(&self, index: usize, color_target: f64) {
+        let prev = self.active_index.get();
+        self.active_index.set(index);
+        let (motion_on, speed_scale) = self
+            .snapshot
+            .borrow()
+            .as_ref()
+            .map(|s| {
+                (
+                    s.effects.enabled && !s.effects.reduced_motion,
+                    f64::from(s.effects.speed_scale.clamp(0.5, 2.5)),
+                )
+            })
+            .unwrap_or((true, 1.0));
+
+        let Some(btn) = self.buttons.get(index) else {
+            return;
+        };
+        if let Some((x, w)) = button_bounds_in_canvas(btn, &self.canvas) {
+            if !motion_on || prev == index && self.spring.borrow().is_settled() {
+                self.spring.borrow_mut().snap(x, w, color_target);
+                self.canvas.queue_draw();
+                return;
+            }
+            self.spring.borrow_mut().retarget(x, w, color_target);
+            self.ensure_tick(speed_scale);
+        } else {
+            // Layout not ready yet (e.g. before first open frame): snap cleanly on next paint.
+            self.spring.borrow_mut().initialized = false;
+            self.canvas.queue_draw();
+        }
+    }
+
+    fn ensure_tick(&self, initial_speed: f64) {
+        if self.running.get() {
+            return;
+        }
+        self.running.set(true);
+        self.last_frame_us.set(None);
+        let sp = Rc::clone(&self.spring);
+        let run = Rc::clone(&self.running);
+        let last_us = Rc::clone(&self.last_frame_us);
+        let snap = Rc::clone(&self.snapshot);
+        let btns = Rc::clone(&self.buttons);
+        let idx = Rc::clone(&self.active_index);
+        self.canvas.add_tick_callback(move |area, clock| {
+            let now = clock.frame_time();
+            let raw_dt = match last_us.get() {
+                Some(prev) if now > prev => (now - prev) as f64 / 1_000_000.0,
+                _ => 1.0 / 60.0,
+            };
+            last_us.set(Some(now));
+            let speed = snap
+                .borrow()
+                .as_ref()
+                .map(|s| f64::from(s.effects.speed_scale.clamp(0.5, 2.5)))
+                .unwrap_or(initial_speed);
+            // Track live button bounds in case the toolbar width animates (e.g. Audio revealer).
+            let mut guard = sp.borrow_mut();
+            if let Some(btn) = btns.get(idx.get())
+                && let Some((x, w)) = button_bounds_in_canvas(btn, area)
+            {
+                guard.left.set_target(x);
+                guard.right.set_target(x + w);
+            }
+            let active = guard.step((raw_dt * speed).min(0.05));
+            drop(guard);
+            area.queue_draw();
+            if active {
+                glib::ControlFlow::Continue
+            } else {
+                run.set(false);
+                last_us.set(None);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+}
+
+/// Crisp 4× supersampled vector glyph kinds for the Screen Capture toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShotIconKind {
+    Selection,
+    Screen,
+    Window,
+    Audio,
+    Close,
+    Camera,
+    Video,
+    RecordDot,
+}
+
+/// Self-contained 4× supersampled anti-aliased Cairo icon matching `qs_icons.rs` visual clarity.
+#[derive(Clone)]
+struct ShotVectorIcon {
+    area: DrawingArea,
+    kind: Rc<Cell<ShotIconKind>>,
+}
+
+impl ShotVectorIcon {
+    fn new(kind: ShotIconKind, size: i32) -> Self {
+        let area = DrawingArea::new();
+        area.set_content_width(size);
+        area.set_content_height(size);
+        area.set_size_request(size, size);
+        area.set_halign(Align::Center);
+        area.set_valign(Align::Center);
+        area.set_hexpand(false);
+        area.set_vexpand(false);
+        area.set_can_target(false);
+
+        let kind_rc = Rc::new(Cell::new(kind));
+        let kind_draw = Rc::clone(&kind_rc);
+        area.set_draw_func(move |widget, cr, w, h| {
+            let color = widget.color();
+            let rgba = (
+                f64::from(color.red()),
+                f64::from(color.green()),
+                f64::from(color.blue()),
+                f64::from(color.alpha()),
+            );
+            let scale = widget.scale_factor().max(1);
+            if let Some(surf) = render_shot_icon_supersampled(kind_draw.get(), w, h, scale, rgba) {
+                let _ = cr.save();
+                cr.scale(1.0 / f64::from(scale), 1.0 / f64::from(scale));
+                let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+                cr.paint().ok();
+                let _ = cr.restore();
+            }
+        });
+
+        Self {
+            area,
+            kind: kind_rc,
+        }
+    }
+
+    fn set_kind(&self, kind: ShotIconKind) {
+        if self.kind.get() != kind {
+            self.kind.set(kind);
+            self.area.queue_draw();
+        }
+    }
+
+    fn widget(&self) -> &DrawingArea {
+        &self.area
+    }
+}
+
+fn render_shot_icon_supersampled(
+    kind: ShotIconKind,
+    w: i32,
+    h: i32,
+    scale: i32,
+    rgba: (f64, f64, f64, f64),
+) -> Option<gtk4::cairo::ImageSurface> {
+    let dst_w = (w * scale).max(1);
+    let dst_h = (h * scale).max(1);
+    let ss = 4_i32;
+    let src_w = dst_w * ss;
+    let src_h = dst_h * ss;
+
+    let mut src = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, src_w, src_h).ok()?;
+    {
+        let cr = gtk4::cairo::Context::new(&src).ok()?;
+        cr.set_antialias(gtk4::cairo::Antialias::Best);
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.set_line_join(gtk4::cairo::LineJoin::Round);
+        let side = f64::from(src_w.min(src_h));
+        let ox = (f64::from(src_w) - side) * 0.5;
+        let oy = (f64::from(src_h) - side) * 0.5;
+        cr.translate(ox, oy);
+        cr.scale(side / 24.0, side / 24.0);
+        draw_shot_glyph(&cr, kind, rgba);
+    }
+    src.flush();
+
+    let src_stride = src.stride() as usize;
+    let src_data = src.data().ok()?;
+    let mut dst = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, dst_w, dst_h).ok()?;
+    let dst_stride = dst.stride() as usize;
+    {
+        let mut dst_data = dst.data().ok()?;
+        for y in 0..(dst_h as usize) {
+            for x in 0..(dst_w as usize) {
+                let (mut b, mut g, mut r, mut a) = (0u32, 0u32, 0u32, 0u32);
+                for sy in 0..4 {
+                    let row = (y * 4 + sy) * src_stride;
+                    for sx in 0..4 {
+                        let idx = row + (x * 4 + sx) * 4;
+                        b += u32::from(src_data[idx]);
+                        g += u32::from(src_data[idx + 1]);
+                        r += u32::from(src_data[idx + 2]);
+                        a += u32::from(src_data[idx + 3]);
+                    }
+                }
+                let out = y * dst_stride + x * 4;
+                dst_data[out] = ((b + 8) >> 4) as u8;
+                dst_data[out + 1] = ((g + 8) >> 4) as u8;
+                dst_data[out + 2] = ((r + 8) >> 4) as u8;
+                dst_data[out + 3] = ((a + 8) >> 4) as u8;
+            }
+        }
+    }
+    dst.mark_dirty();
+    Some(dst)
+}
+
+fn draw_shot_glyph(cr: &gtk4::cairo::Context, kind: ShotIconKind, (r, g, b, a): (f64, f64, f64, f64)) {
+    cr.set_source_rgba(r, g, b, a);
+    match kind {
+        ShotIconKind::Selection => {
+            cr.set_line_width(2.1);
+            // 4 crisp rounded corner brackets framing a selection crop box
+            let brackets = [
+                ((3.5, 8.2), (3.5, 5.2), (3.5, 3.5), (5.2, 3.5), (8.2, 3.5)),
+                ((15.8, 3.5), (18.8, 3.5), (20.5, 3.5), (20.5, 5.2), (20.5, 8.2)),
+                ((20.5, 15.8), (20.5, 18.8), (20.5, 20.5), (18.8, 20.5), (15.8, 20.5)),
+                ((8.2, 20.5), (5.2, 20.5), (3.5, 20.5), (3.5, 18.8), (3.5, 15.8)),
+            ];
+            for (p0, p1, c, p2, p3) in brackets {
+                cr.new_path();
+                cr.move_to(p0.0, p0.1);
+                cr.line_to(p1.0, p1.1);
+                cr.curve_to(c.0, c.1, c.0, c.1, p2.0, p2.1);
+                cr.line_to(p3.0, p3.1);
+                let _ = cr.stroke();
+            }
+            // Subtle center crosshair
+            cr.set_source_rgba(r, g, b, a * 0.72);
+            cr.new_path();
+            cr.move_to(9.5, 12.0);
+            cr.line_to(14.5, 12.0);
+            cr.move_to(12.0, 9.5);
+            cr.line_to(12.0, 14.5);
+            cr.set_line_width(1.7);
+            let _ = cr.stroke();
+        }
+        ShotIconKind::Screen => {
+            cr.set_line_width(2.05);
+            rounded_rect_path(cr, 2.6, 3.8, 18.8, 13.0, 2.4);
+            let _ = cr.stroke();
+            cr.new_path();
+            cr.move_to(8.5, 20.4);
+            cr.line_to(15.5, 20.4);
+            cr.move_to(12.0, 16.8);
+            cr.line_to(12.0, 20.4);
+            let _ = cr.stroke();
+        }
+        ShotIconKind::Window => {
+            cr.set_line_width(2.05);
+            rounded_rect_path(cr, 2.8, 4.0, 18.4, 16.0, 2.8);
+            let _ = cr.stroke();
+            cr.new_path();
+            cr.move_to(3.2, 8.8);
+            cr.line_to(20.8, 8.8);
+            cr.set_line_width(1.65);
+            let _ = cr.stroke();
+            for cx in [6.2, 8.8, 11.4] {
+                cr.new_path();
+                cr.arc(cx, 6.4, 0.85, 0.0, TAU);
+                let _ = cr.fill();
+            }
+        }
+        ShotIconKind::Audio => {
+            cr.set_line_width(2.05);
+            rounded_rect_path(cr, 9.0, 2.8, 6.0, 10.6, 3.0);
+            let _ = cr.stroke();
+            cr.new_path();
+            cr.arc(12.0, 10.8, 6.2, 0.0, std::f64::consts::PI);
+            let _ = cr.stroke();
+            cr.new_path();
+            cr.move_to(12.0, 17.0);
+            cr.line_to(12.0, 21.0);
+            cr.move_to(8.6, 21.0);
+            cr.line_to(15.4, 21.0);
+            let _ = cr.stroke();
+        }
+        ShotIconKind::Close => {
+            cr.set_line_width(2.3);
+            cr.new_path();
+            cr.move_to(6.8, 6.8);
+            cr.line_to(17.2, 17.2);
+            cr.move_to(17.2, 6.8);
+            cr.line_to(6.8, 17.2);
+            let _ = cr.stroke();
+        }
+        ShotIconKind::Camera => {
+            cr.set_line_width(2.1);
+            cr.new_path();
+            cr.move_to(4.2, 7.0);
+            cr.line_to(7.4, 7.0);
+            cr.line_to(9.1, 4.3);
+            cr.line_to(14.9, 4.3);
+            cr.line_to(16.6, 7.0);
+            cr.line_to(19.8, 7.0);
+            cr.arc(19.8, 9.0, 2.0, -std::f64::consts::FRAC_PI_2, 0.0);
+            cr.line_to(21.8, 17.6);
+            cr.arc(19.8, 17.6, 2.0, 0.0, std::f64::consts::FRAC_PI_2);
+            cr.line_to(4.2, 19.6);
+            cr.arc(4.2, 17.6, 2.0, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+            cr.line_to(2.2, 9.0);
+            cr.arc(
+                4.2,
+                9.0,
+                2.0,
+                std::f64::consts::PI,
+                std::f64::consts::PI * 1.5,
+            );
+            cr.close_path();
+            let _ = cr.stroke();
+            cr.new_path();
+            cr.arc(12.0, 13.0, 3.6, 0.0, TAU);
+            let _ = cr.stroke();
+        }
+        ShotIconKind::Video => {
+            cr.set_line_width(2.05);
+            rounded_rect_path(cr, 2.4, 6.2, 13.6, 11.6, 2.6);
+            let _ = cr.stroke();
+            cr.new_path();
+            cr.move_to(16.2, 10.2);
+            cr.line_to(21.4, 7.2);
+            cr.line_to(21.4, 16.8);
+            cr.line_to(16.2, 13.8);
+            cr.close_path();
+            let _ = cr.stroke();
+        }
+        ShotIconKind::RecordDot => {
+            cr.new_path();
+            cr.arc(12.0, 12.0, 6.2, 0.0, TAU);
+            let _ = cr.fill();
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CaptureMode {
@@ -115,11 +756,14 @@ pub struct ScreenshotOverlay {
     mode_sel_btn: Button,
     mode_scr_btn: Button,
     mode_win_btn: Button,
+    mode_indicator: M3TabIndicator,
     kind_photo_btn: Button,
     kind_video_btn: Button,
+    kind_indicator: M3TabIndicator,
+    audio_revealer: Revealer,
     audio_toggle_btn: Button,
     shutter_btn: Button,
-    shutter_icon: Image,
+    shutter_icon: ShotVectorIcon,
     stop_rec_btn: Button,
     hint_label: Label,
     last_snapshot: Rc<RefCell<Option<DesktopSnapshot>>>,
@@ -401,80 +1045,123 @@ impl ScreenshotOverlay {
         window.set_child(Some(&drawing_area));
 
         // =========================================================================
-        // Liquid Glass Floating Bottom Capture & Screen Record Pill Toolbar
+        // Refined Floating Bottom Capture & Screen Record Toolbar
         // =========================================================================
         let bar_surface = GtkBox::new(Orientation::Vertical, 0);
         bar_surface.add_css_class("neon-shot-bar-surface");
         bar_surface.set_halign(Align::Center);
         bar_surface.set_valign(Align::Center);
 
-        let toolbar = GtkBox::new(Orientation::Vertical, 12);
+        let toolbar = GtkBox::new(Orientation::Vertical, 11);
         toolbar.add_css_class("neon-gnome-shot-bar");
         toolbar.add_css_class("shot-closed");
         toolbar.set_halign(Align::Center);
         toolbar.set_valign(Align::Center);
 
-        // Top row: Selection | Screen | Window  +  Audio toggle (Record mode)  +  Close
-        let mode_row = GtkBox::new(Orientation::Horizontal, 6);
+        // Top row: [Selection | Screen | Window] M3 spring segmented pill + Audio revealer + round Close button
+        let mode_row = GtkBox::new(Orientation::Horizontal, 8);
         mode_row.set_halign(Align::Center);
         mode_row.set_valign(Align::Center);
 
-        let mode_sel_btn = make_mode_btn("select-rectangular-symbolic", "Selection");
+        let mode_sel_btn = make_mode_btn(ShotIconKind::Selection, "Selection");
         mode_sel_btn.add_css_class("active");
-        let mode_scr_btn = make_mode_btn("video-display-symbolic", "Screen");
-        let mode_win_btn = make_mode_btn("window-new-symbolic", "Window");
+        let mode_scr_btn = make_mode_btn(ShotIconKind::Screen, "Screen");
+        let mode_win_btn = make_mode_btn(ShotIconKind::Window, "Window");
+        let mode_indicator = M3TabIndicator::new(
+            "neon-shot-mode-track",
+            vec![
+                mode_sel_btn.clone(),
+                mode_scr_btn.clone(),
+                mode_win_btn.clone(),
+            ],
+            TabIndicatorStyle::AccentMode,
+            Rc::clone(&last_snapshot),
+        );
 
-        let audio_toggle_btn = make_mode_btn("audio-input-microphone-symbolic", "Audio");
+        let audio_toggle_btn = make_mode_btn(ShotIconKind::Audio, "Audio");
         audio_toggle_btn.add_css_class("neon-shot-toggle-btn");
-        audio_toggle_btn.set_tooltip_text(Some("Include system / microphone audio in screen recording"));
-        audio_toggle_btn.set_visible(false);
+        audio_toggle_btn
+            .set_tooltip_text(Some("Include system / microphone audio in screen recording"));
+        let audio_revealer = Revealer::new();
+        audio_revealer.set_transition_type(RevealerTransitionType::SlideLeft);
+        audio_revealer.set_transition_duration(240);
+        audio_revealer.set_valign(Align::Center);
+        audio_revealer.set_reveal_child(false);
+        audio_revealer.set_child(Some(&audio_toggle_btn));
 
-        let cancel_btn = Button::with_label("×");
-        cancel_btn.add_css_class("neon-close-button");
+        let close_sep = Separator::new(Orientation::Vertical);
+        close_sep.add_css_class("neon-shot-sep");
+        close_sep.set_valign(Align::Center);
+
+        let cancel_btn = Button::new();
+        cancel_btn.add_css_class("neon-shot-close-btn");
+        cancel_btn.set_size_request(30, 30);
+        cancel_btn.set_hexpand(false);
+        cancel_btn.set_vexpand(false);
+        cancel_btn.set_halign(Align::Center);
+        cancel_btn.set_valign(Align::Center);
         cancel_btn.set_tooltip_text(Some("Cancel (Esc)"));
+        let close_ic = ShotVectorIcon::new(ShotIconKind::Close, 13);
+        close_ic.widget().set_hexpand(true);
+        close_ic.widget().set_vexpand(true);
+        cancel_btn.set_child(Some(close_ic.widget()));
 
-        mode_row.append(&mode_sel_btn);
-        mode_row.append(&mode_scr_btn);
-        mode_row.append(&mode_win_btn);
-        mode_row.append(&audio_toggle_btn);
+        mode_row.append(mode_indicator.widget());
+        mode_row.append(&audio_revealer);
+        mode_row.append(&close_sep);
         mode_row.append(&cancel_btn);
 
-        // Middle row: Round Shutter/Record Button + Photo/Video Kind Switcher
+        // Middle row: True 1:1 Concentric Circular Shutter Button + Photo/Video M3 Spring Switcher
         let action_row = GtkBox::new(Orientation::Horizontal, 16);
         action_row.set_halign(Align::Center);
         action_row.set_valign(Align::Center);
 
         let shutter_btn = Button::new();
         shutter_btn.add_css_class("neon-shot-shutter");
+        shutter_btn.set_size_request(52, 52);
+        shutter_btn.set_hexpand(false);
+        shutter_btn.set_vexpand(false);
         shutter_btn.set_halign(Align::Center);
         shutter_btn.set_valign(Align::Center);
         shutter_btn.set_tooltip_text(Some("Take Screenshot (Enter)"));
-        let shutter_icon = Image::from_icon_name("camera-photo-symbolic");
-        shutter_icon.set_pixel_size(24);
-        shutter_btn.set_child(Some(&shutter_icon));
 
-        let kind_track = GtkBox::new(Orientation::Horizontal, 3);
-        kind_track.add_css_class("neon-shot-kind-track");
-        kind_track.set_valign(Align::Center);
+        let shutter_disc = GtkBox::new(Orientation::Horizontal, 0);
+        shutter_disc.add_css_class("neon-shot-shutter-disc");
+        shutter_disc.set_size_request(42, 42);
+        shutter_disc.set_hexpand(false);
+        shutter_disc.set_vexpand(false);
+        shutter_disc.set_halign(Align::Center);
+        shutter_disc.set_valign(Align::Center);
 
-        let kind_photo_btn = make_kind_btn("camera-photo-symbolic", "Screenshot");
+        let shutter_icon = ShotVectorIcon::new(ShotIconKind::Camera, 19);
+        shutter_icon.widget().set_hexpand(true);
+        shutter_icon.widget().set_vexpand(true);
+        shutter_disc.append(shutter_icon.widget());
+        shutter_btn.set_child(Some(&shutter_disc));
+
+        let kind_photo_btn = make_kind_btn(ShotIconKind::Camera, "Screenshot");
         kind_photo_btn.add_css_class("active");
-        let kind_video_btn = make_kind_btn("camera-video-symbolic", "Record");
-        kind_track.append(&kind_photo_btn);
-        kind_track.append(&kind_video_btn);
+        let kind_video_btn = make_kind_btn(ShotIconKind::Video, "Record");
+        let kind_indicator = M3TabIndicator::new(
+            "neon-shot-kind-track",
+            vec![kind_photo_btn.clone(), kind_video_btn.clone()],
+            TabIndicatorStyle::KindMorph,
+            Rc::clone(&last_snapshot),
+        );
 
         let stop_rec_btn = Button::with_label("■  Stop Recording");
         stop_rec_btn.add_css_class("neon-shot-stop-btn");
         stop_rec_btn.set_visible(false);
 
         action_row.append(&shutter_btn);
-        action_row.append(&kind_track);
+        action_row.append(kind_indicator.widget());
         action_row.append(&stop_rec_btn);
 
         let hint_label = Label::new(Some(
             "Drag to select or resize · Enter to capture · Esc to cancel",
         ));
         hint_label.add_css_class("neon-qs-muted");
+        hint_label.add_css_class("neon-shot-hint");
         hint_label.set_halign(Align::Center);
 
         toolbar.append(&mode_row);
@@ -496,8 +1183,11 @@ impl ScreenshotOverlay {
             mode_sel_btn,
             mode_scr_btn,
             mode_win_btn,
+            mode_indicator,
             kind_photo_btn,
             kind_video_btn,
+            kind_indicator,
+            audio_revealer,
             audio_toggle_btn,
             shutter_btn,
             shutter_icon,
@@ -594,6 +1284,10 @@ impl ScreenshotOverlay {
 
     pub fn update_snapshot(&self, snap: &DesktopSnapshot) {
         *self.last_snapshot.borrow_mut() = Some(snap.clone());
+        if self.bar_window.is_visible() {
+            self.mode_indicator.canvas.queue_draw();
+            self.kind_indicator.canvas.queue_draw();
+        }
     }
 
     pub fn open(&self) {
@@ -637,10 +1331,14 @@ impl ScreenshotOverlay {
         self.drawing_area.queue_draw();
 
         let gen_c = Rc::clone(&self.anim_gen);
+        let mode_ind = self.mode_indicator.clone();
+        let kind_ind = self.kind_indicator.clone();
         self.toolbar.add_tick_callback(move |w, _| {
             if gen_c.get() == epoch {
                 w.remove_css_class("shot-closed");
                 w.add_css_class("shot-open");
+                mode_ind.snap_to_active();
+                kind_ind.snap_to_active();
             }
             glib::ControlFlow::Break
         });
@@ -789,7 +1487,13 @@ impl ScreenshotOverlay {
     }
 
     fn set_mode(&self, mode: CaptureMode) {
+        let prev = self.state.borrow().mode;
         self.state.borrow_mut().mode = mode;
+        let idx = match mode {
+            CaptureMode::Selection => 0,
+            CaptureMode::Screen => 1,
+            CaptureMode::Window => 2,
+        };
         for (btn, target) in [
             (&self.mode_sel_btn, CaptureMode::Selection),
             (&self.mode_scr_btn, CaptureMode::Screen),
@@ -797,41 +1501,58 @@ impl ScreenshotOverlay {
         ] {
             if mode == target {
                 btn.add_css_class("active");
+                if prev != mode {
+                    trigger_m3_tab_pop(btn);
+                }
             } else {
                 btn.remove_css_class("active");
             }
         }
-        self.refresh_hint();
+        self.mode_indicator.select(idx, 0.0);
+        self.refresh_hint(prev != mode);
         self.drawing_area.queue_draw();
     }
 
     fn set_kind(&self, kind: CaptureKind) {
+        let prev = self.state.borrow().kind;
         self.state.borrow_mut().kind = kind;
         let is_record = kind == CaptureKind::Record;
+        let changed = prev != kind;
         if is_record {
             self.kind_photo_btn.remove_css_class("active");
             self.kind_video_btn.add_css_class("active");
+            self.kind_video_btn.add_css_class("record");
+            if changed {
+                trigger_m3_tab_pop(&self.kind_video_btn);
+            }
             self.shutter_btn.add_css_class("record");
-            self.shutter_icon
-                .set_icon_name(Some("media-record-symbolic"));
+            self.shutter_icon.set_kind(ShotIconKind::RecordDot);
             self.shutter_btn
                 .set_tooltip_text(Some("Start Screen Recording (Enter)"));
-            self.audio_toggle_btn.set_visible(true);
+            self.audio_revealer.set_reveal_child(true);
+            self.kind_indicator.select(1, 1.0);
         } else {
             self.kind_video_btn.remove_css_class("active");
+            self.kind_video_btn.remove_css_class("record");
             self.kind_photo_btn.add_css_class("active");
+            if changed {
+                trigger_m3_tab_pop(&self.kind_photo_btn);
+            }
             self.shutter_btn.remove_css_class("record");
-            self.shutter_icon
-                .set_icon_name(Some("camera-photo-symbolic"));
+            self.shutter_icon.set_kind(ShotIconKind::Camera);
             self.shutter_btn
                 .set_tooltip_text(Some("Take Screenshot (Enter)"));
-            self.audio_toggle_btn.set_visible(false);
+            self.audio_revealer.set_reveal_child(false);
+            self.kind_indicator.select(0, 0.0);
         }
-        self.refresh_hint();
+        if changed {
+            trigger_m3_shutter_morph(&self.shutter_btn);
+        }
+        self.refresh_hint(changed);
         self.drawing_area.queue_draw();
     }
 
-    fn refresh_hint(&self) {
+    fn refresh_hint(&self, animate: bool) {
         let cur = *self.state.borrow();
         let text = match (cur.kind, cur.mode) {
             (CaptureKind::Screenshot, CaptureMode::Selection) => {
@@ -853,7 +1574,16 @@ impl ScreenshotOverlay {
                 "Click any window to record its area · Enter to start"
             }
         };
-        self.hint_label.set_text(text);
+        if animate {
+            self.hint_label.add_css_class("hint-swap");
+            self.hint_label.set_text(text);
+            self.hint_label.add_tick_callback(|lbl, _| {
+                lbl.remove_css_class("hint-swap");
+                glib::ControlFlow::Break
+            });
+        } else {
+            self.hint_label.set_text(text);
+        }
     }
 
     fn current_region(&self) -> Option<[i32; 4]> {
@@ -980,29 +1710,47 @@ impl ScreenshotOverlay {
     }
 }
 
-fn make_mode_btn(icon_name: &str, label: &str) -> Button {
+/// Material Design 3 Expressive tactile micro-spring pop when activating a segmented tab.
+fn trigger_m3_tab_pop(btn: &Button) {
+    btn.add_css_class("tab-pop");
+    btn.add_tick_callback(|w, _| {
+        w.remove_css_class("tab-pop");
+        glib::ControlFlow::Break
+    });
+}
+
+/// Material Design 3 Expressive spatial bounce morph when switching Screenshot ↔ Record shutter.
+fn trigger_m3_shutter_morph(btn: &Button) {
+    btn.add_css_class("shutter-morph");
+    btn.add_tick_callback(|w, _| {
+        w.remove_css_class("shutter-morph");
+        glib::ControlFlow::Break
+    });
+}
+
+fn make_mode_btn(icon_kind: ShotIconKind, label: &str) -> Button {
     let btn = Button::new();
     btn.add_css_class("neon-shot-mode-btn");
+    btn.set_valign(Align::Center);
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.set_valign(Align::Center);
-    let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(15);
+    let icon = ShotVectorIcon::new(icon_kind, 14);
     let lbl = Label::new(Some(label));
-    row.append(&icon);
+    row.append(icon.widget());
     row.append(&lbl);
     btn.set_child(Some(&row));
     btn
 }
 
-fn make_kind_btn(icon_name: &str, label: &str) -> Button {
+fn make_kind_btn(icon_kind: ShotIconKind, label: &str) -> Button {
     let btn = Button::new();
     btn.add_css_class("neon-shot-kind-btn");
+    btn.set_valign(Align::Center);
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.set_valign(Align::Center);
-    let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(15);
+    let icon = ShotVectorIcon::new(icon_kind, 14);
     let lbl = Label::new(Some(label));
-    row.append(&icon);
+    row.append(icon.widget());
     row.append(&lbl);
     btn.set_child(Some(&row));
     btn
@@ -1175,29 +1923,35 @@ fn draw_cutout_mask(
     cr.rectangle(rx + rw, ry, (wf - (rx + rw)).max(0.0), rh);
     let _ = cr.fill();
 
-    // Crisp Liquid Glass border (white for screenshot, warm red for screen record)
+    // Crisp selection rectangle border with subtle contrast halo so edges read clearly on light windows
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
+    cr.set_line_width(3.2);
+    cr.rectangle(rx, ry, rw, rh);
+    let _ = cr.stroke();
+
     if is_record {
         cr.set_source_rgba(0.97, 0.34, 0.34, 0.96);
     } else {
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
     }
-    cr.set_line_width(2.0);
+    cr.set_line_width(1.6);
     cr.rectangle(rx, ry, rw, rh);
     let _ = cr.stroke();
 
     // Circular corner & midpoint handles
     if show_handles {
         let handles = [
-            (rx, ry, 6.5),
-            (rx + rw, ry, 6.5),
-            (rx, ry + rh, 6.5),
-            (rx + rw, ry + rh, 6.5),
-            (rx + rw * 0.5, ry, 4.5),
-            (rx + rw * 0.5, ry + rh, 4.5),
-            (rx, ry + rh * 0.5, 4.5),
-            (rx + rw, ry + rh * 0.5, 4.5),
+            (rx, ry, 5.5),
+            (rx + rw, ry, 5.5),
+            (rx, ry + rh, 5.5),
+            (rx + rw, ry + rh, 5.5),
+            (rx + rw * 0.5, ry, 3.8),
+            (rx + rw * 0.5, ry + rh, 3.8),
+            (rx, ry + rh * 0.5, 3.8),
+            (rx + rw, ry + rh * 0.5, 3.8),
         ];
         for (hx, hy, rad) in handles {
+            cr.new_sub_path();
             cr.arc(hx, hy, rad, 0.0, TAU);
             if is_record {
                 cr.set_source_rgba(0.98, 0.35, 0.35, 1.0);
@@ -1206,7 +1960,7 @@ fn draw_cutout_mask(
             }
             let _ = cr.fill_preserve();
             cr.set_source_rgba(0.06, 0.08, 0.12, 0.65);
-            cr.set_line_width(1.2);
+            cr.set_line_width(1.15);
             let _ = cr.stroke();
         }
     }
@@ -1214,4 +1968,76 @@ fn draw_cutout_mask(
     let bx = (rx + 10.0).clamp(10.0, (wf - 180.0).max(10.0));
     let by = if ry > 38.0 { ry - 34.0 } else { ry + 12.0 };
     draw_pill_badge(cr, bx, by, badge_text, is_record, is_light);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_icons_and_circular_buttons_are_properly_round() {
+        for kind in [
+            ShotIconKind::Selection,
+            ShotIconKind::Screen,
+            ShotIconKind::Window,
+            ShotIconKind::Audio,
+            ShotIconKind::Close,
+            ShotIconKind::Camera,
+            ShotIconKind::Video,
+            ShotIconKind::RecordDot,
+        ] {
+            let surf = render_shot_icon_supersampled(kind, 18, 18, 1, (1.0, 1.0, 1.0, 1.0))
+                .expect("supersampled shot icon renders");
+            assert_eq!(surf.width(), 18);
+            assert_eq!(surf.height(), 18);
+        }
+
+        let css = crate::style::build_shell_css(
+            &neon_ipc::AppearanceInfo::default(),
+            &neon_ipc::EffectsInfo::default(),
+        );
+        let close_idx = css
+            .find("button.neon-shot-close-btn {")
+            .expect("close button CSS exists");
+        let close_block = &css[close_idx..close_idx + 280];
+        assert!(close_block.contains("border-radius: 999px;"));
+        assert!(close_block.contains("min-width: 30px;"));
+        assert!(close_block.contains("min-height: 30px;"));
+
+        let shutter_idx = css
+            .find("button.neon-shot-shutter {")
+            .expect("shutter button CSS exists");
+        let shutter_block = &css[shutter_idx..shutter_idx + 260];
+        assert!(shutter_block.contains("border-radius: 999px;"));
+        assert!(shutter_block.contains("min-width: 52px;"));
+        assert!(shutter_block.contains("min-height: 52px;"));
+    }
+
+    #[test]
+    fn m3_expressive_tab_spring_stretches_overshoots_and_settles_cleanly() {
+        let mut sp = M3TabSpring::new();
+        sp.snap(0.0, 96.0, 0.0);
+        sp.retarget(200.0, 88.0, 1.0);
+
+        let mut max_width = 0.0_f64;
+        let mut max_right = 0.0_f64;
+        let mut settled = false;
+        for _ in 0..180 {
+            let active = sp.step(1.0 / 60.0);
+            max_width = max_width.max(sp.right.value - sp.left.value);
+            max_right = max_right.max(sp.right.value);
+            if !active {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "M3 Expressive spring should settle smoothly");
+        // Elastic trailing edge causes pill to stretch wider than rest width in flight.
+        assert!(max_width > 105.0, "expected elastic stretch, got {max_width}");
+        // Leading edge overshoots target right (288.0) slightly like M3 Fast Spatial spring.
+        assert!(max_right > 289.0, "expected organic M3 overshoot, got {max_right}");
+        assert!((sp.left.value - 200.0).abs() < 0.5);
+        assert!((sp.right.value - 288.0).abs() < 0.5);
+        assert!((sp.color_t.value - 1.0).abs() < 0.02);
+    }
 }

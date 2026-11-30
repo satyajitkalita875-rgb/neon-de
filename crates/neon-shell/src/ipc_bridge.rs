@@ -211,6 +211,7 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
         dock_icon_size,
         dock_height,
         dock_magnification,
+        dock_magnification_scale,
         dock_pinned_apps,
         panel_mode,
         dynamic_island_enabled,
@@ -233,6 +234,7 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
         || dock_icon_size.is_some()
         || dock_height.is_some()
         || dock_magnification.is_some()
+        || dock_magnification_scale.is_some()
         || dock_pinned_apps.is_some()
         || panel_mode.is_some()
         || dynamic_island_enabled.is_some()
@@ -265,6 +267,9 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
     }
     if let Some(mag) = dock_magnification {
         cfg.dock.magnification = *mag;
+    }
+    if let Some(scale) = dock_magnification_scale {
+        cfg.dock.magnification_scale = (*scale).clamp(1.10, 1.80);
     }
     if let Some(pins) = dock_pinned_apps {
         cfg.dock.pinned_apps = pins.clone();
@@ -348,6 +353,9 @@ pub fn overlay_legacy_appearance(
     }
     if appearance.protocol_rev < 5 {
         appearance.dock_height = cfg.dock.height.clamp(36, 88);
+    }
+    if appearance.protocol_rev < 9 {
+        appearance.dock_magnification_scale = cfg.dock.magnification_scale.clamp(1.10, 1.80);
     }
 }
 

@@ -231,12 +231,26 @@ impl SettingsController {
     /// Resets a single settings category back to defaults, syncs live, and refreshes the page UI.
     pub fn reset_category(&self, category_id: &str) {
         let changed = match category_id {
+            "desktop" => {
+                let mut cfg = self.config.borrow_mut();
+                let def_panel = neon_config::PanelConfigData::default();
+                cfg.desktop = neon_config::DesktopWorkspaceConfig::default();
+                cfg.panel.visible = def_panel.visible;
+                cfg.panel.smart_hide = def_panel.smart_hide;
+                cfg.panel.transparency = def_panel.transparency;
+                cfg.panel.show_clock = def_panel.show_clock;
+                cfg.panel.show_workspaces = def_panel.show_workspaces;
+                cfg.validate_and_clamp();
+                true
+            }
             "dock" => {
                 let mut cfg = self.config.borrow_mut();
-                let a = cfg.reset_category("dock");
-                let b = cfg.reset_category("effects");
-                let c = cfg.reset_category("windows");
-                a || b || c
+                let def_panel = neon_config::PanelConfigData::default();
+                cfg.dock = neon_config::DockConfigData::default();
+                cfg.panel.mode = def_panel.mode;
+                cfg.panel.dynamic_island_enabled = def_panel.dynamic_island_enabled;
+                cfg.validate_and_clamp();
+                true
             }
             other => self.config.borrow_mut().reset_category(other),
         };
@@ -344,6 +358,7 @@ pub fn build_appearance_request(cfg: &NeonConfig) -> IpcRequest {
         dock_icon_size: Some(cfg.dock.icon_size),
         dock_height: Some(cfg.dock.height),
         dock_magnification: Some(cfg.dock.magnification),
+        dock_magnification_scale: Some(cfg.dock.magnification_scale),
         dock_pinned_apps: Some(cfg.dock.pinned_apps.clone()),
         panel_transparency: Some(cfg.panel.transparency),
         panel_visible: Some(cfg.panel.visible && cfg.panel.mode == neon_config::PanelMode::TopAndDock),

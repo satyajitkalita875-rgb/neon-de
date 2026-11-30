@@ -366,6 +366,7 @@ fn build_ui(
                 height: 1080,
                 scale: 1.0,
                 refresh_mhz: 60_000,
+                available_refresh_rates_mhz: vec![60_000],
                 primary: true,
                 transform: "normal".into(),
             }]

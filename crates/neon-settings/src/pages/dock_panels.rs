@@ -1,5 +1,8 @@
-//! Desktop & Dock settings: exposes ONLY genuine, live-applied Dock, Top Bar,
-//! Window Behavior, and Compositor Animation settings wired to `neon-shell` and `neon-compositor`.
+//! Dedicated settings pages split cleanly out of Desktop & Dock:
+//! - **Desktop** (`build_desktop_page`): Desktop icons & Top Bar controls
+//! - **Dock & Taskbar** (`build_dock_page`): Panel mode, Dynamic Island, Dock geometry & visibility
+//! - **Motion & Effects** (`build_effects_page`): Quality presets, animations, speed & window borders
+//! - **Windows & Tiling** (`build_windows_page`): Auto-tiling, snapping, focus & titlebar buttons
 
 use std::rc::Rc;
 
@@ -19,24 +22,12 @@ use crate::{
     },
 };
 
-pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
+/// Desktop page: Desktop Icons and Top Bar configuration.
+pub fn build_desktop_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
     let (scroller, page) = page_shell();
 
-    // ── Dock & Top Bar ───────────────────────────────────────────────────────
-    page.append(&section_heading("Dock & Top Bar"));
-    let shell_card = boxed_card();
-
     let (
-        dock_position,
-        dock_icon_size,
-        dock_height,
-        dock_magnification,
-        dock_auto_hide,
-        dock_smart_hide,
-        dock_opacity,
         show_desktop_icons,
-        panel_mode,
-        dynamic_island_enabled,
         panel_visible,
         panel_smart_hide,
         panel_opacity,
@@ -45,16 +36,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
     ) = {
         let c = ctrl.config.borrow();
         (
-            c.dock.position,
-            f64::from(c.dock.icon_size),
-            f64::from(c.dock.height),
-            c.dock.magnification,
-            c.dock.auto_hide,
-            c.dock.intelligent_hide,
-            f64::from(c.dock.transparency),
             c.desktop.show_desktop_icons,
-            c.panel.mode,
-            c.panel.dynamic_island_enabled,
             c.panel.visible,
             c.panel.smart_hide,
             f64::from(c.panel.transparency),
@@ -63,12 +45,124 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
         )
     };
 
+    page.append(&section_heading("Desktop"));
+    let desktop_card = boxed_card();
+    append_rows(
+        &desktop_card,
+        vec![toggle_row("Desktop Icons", "", show_desktop_icons, {
+            let ctrl_c = Rc::clone(&ctrl);
+            move |v| {
+                ctrl_c.config.borrow_mut().desktop.show_desktop_icons = v;
+                let req = build_appearance_request(&ctrl_c.config.borrow());
+                ctrl_c.persist_and_sync(Some(req), "Updated desktop icons visibility");
+            }
+        })],
+    );
+    page.append(&desktop_card);
+
+    page.append(&section_heading("Top Bar"));
+    let topbar_card = boxed_card();
+    append_rows(
+        &topbar_card,
+        vec![
+            toggle_row("Top Bar", "", panel_visible, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    ctrl_c.config.borrow_mut().panel.visible = v;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated top bar visibility");
+                }
+            }),
+            toggle_row("Smart Hide Top Bar", "", panel_smart_hide, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    ctrl_c.config.borrow_mut().panel.smart_hide = v;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(
+                        Some(req),
+                        if v {
+                            "Enabled Smart Hide Top Bar"
+                        } else {
+                            "Disabled Smart Hide Top Bar"
+                        },
+                    );
+                }
+            }),
+            slider_row("Top Bar Opacity", "", 0.00, 1.00, 0.05, panel_opacity, 2, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |val| {
+                    ctrl_c.config.borrow_mut().panel.transparency = val as f32;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(
+                        Some(req),
+                        &format!("Top bar opacity: {:.0}%", val * 100.0),
+                    );
+                }
+            }),
+            toggle_row("Show Clock", "", show_clock, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    ctrl_c.config.borrow_mut().panel.show_clock = v;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated clock visibility");
+                }
+            }),
+            toggle_row("Workspaces Button", "", show_workspaces, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    ctrl_c.config.borrow_mut().panel.show_workspaces = v;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated workspaces button");
+                }
+            }),
+        ],
+    );
+    page.append(&topbar_card);
+
+    page.append(&page_reset_footer("desktop", "Desktop", &ctrl));
+    scroller
+}
+
+/// Dock & Taskbar page: Panel layout, Dynamic Island, and Dock geometry/visibility.
+pub fn build_dock_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
+    let (scroller, page) = page_shell();
+
+    let (
+        panel_mode,
+        dynamic_island_enabled,
+        dock_position,
+        dock_icon_size,
+        dock_height,
+        dock_magnification,
+        dock_magnification_scale,
+        dock_auto_hide,
+        dock_smart_hide,
+        dock_opacity,
+    ) = {
+        let c = ctrl.config.borrow();
+        (
+            c.panel.mode,
+            c.panel.dynamic_island_enabled,
+            c.dock.position,
+            f64::from(c.dock.icon_size),
+            f64::from(c.dock.height),
+            c.dock.magnification,
+            f64::from(c.dock.magnification_scale.clamp(1.10, 1.80)),
+            c.dock.auto_hide,
+            c.dock.intelligent_hide,
+            f64::from(c.dock.transparency),
+        )
+    };
+
+    let panel_mode_idx = match panel_mode {
+        PanelMode::TopAndDock => 0,
+        PanelMode::CombinedBottom => 1,
+    };
     let dock_pos_idx = match dock_position {
         DockPosition::Bottom => 0,
         DockPosition::Left => 1,
         DockPosition::Right => 2,
     };
-
     let dock_vis_idx = if dock_auto_hide {
         1
     } else if dock_smart_hide {
@@ -77,18 +171,15 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
         0
     };
 
-    let panel_mode_idx = match panel_mode {
-        PanelMode::TopAndDock => 0,
-        PanelMode::CombinedBottom => 1,
-    };
-
+    page.append(&section_heading("Taskbar & Island"));
+    let layout_card = boxed_card();
     append_rows(
-        &shell_card,
+        &layout_card,
         vec![
             dropdown_row(
                 "Panel Mode",
-                "Switch between separate Top Bar + Dock or a Combined Bottom Taskbar with Dynamic Island.",
-                &["Top Bar + Dock", "Combined Bottom Taskbar"],
+                "",
+                &["Top Bar + Dock", "Combined Bottom"],
                 panel_mode_idx,
                 {
                     let ctrl_c = Rc::clone(&ctrl);
@@ -106,107 +197,94 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                     }
                 },
             ),
-            toggle_row(
-                "Dynamic Island",
-                "Show the interactive pill at top center in Combined Bottom Taskbar mode for media, recording, and live notifications.",
-                dynamic_island_enabled,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().panel.dynamic_island_enabled = v;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated Dynamic Island");
-                    }
-                },
-            ),
+            toggle_row("Dynamic Island", "", dynamic_island_enabled, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    ctrl_c.config.borrow_mut().panel.dynamic_island_enabled = v;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated Dynamic Island");
+                }
+            }),
+        ],
+    );
+    page.append(&layout_card);
+
+    page.append(&section_heading("Dock"));
+    let dock_card = boxed_card();
+    let mag_scale_row = slider_row(
+        "Magnification Size",
+        "",
+        1.10,
+        1.80,
+        0.05,
+        dock_magnification_scale,
+        2,
+        {
+            let ctrl_c = Rc::clone(&ctrl);
+            move |val| {
+                let clamped = (val as f32).clamp(1.10, 1.80);
+                ctrl_c.config.borrow_mut().dock.magnification_scale = clamped;
+                let req = build_appearance_request(&ctrl_c.config.borrow());
+                ctrl_c.persist_and_sync(
+                    Some(req),
+                    &format!("Magnification size: {clamped:.2}×"),
+                );
+            }
+        },
+    );
+    mag_scale_row.set_sensitive(dock_magnification);
+    append_rows(
+        &dock_card,
+        vec![
+            dropdown_row("Position", "", &["Bottom", "Left", "Right"], dock_pos_idx, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |idx| {
+                    ctrl_c.config.borrow_mut().dock.position = match idx {
+                        1 => DockPosition::Left,
+                        2 => DockPosition::Right,
+                        _ => DockPosition::Bottom,
+                    };
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated dock position");
+                }
+            }),
+            slider_row("Icon Size", "", 22.0, 64.0, 2.0, dock_icon_size, 0, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |val| {
+                    ctrl_c.config.borrow_mut().dock.icon_size = val.round() as u32;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(
+                        Some(req),
+                        &format!("Dock icon size: {:.0} px", val),
+                    );
+                }
+            }),
+            slider_row("Dock Height", "", 36.0, 88.0, 2.0, dock_height, 0, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |val| {
+                    ctrl_c.config.borrow_mut().dock.height = val.round() as u32;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(
+                        Some(req),
+                        &format!("Dock height: {:.0} px", val),
+                    );
+                }
+            }),
+            toggle_row("Magnification", "", dock_magnification, {
+                let ctrl_c = Rc::clone(&ctrl);
+                let mag_row_c = mag_scale_row.clone();
+                move |v| {
+                    mag_row_c.set_sensitive(v);
+                    ctrl_c.config.borrow_mut().dock.magnification = v;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated dock magnification");
+                }
+            }),
+            mag_scale_row,
             dropdown_row(
-                "Dock Position",
-                "Place the floating dock on the bottom, left, or right screen edge.",
-                &["Bottom", "Left", "Right"],
-                dock_pos_idx,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |idx| {
-                        ctrl_c.config.borrow_mut().dock.position = match idx {
-                            1 => DockPosition::Left,
-                            2 => DockPosition::Right,
-                            _ => DockPosition::Bottom,
-                        };
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated dock position");
-                    }
-                },
-            ),
-            slider_row(
-                "Dock Icon Size",
-                "Adjust the icon size inside the dock or taskbar (22–64 px).",
-                22.0,
-                64.0,
-                2.0,
-                dock_icon_size,
-                0,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |val| {
-                        ctrl_c.config.borrow_mut().dock.icon_size = val.round() as u32;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(
-                            Some(req),
-                            &format!("Dock icon size: {:.0} px", val),
-                        );
-                    }
-                },
-            ),
-            slider_row(
-                "Dock Height",
-                "Adjust the height of the floating dock or combined bottom taskbar (36–88 px).",
-                36.0,
-                88.0,
-                2.0,
-                dock_height,
-                0,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |val| {
-                        ctrl_c.config.borrow_mut().dock.height = val.round() as u32;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(
-                            Some(req),
-                            &format!("Dock height: {:.0} px", val),
-                        );
-                    }
-                },
-            ),
-            toggle_row(
-                "Dock Magnification",
-                "Smoothly magnify dock icons on pointer hover.",
-                dock_magnification,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().dock.magnification = v;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated dock magnification");
-                    }
-                },
-            ),
-            toggle_row(
-                "Show Desktop Icons",
-                "Display interactive files, folders, and shortcuts from ~/Desktop on the wallpaper.",
-                show_desktop_icons,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().desktop.show_desktop_icons = v;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated desktop icons visibility");
-                    }
-                },
-            ),
-            dropdown_row(
-                "Dock Visibility",
-                "Always show the dock, auto-hide until bottom edge hover, or smart-hide when windows overlap it.",
-                &["Always Visible", "Auto-Hide", "Smart Hide (Intelligent)"],
+                "Visibility",
+                "",
+                &["Always Visible", "Auto-Hide", "Smart Hide"],
                 dock_vis_idx,
                 {
                     let ctrl_c = Rc::clone(&ctrl);
@@ -226,112 +304,28 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                     }
                 },
             ),
-            slider_row(
-                "Dock Opacity",
-                "Background tint opacity of the floating dock (0% = clear glass, 100% = solid).",
-                0.00,
-                1.00,
-                0.05,
-                dock_opacity,
-                2,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |val| {
-                        ctrl_c.config.borrow_mut().dock.transparency = val as f32;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), &format!("Dock opacity: {:.0}%", val * 100.0));
-                    }
-                },
-            ),
-            toggle_row(
-                "Show Top Bar",
-                "Display the top menu bar with workspaces, clock, and Quick Settings.",
-                panel_visible,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().panel.visible = v;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated top bar visibility");
-                    }
-                },
-            ),
-            toggle_row(
-                "Smart Hide Top Bar",
-                "Automatically hide the top bar when a window overlaps it; move pointer to the top edge to reveal.",
-                panel_smart_hide,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().panel.smart_hide = v;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(
-                            Some(req),
-                            if v {
-                                "Enabled Smart Hide Top Bar"
-                            } else {
-                                "Disabled Smart Hide Top Bar"
-                            },
-                        );
-                    }
-                },
-            ),
-            slider_row(
-                "Top Bar Opacity",
-                "Background tint opacity of the top menu bar (0% = clear glass, 100% = solid).",
-                0.00,
-                1.00,
-                0.05,
-                panel_opacity,
-                2,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |val| {
-                        ctrl_c.config.borrow_mut().panel.transparency = val as f32;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(
-                            Some(req),
-                            &format!("Top bar opacity: {:.0}%", val * 100.0),
-                        );
-                    }
-                },
-            ),
-            toggle_row(
-                "Show Clock",
-                "Display date and time in the top bar.",
-                show_clock,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().panel.show_clock = v;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated clock visibility");
-                    }
-                },
-            ),
-            toggle_row(
-                "Show Workspaces Button",
-                "Show the Task View workspaces button and dots on the panel.",
-                show_workspaces,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().panel.show_workspaces = v;
-                        let req = build_appearance_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated workspaces button");
-                    }
-                },
-            ),
+            slider_row("Dock Opacity", "", 0.00, 1.00, 0.05, dock_opacity, 2, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |val| {
+                    ctrl_c.config.borrow_mut().dock.transparency = val as f32;
+                    let req = build_appearance_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), &format!("Dock opacity: {:.0}%", val * 100.0));
+                }
+            }),
         ],
     );
-    page.append(&shell_card);
+    page.append(&dock_card);
 
-    // ── Material 3 Expressive Motion & Compositor Effects ────────────────────
-    page.append(&section_heading("Material 3 Expressive Motion & Effects"));
-    let fx_card = boxed_card();
+    page.append(&page_reset_footer("dock", "Dock & Taskbar", &ctrl));
+    scroller
+}
+
+/// Motion & Effects page: Quality presets, animation toggles, speed, borders & inactive opacity.
+pub fn build_effects_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
+    let (scroller, page) = page_shell();
 
     let fx = ctrl.config.borrow().effects.clone();
-    let seg = GtkBox::new(Orientation::Horizontal, 3);
+    let seg = GtkBox::new(Orientation::Horizontal, 2);
     seg.add_css_class("settings-seg-track");
     seg.set_valign(Align::Center);
 
@@ -357,116 +351,104 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
             let app_req = build_appearance_request(&ctrl_c.config.borrow());
             ctrl_c.persist_and_sync(Some(fx_req), &format!("Applied {label} preset"));
             let _ = ctrl_c.send_ipc(app_req);
-            ctrl_c.rebuild_page("dock");
+            ctrl_c.rebuild_page("effects");
         });
         seg.append(&btn);
     }
 
+    page.append(&section_heading("Motion"));
+    let motion_card = boxed_card();
     append_rows(
-        &fx_card,
+        &motion_card,
         vec![
-            setting_row(
-                "Quality Preset",
-                "Balance Material 3 Expressive motion, Liquid Glass blur, and GPU usage.",
-                &seg,
-            ),
-            toggle_row(
-                "Material 3 Expressive Animations",
-                "System-wide spring physics for apps, Dock, Quick Settings, and workspaces.",
-                fx.enabled && !fx.reduced_motion,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        let needs_rebuild = {
-                            let mut cfg = ctrl_c.config.borrow_mut();
-                            cfg.effects.enabled = v;
-                            if v {
-                                let was_reduced = cfg.effects.reduced_motion;
-                                cfg.effects.reduced_motion = false;
-                                let all_off = !cfg.effects.open_animation
-                                    && !cfg.effects.close_animation
-                                    && !cfg.effects.minimize_animation
-                                    && !cfg.effects.maximize_animation
-                                    && !cfg.effects.workspace_animation
-                                    && !cfg.effects.overview_animation
-                                    && !cfg.effects.dock_animation;
-                                if all_off {
-                                    cfg.effects.open_animation = true;
-                                    cfg.effects.close_animation = true;
-                                    cfg.effects.minimize_animation = true;
-                                    cfg.effects.maximize_animation = true;
-                                    cfg.effects.workspace_animation = true;
-                                    cfg.effects.overview_animation = true;
-                                    cfg.effects.dock_animation = true;
-                                }
-                                was_reduced || all_off
-                            } else {
-                                false
+            setting_row("Quality Preset", "", &seg),
+            toggle_row("Animations", "", fx.enabled && !fx.reduced_motion, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    let needs_rebuild = {
+                        let mut cfg = ctrl_c.config.borrow_mut();
+                        cfg.effects.enabled = v;
+                        if v {
+                            let was_reduced = cfg.effects.reduced_motion;
+                            cfg.effects.reduced_motion = false;
+                            let all_off = !cfg.effects.open_animation
+                                && !cfg.effects.close_animation
+                                && !cfg.effects.minimize_animation
+                                && !cfg.effects.maximize_animation
+                                && !cfg.effects.workspace_animation
+                                && !cfg.effects.overview_animation
+                                && !cfg.effects.dock_animation;
+                            if all_off {
+                                cfg.effects.open_animation = true;
+                                cfg.effects.close_animation = true;
+                                cfg.effects.minimize_animation = true;
+                                cfg.effects.maximize_animation = true;
+                                cfg.effects.workspace_animation = true;
+                                cfg.effects.overview_animation = true;
+                                cfg.effects.dock_animation = true;
                             }
-                        };
-                        let req = build_effects_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated Material 3 Expressive animations");
-                        if needs_rebuild {
-                            ctrl_c.rebuild_page("dock");
+                            was_reduced || all_off
+                        } else {
+                            false
                         }
+                    };
+                    let req = build_effects_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated animations");
+                    if needs_rebuild {
+                        ctrl_c.rebuild_page("effects");
                     }
-                },
-            ),
-            toggle_row(
-                "Reduced Motion",
-                "Disable spring motion system-wide for instant, accessibility-friendly transitions.",
-                fx.reduced_motion,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        {
-                            let mut cfg = ctrl_c.config.borrow_mut();
-                            cfg.effects.reduced_motion = v;
-                            if !v && cfg.effects.enabled {
-                                let all_off = !cfg.effects.open_animation
-                                    && !cfg.effects.close_animation
-                                    && !cfg.effects.minimize_animation
-                                    && !cfg.effects.maximize_animation
-                                    && !cfg.effects.workspace_animation
-                                    && !cfg.effects.overview_animation
-                                    && !cfg.effects.dock_animation;
-                                if all_off {
-                                    cfg.effects.open_animation = true;
-                                    cfg.effects.close_animation = true;
-                                    cfg.effects.minimize_animation = true;
-                                    cfg.effects.maximize_animation = true;
-                                    cfg.effects.workspace_animation = true;
-                                    cfg.effects.overview_animation = true;
-                                    cfg.effects.dock_animation = true;
-                                }
+                }
+            }),
+            toggle_row("Reduced Motion", "", fx.reduced_motion, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    {
+                        let mut cfg = ctrl_c.config.borrow_mut();
+                        cfg.effects.reduced_motion = v;
+                        if !v && cfg.effects.enabled {
+                            let all_off = !cfg.effects.open_animation
+                                && !cfg.effects.close_animation
+                                && !cfg.effects.minimize_animation
+                                && !cfg.effects.maximize_animation
+                                && !cfg.effects.workspace_animation
+                                && !cfg.effects.overview_animation
+                                && !cfg.effects.dock_animation;
+                            if all_off {
+                                cfg.effects.open_animation = true;
+                                cfg.effects.close_animation = true;
+                                cfg.effects.minimize_animation = true;
+                                cfg.effects.maximize_animation = true;
+                                cfg.effects.workspace_animation = true;
+                                cfg.effects.overview_animation = true;
+                                cfg.effects.dock_animation = true;
                             }
                         }
-                        let req = build_effects_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated reduced motion");
-                        ctrl_c.rebuild_page("dock");
                     }
-                },
-            ),
-            slider_row(
-                "Animation Speed",
-                "Scale all compositor and shell spring animation speeds live.",
-                0.5,
-                2.5,
-                0.1,
-                fx.speed_scale,
-                1,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |val| {
-                        ctrl_c.config.borrow_mut().effects.speed_scale = val;
-                        let req = build_effects_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), &format!("Animation speed: {val:.1}x"));
-                    }
-                },
-            ),
+                    let req = build_effects_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated reduced motion");
+                    ctrl_c.rebuild_page("effects");
+                }
+            }),
+            slider_row("Animation Speed", "", 0.5, 2.5, 0.1, fx.speed_scale, 1, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |val| {
+                    ctrl_c.config.borrow_mut().effects.speed_scale = val;
+                    let req = build_effects_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), &format!("Animation speed: {val:.1}x"));
+                }
+            }),
+        ],
+    );
+    page.append(&motion_card);
+
+    page.append(&section_heading("Transitions"));
+    let transitions_card = boxed_card();
+    append_rows(
+        &transitions_card,
+        vec![
             toggle_row(
-                "Android App Open & Close",
-                "Launch apps out of clicked Dock/Drawer icons and shrink back on close.",
+                "App Open & Close",
+                "",
                 fx.open_animation && fx.close_animation,
                 {
                     let ctrl_c = Rc::clone(&ctrl);
@@ -486,14 +468,14 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                         let req = build_effects_request(&ctrl_c.config.borrow());
                         ctrl_c.persist_and_sync(Some(req), "Updated app open & close animations");
                         if needs_rebuild {
-                            ctrl_c.rebuild_page("dock");
+                            ctrl_c.rebuild_page("effects");
                         }
                     }
                 },
             ),
             toggle_row(
-                "Window Minimize & Maximize Morph",
-                "Dock swoop minimize/restore and smooth spring maximize & snap transitions.",
+                "Minimize & Maximize",
+                "",
                 fx.minimize_animation && fx.maximize_animation,
                 {
                     let ctrl_c = Rc::clone(&ctrl);
@@ -513,14 +495,14 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                         let req = build_effects_request(&ctrl_c.config.borrow());
                         ctrl_c.persist_and_sync(Some(req), "Updated minimize & maximize animations");
                         if needs_rebuild {
-                            ctrl_c.rebuild_page("dock");
+                            ctrl_c.rebuild_page("effects");
                         }
                     }
                 },
             ),
             toggle_row(
-                "Workspaces & Mission Control",
-                "Expressive springs for Mission Control, App Drawer, and Desk switches.",
+                "Workspaces & Overview",
+                "",
                 fx.workspace_animation && fx.overview_animation,
                 {
                     let ctrl_c = Rc::clone(&ctrl);
@@ -540,53 +522,52 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                         let req = build_effects_request(&ctrl_c.config.borrow());
                         ctrl_c.persist_and_sync(Some(req), "Updated workspace & overview animations");
                         if needs_rebuild {
-                            ctrl_c.rebuild_page("dock");
+                            ctrl_c.rebuild_page("effects");
                         }
                     }
                 },
             ),
-            toggle_row(
-                "Dock Spring & Launch Bounce",
-                "Expressive Dock hover magnification, icon pop-in, and app launch hop.",
-                fx.dock_animation,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        let needs_rebuild = {
-                            let mut cfg = ctrl_c.config.borrow_mut();
-                            cfg.effects.dock_animation = v;
-                            if v && (!cfg.effects.enabled || cfg.effects.reduced_motion) {
-                                cfg.effects.enabled = true;
-                                cfg.effects.reduced_motion = false;
-                                true
-                            } else {
-                                false
-                            }
-                        };
-                        let req = build_effects_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated Dock spring animations");
-                        if needs_rebuild {
-                            ctrl_c.rebuild_page("dock");
+            toggle_row("Dock Spring", "", fx.dock_animation, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    let needs_rebuild = {
+                        let mut cfg = ctrl_c.config.borrow_mut();
+                        cfg.effects.dock_animation = v;
+                        if v && (!cfg.effects.enabled || cfg.effects.reduced_motion) {
+                            cfg.effects.enabled = true;
+                            cfg.effects.reduced_motion = false;
+                            true
+                        } else {
+                            false
                         }
+                    };
+                    let req = build_effects_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated Dock spring animations");
+                    if needs_rebuild {
+                        ctrl_c.rebuild_page("effects");
                     }
-                },
-            ),
-            toggle_row(
-                "Window Borders",
-                "Draw subtle rounded accent borders around focused windows.",
-                fx.borders_enabled,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().effects.borders_enabled = v;
-                        let req = build_effects_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated window borders");
-                    }
-                },
-            ),
+                }
+            }),
+        ],
+    );
+    page.append(&transitions_card);
+
+    page.append(&section_heading("Window Surfaces"));
+    let surface_card = boxed_card();
+    append_rows(
+        &surface_card,
+        vec![
+            toggle_row("Window Borders", "", fx.borders_enabled, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    ctrl_c.config.borrow_mut().effects.borders_enabled = v;
+                    let req = build_effects_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated window borders");
+                }
+            }),
             slider_row(
                 "Inactive Window Opacity",
-                "Slight dim/translucency on unfocused windows (1.00 = fully opaque).",
+                "",
                 0.70,
                 1.00,
                 0.02,
@@ -606,13 +587,17 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
             ),
         ],
     );
-    page.append(&fx_card);
+    page.append(&surface_card);
 
-    // ── Window Snapping & Tiling ─────────────────────────────────────────────
-    page.append(&section_heading("Window Snapping & Tiling"));
-    let win_card = boxed_card();
+    page.append(&page_reset_footer("effects", "Motion & Effects", &ctrl));
+    scroller
+}
+
+/// Windows & Tiling page: Auto-tiling, snapping, focus mode, and window button layout.
+pub fn build_windows_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
+    let (scroller, page) = page_shell();
+
     let win_cfg = ctrl.config.borrow().windows.clone();
-
     let tiling_layout_idx = match win_cfg.tiling_layout {
         TilingLayout::Dwindle => 0,
         TilingLayout::MasterStack => 1,
@@ -626,33 +611,30 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
         WindowButtonLayout::RightStandard => 1,
     };
 
+    page.append(&section_heading("Auto-Tiling"));
+    let tiling_card = boxed_card();
     append_rows(
-        &win_card,
+        &tiling_card,
         vec![
-            toggle_row(
-                "Hyprland Auto-Tiling",
-                "Automatically tile open windows across all workspaces (Super+T toggle, Super+Arrows focus, Super+Shift+Arrows swap, Super+Ctrl+Arrows resize, Super+Shift+F float, Super+J flip split).",
-                win_cfg.auto_tiling,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().windows.auto_tiling = v;
-                        let req = build_window_behavior_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(
-                            Some(req),
-                            if v {
-                                "Enabled Hyprland Auto-Tiling"
-                            } else {
-                                "Disabled Hyprland Auto-Tiling"
-                            },
-                        );
-                    }
-                },
-            ),
+            toggle_row("Auto-Tiling", "", win_cfg.auto_tiling, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    ctrl_c.config.borrow_mut().windows.auto_tiling = v;
+                    let req = build_window_behavior_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(
+                        Some(req),
+                        if v {
+                            "Enabled Auto-Tiling"
+                        } else {
+                            "Disabled Auto-Tiling"
+                        },
+                    );
+                }
+            }),
             dropdown_row(
                 "Tiling Layout",
-                "Layout algorithm used when Hyprland Auto-Tiling is active.",
-                &["Dwindle (BSP Spiral)", "Master–Stack"],
+                "",
+                &["Dwindle", "Master–Stack"],
                 tiling_layout_idx,
                 {
                     let ctrl_c = Rc::clone(&ctrl);
@@ -677,7 +659,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
             ),
             slider_row(
                 "Tiling Gap",
-                "Spacing in pixels between tiled windows and screen edges when Auto-Tiling is active.",
+                "",
                 0.0,
                 24.0,
                 1.0,
@@ -692,35 +674,34 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                     }
                 },
             ),
-            toggle_row(
-                "Drag-to-Edge Window Snapping",
-                "Show translucent glass Snap Preview when dragging windows to screen edges or corners (active when Auto-Tiling is off).",
-                win_cfg.auto_snap,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().windows.auto_snap = v;
-                        let req = build_window_behavior_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated drag-to-edge window snapping");
-                    }
-                },
-            ),
-            toggle_row(
-                "Windows 11 Snap Layouts Drop Bar",
-                "Reveal interactive 5-layout Snap Bar at the top-center edge while dragging a window.",
-                win_cfg.snap_layouts_bar,
-                {
-                    let ctrl_c = Rc::clone(&ctrl);
-                    move |v| {
-                        ctrl_c.config.borrow_mut().windows.snap_layouts_bar = v;
-                        let req = build_window_behavior_request(&ctrl_c.config.borrow());
-                        ctrl_c.persist_and_sync(Some(req), "Updated Snap Layouts drop bar");
-                    }
-                },
-            ),
+        ],
+    );
+    page.append(&tiling_card);
+
+    page.append(&section_heading("Snapping"));
+    let snap_card = boxed_card();
+    append_rows(
+        &snap_card,
+        vec![
+            toggle_row("Edge Snapping", "", win_cfg.auto_snap, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    ctrl_c.config.borrow_mut().windows.auto_snap = v;
+                    let req = build_window_behavior_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated window snapping");
+                }
+            }),
+            toggle_row("Snap Layouts Bar", "", win_cfg.snap_layouts_bar, {
+                let ctrl_c = Rc::clone(&ctrl);
+                move |v| {
+                    ctrl_c.config.borrow_mut().windows.snap_layouts_bar = v;
+                    let req = build_window_behavior_request(&ctrl_c.config.borrow());
+                    ctrl_c.persist_and_sync(Some(req), "Updated Snap Layouts bar");
+                }
+            }),
             slider_row(
                 "Snap Gap",
-                "Padding in pixels between drag-snapped windows and screen edges.",
+                "",
                 0.0,
                 24.0,
                 1.0,
@@ -735,9 +716,18 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                     }
                 },
             ),
+        ],
+    );
+    page.append(&snap_card);
+
+    page.append(&section_heading("Behavior"));
+    let behavior_card = boxed_card();
+    append_rows(
+        &behavior_card,
+        vec![
             dropdown_row(
                 "Window Focus",
-                "How windows gain keyboard focus.",
+                "",
                 &["Click to Focus", "Focus Follows Mouse"],
                 focus_idx,
                 {
@@ -755,7 +745,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
             ),
             dropdown_row(
                 "Window Buttons",
-                "Place close, minimize, and maximize buttons on the left or right across all apps.",
+                "",
                 &["Left (macOS)", "Right (Standard)"],
                 btn_layout_idx,
                 {
@@ -776,8 +766,8 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
             ),
         ],
     );
-    page.append(&win_card);
+    page.append(&behavior_card);
 
-    page.append(&page_reset_footer("dock", "Desktop & Dock", &ctrl));
+    page.append(&page_reset_footer("windows", "Windows & Tiling", &ctrl));
     scroller
 }

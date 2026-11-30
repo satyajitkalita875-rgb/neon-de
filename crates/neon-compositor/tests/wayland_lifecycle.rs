@@ -1113,7 +1113,7 @@ fn ipc_server_state_overview_workspace_and_effects_roundtrip() {
         assert!(!effects.blur_enabled);
         assert!((effects.corner_radius - 16.0).abs() < 1e-4);
 
-        // Configure fractional scaling via IPC ConfigureOutput
+        // Configure fractional scaling and refresh rate via IPC ConfigureOutput
         let out_res = client
             .request(IpcRequest::ConfigureOutput {
                 name: "NEON-Test-1".into(),
@@ -1122,6 +1122,7 @@ fn ipc_server_state_overview_workspace_and_effects_roundtrip() {
                 scale: Some(1.5),
                 primary: Some(true),
                 transform: Some("normal".into()),
+                refresh_mhz: Some(120_000),
             })
             .unwrap();
         let IpcResult::Ok {
@@ -1132,6 +1133,8 @@ fn ipc_server_state_overview_workspace_and_effects_roundtrip() {
         };
         assert_eq!(outputs.len(), 1);
         assert!((outputs[0].scale - 1.5).abs() < 1e-4);
+        assert_eq!(outputs[0].refresh_mhz, 120_000);
+        assert!(outputs[0].available_refresh_rates_mhz.contains(&120_000));
 
         // Live appearance & window behavior updates (used by neon-settings)
         let app_res = client
