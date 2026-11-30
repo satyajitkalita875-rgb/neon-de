@@ -77,6 +77,15 @@ impl TrayItem {
             &self.bus_name
         }
     }
+
+    /// Concise app name for the tray menu header (avoids duplicating long status tooltips).
+    pub fn menu_title(&self) -> &str {
+        if !self.title.is_empty() {
+            &self.title
+        } else {
+            self.display_title()
+        }
+    }
 }
 
 /// Single entry inside a `com.canonical.dbusmenu` context menu tree.
@@ -153,6 +162,38 @@ struct WatcherRegistry {
     notify_tx: mpsc::Sender<TrayAction>,
 }
 
+fn runtime_tray_cache_path() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(|dir| PathBuf::from(dir).join("neon-de").join("tray-items.txt"))
+}
+
+fn save_runtime_tray_cache(items: &[String]) {
+    let Some(path) = runtime_tray_cache_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = items.join("\n");
+    let _ = std::fs::write(path, body);
+}
+
+fn load_runtime_tray_cache() -> Vec<String> {
+    let Some(path) = runtime_tray_cache_path() else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path)
+        .map(|s| {
+            s.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl WatcherRegistry {
     fn new(notify_tx: mpsc::Sender<TrayAction>) -> Self {
         Self {
@@ -163,16 +204,19 @@ impl WatcherRegistry {
     }
 
     fn insert_item(&self, canonical: String) -> bool {
-        let inserted = if let Ok(mut items) = self.items.lock() {
+        let (inserted, snapshot) = if let Ok(mut items) = self.items.lock() {
             if items.iter().any(|existing| existing == &canonical) {
-                false
+                (false, None)
             } else {
                 items.push(canonical);
-                true
+                (true, Some(items.clone()))
             }
         } else {
-            false
+            (false, None)
         };
+        if let Some(snap) = snapshot {
+            save_runtime_tray_cache(&snap);
+        }
         let _ = self.notify_tx.send(TrayAction::Refresh);
         inserted
     }
@@ -182,6 +226,7 @@ impl WatcherRegistry {
         F: FnMut(&str) -> bool,
     {
         let mut removed = Vec::new();
+        let mut updated_snapshot = None;
         if let Ok(mut items) = self.items.lock() {
             items.retain(|entry| {
                 if pred(entry) {
@@ -191,6 +236,12 @@ impl WatcherRegistry {
                     true
                 }
             });
+            if !removed.is_empty() {
+                updated_snapshot = Some(items.clone());
+            }
+        }
+        if let Some(snap) = updated_snapshot {
+            save_runtime_tray_cache(&snap);
         }
         removed
     }
@@ -521,9 +572,18 @@ fn run_tray_worker(
                     host = %host_name,
                     "Started NEON DE System Tray StatusNotifierWatcher"
                 );
-                // Discover any StatusNotifierItems already running before neon-shell started.
+                // Discover any StatusNotifierItems already running before neon-shell started,
+                // including unique-bus-name items (e.g. BitChord) cached across shell reloads.
+                for cached in load_runtime_tray_cache() {
+                    if let Some((bus, _)) = split_canonical_item(&cached)
+                        && bus_name_has_owner(&probe_conn, &bus)
+                    {
+                        registry.insert_item(cached);
+                    }
+                }
                 for name in list_bus_names(&probe_conn) {
                     if name.starts_with("org.kde.StatusNotifierItem-")
+                        || name.starts_with("org.freedesktop.StatusNotifierItem-")
                         || name.starts_with("org.ayatana.NotificationItem-")
                     {
                         let canonical = format!("{name}/StatusNotifierItem");
@@ -807,25 +867,80 @@ fn invoke_sni_method(
     false
 }
 
+/// Wire representation of a single `com.canonical.dbusmenu` layout node (`(ia{sv}av)`).
+type RawDbusMenuNode = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+
+/// Explicit DBusMenu property list requested in `GetLayout`.
+///
+/// Chromium/Electron's `libdbusmenu` implementation (used by Antigravity, VS Code, Discord, etc.)
+/// rejects an empty `propertyNames = []` array with `org.freedesktop.DBus.Error.Failed`, while
+/// returning the complete menu when standard property names are requested explicitly.
+const DBUSMENU_PROPERTY_NAMES: &[&str] = &[
+    "label",
+    "enabled",
+    "visible",
+    "type",
+    "children-display",
+    "toggle-type",
+    "toggle-state",
+    "icon-name",
+    "disposition",
+];
+
+fn call_dbusmenu_get_layout(
+    proxy: &Proxy<'_>,
+    parent_id: i32,
+    recursion_depth: i32,
+) -> Option<RawDbusMenuNode> {
+    let explicit: Vec<&str> = DBUSMENU_PROPERTY_NAMES.to_vec();
+    match proxy.call::<_, _, (u32, RawDbusMenuNode)>(
+        "GetLayout",
+        &(parent_id, recursion_depth, explicit),
+    ) {
+        Ok((_rev, root)) => return Some(root),
+        Err(first_err) => {
+            let empty: Vec<&str> = Vec::new();
+            match proxy.call::<_, _, (u32, RawDbusMenuNode)>(
+                "GetLayout",
+                &(parent_id, recursion_depth, empty),
+            ) {
+                Ok((_rev, root)) => return Some(root),
+                Err(second_err) => {
+                    warn!(
+                        parent_id,
+                        %first_err,
+                        %second_err,
+                        "com.canonical.dbusmenu.GetLayout failed"
+                    );
+                }
+            }
+        }
+    }
+    None
+}
+
 fn fetch_dbusmenu_items(conn: &Connection, bus_name: &str, menu_path: &str) -> Vec<TrayMenuItem> {
     let Ok(proxy) = Proxy::new(conn, bus_name, menu_path, DBUSMENU_IFACE) else {
         return Vec::new();
     };
     let _ = proxy.call::<_, _, bool>("AboutToShow", &(0i32,));
 
-    let prop_names: Vec<&str> = Vec::new();
-    let Ok((_rev, root)) =
-        proxy.call::<_, _, (u32, OwnedValue)>("GetLayout", &(0i32, -1i32, prop_names))
-    else {
+    let Some(root) = call_dbusmenu_get_layout(&proxy, 0, -1) else {
         return Vec::new();
     };
 
-    parse_dbusmenu_node(&root)
+    let mut items = parse_dbusmenu_tuple(root, Some(&proxy), 0)
         .map(|node| node.children)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    items.retain(|item| item.visible);
+    items
 }
 
-fn parse_dbusmenu_node(val: &OwnedValue) -> Option<TrayMenuItem> {
+fn parse_dbusmenu_variant(
+    val: &OwnedValue,
+    proxy: Option<&Proxy<'_>>,
+    depth: usize,
+) -> Option<TrayMenuItem> {
     let s = <&Structure<'_>>::try_from(val).ok()?;
     let fields = s.fields();
     if fields.len() < 3 {
@@ -833,9 +948,27 @@ fn parse_dbusmenu_node(val: &OwnedValue) -> Option<TrayMenuItem> {
     }
 
     let id = i32::try_from(&fields[0]).ok()?;
-    let props: HashMap<String, OwnedValue> = fields[1].try_clone().ok()?.try_into().ok().unwrap_or_default();
-    let raw_children: Vec<OwnedValue> = fields[2].try_clone().ok()?.try_into().ok().unwrap_or_default();
+    let props: HashMap<String, OwnedValue> = fields[1]
+        .try_clone()
+        .ok()?
+        .try_into()
+        .ok()
+        .unwrap_or_default();
+    let raw_children: Vec<OwnedValue> = fields[2]
+        .try_clone()
+        .ok()?
+        .try_into()
+        .ok()
+        .unwrap_or_default();
 
+    parse_dbusmenu_tuple((id, props, raw_children), proxy, depth)
+}
+
+fn parse_dbusmenu_tuple(
+    (id, props, raw_children): RawDbusMenuNode,
+    proxy: Option<&Proxy<'_>>,
+    depth: usize,
+) -> Option<TrayMenuItem> {
     let visible = props
         .get("visible")
         .and_then(|v| bool::try_from(v).ok())
@@ -855,12 +988,29 @@ fn parse_dbusmenu_node(val: &OwnedValue) -> Option<TrayMenuItem> {
         .and_then(|v| i32::try_from(v).ok())
         .unwrap_or(-1);
     let icon_name = prop_string(&props, "icon-name").filter(|s| !s.is_empty());
+    let children_display = prop_string(&props, "children-display").unwrap_or_default();
 
-    let children: Vec<TrayMenuItem> = raw_children
+    let mut children: Vec<TrayMenuItem> = raw_children
         .iter()
-        .filter_map(parse_dbusmenu_node)
+        .filter_map(|child| parse_dbusmenu_variant(child, proxy, depth + 1))
         .filter(|child| child.visible)
         .collect();
+
+    // Populate lazy submenus (common in GTK/AppIndicator apps) when `children-display == "submenu"`
+    // reports empty inline children on the initial root query.
+    if id != 0
+        && children.is_empty()
+        && children_display == "submenu"
+        && depth < 3
+        && let Some(p) = proxy
+    {
+        let _ = p.call::<_, _, bool>("AboutToShow", &(id,));
+        if let Some(sub_root) = call_dbusmenu_get_layout(p, id, 1)
+            && let Some(parsed_sub) = parse_dbusmenu_tuple(sub_root, Some(p), depth + 1)
+        {
+            children = parsed_sub.children;
+        }
+    }
 
     Some(TrayMenuItem {
         id,
@@ -946,5 +1096,105 @@ mod tests {
         assert_eq!(resolved.as_deref(), png.to_str());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_dbusmenu_tuple_decodes_children_separators_and_icons() {
+        let s_val = |s: &str| OwnedValue::try_from(Value::from(s)).unwrap();
+        let mk_child = |id: i32, pairs: Vec<(&str, OwnedValue)>, kids: Vec<OwnedValue>| -> OwnedValue {
+            let mut props: HashMap<String, OwnedValue> = HashMap::new();
+            for (k, v) in pairs {
+                props.insert(k.to_string(), v);
+            }
+            let tuple: RawDbusMenuNode = (id, props, kids);
+            OwnedValue::try_from(Value::from(tuple)).unwrap()
+        };
+
+        let status = mk_child(
+            1,
+            vec![
+                ("label", s_val("1 agent running")),
+                ("enabled", OwnedValue::from(false)),
+            ],
+            vec![],
+        );
+        let sep = mk_child(2, vec![("type", s_val("separator"))], vec![]);
+        let open_item = mk_child(
+            3,
+            vec![
+                ("label", s_val("_Open BitChord")),
+                ("icon-name", s_val("media-playback-start")),
+            ],
+            vec![],
+        );
+        let quit_item = mk_child(
+            4,
+            vec![
+                ("label", s_val("_Quit BitChord")),
+                ("icon-name", s_val("application-exit")),
+            ],
+            vec![],
+        );
+        let hidden_item = mk_child(
+            5,
+            vec![
+                ("label", s_val("Hidden")),
+                ("visible", OwnedValue::from(false)),
+            ],
+            vec![],
+        );
+
+        let root: RawDbusMenuNode = (
+            0,
+            HashMap::new(),
+            vec![status, sep, open_item, quit_item, hidden_item],
+        );
+        let parsed = parse_dbusmenu_tuple(root, None, 0).expect("parse root menu");
+        assert_eq!(parsed.children.len(), 4);
+        assert_eq!(parsed.children[0].label, "1 agent running");
+        assert!(!parsed.children[0].enabled);
+        assert!(parsed.children[1].is_separator);
+        assert_eq!(parsed.children[2].label, "Open BitChord");
+        assert_eq!(
+            parsed.children[2].icon_name.as_deref(),
+            Some("media-playback-start")
+        );
+        assert_eq!(parsed.children[3].id, 4);
+        assert_eq!(parsed.children[3].label, "Quit BitChord");
+        assert!(parsed.children[3].enabled);
+    }
+
+    #[test]
+    #[ignore = "requires live desktop session with active StatusNotifierItem apps"]
+    fn live_session_dbusmenu_smoke_test() {
+        let conn = Connection::session().expect("session bus");
+        let keys = query_external_watcher_items(&conn);
+        assert!(!keys.is_empty(), "expected at least one active SNI item");
+        for key in keys {
+            let item = query_sni_item(&conn, &key).expect("query SNI item");
+            println!(
+                "SNI item: key={} title={:?} menu={:?} pixmap={:?}",
+                item.key,
+                item.display_title(),
+                item.menu_path,
+                item.icon_rgba.as_ref().map(|p| (p.width, p.height))
+            );
+            if let Some(ref mpath) = item.menu_path {
+                let menu = fetch_dbusmenu_items(&conn, &item.bus_name, mpath);
+                println!("  -> fetched {} menu entries:", menu.len());
+                for m in &menu {
+                    println!(
+                        "     id={} sep={} enabled={} label={:?} icon={:?}",
+                        m.id, m.is_separator, m.enabled, m.label, m.icon_name
+                    );
+                }
+                assert!(
+                    !menu.is_empty(),
+                    "DBusMenu at {} {} must decode non-empty entries",
+                    item.bus_name,
+                    mpath
+                );
+            }
+        }
     }
 }

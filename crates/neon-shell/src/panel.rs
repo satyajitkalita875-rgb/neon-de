@@ -620,7 +620,9 @@ impl TopPanel {
                 }
             };
 
-            // Left-click: Activate or open menu if ItemIsMenu.
+            // Left-click: open native DBusMenu whenever the app exposes a Menu (matching macOS
+            // Menu Bar & Ubuntu AppIndicator so controls like Quit/Play/Settings are 1 click away),
+            // otherwise dispatch SNI Activate.
             {
                 let item_c = item.clone();
                 let tx = self.tray_tx.clone();
@@ -629,12 +631,10 @@ impl TopPanel {
                 let anchor_fn = compute_anchor_x.clone();
                 btn.connect_clicked(move |_| {
                     let x = anchor_fn();
-                    if item_c.item_is_menu
-                        && let Some(ref mpath) = item_c.menu_path
-                    {
+                    if let Some(ref mpath) = item_c.menu_path {
                         *pending.borrow_mut() = Some(PendingTrayMenu {
                             key: item_c.key.clone(),
-                            app_title: item_c.display_title().to_string(),
+                            app_title: item_c.menu_title().to_string(),
                             object_path: item_c.object_path.clone(),
                             anchor_x: x,
                         });
@@ -670,7 +670,7 @@ impl TopPanel {
                     if let Some(ref mpath) = item_c.menu_path {
                         *pending.borrow_mut() = Some(PendingTrayMenu {
                             key: item_c.key.clone(),
-                            app_title: item_c.display_title().to_string(),
+                            app_title: item_c.menu_title().to_string(),
                             object_path: item_c.object_path.clone(),
                             anchor_x: x,
                         });

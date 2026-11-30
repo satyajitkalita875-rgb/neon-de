@@ -17,8 +17,8 @@ use std::{
 };
 
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerMotion, Image,
-    Label, Orientation, gdk, glib, prelude::*,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea,
+    EventControllerMotion, Image, Label, Orientation, gdk, glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use neon_ipc::{IpcRequest, WindowInfo};
@@ -26,7 +26,10 @@ use neon_system::notifications::{
     DesktopNotification, NotificationAction, NotificationStore, NotificationUrgency,
 };
 
-use crate::ipc_bridge::IpcCommandSender;
+use crate::{
+    ipc_bridge::IpcCommandSender,
+    qs_icons::{QsIconKind, QsVectorIcon},
+};
 
 /// Invokes the appropriate D-Bus action (or dismisses if none) and focuses any matching
 /// application window so clicking a notification brings the user straight to the app.
@@ -162,26 +165,53 @@ fn format_relative_delta(delta_secs: u64) -> String {
     }
 }
 
-/// Builds a crisp icon for a notification from `app_icon` path, icon theme, or `desktop_entry`.
-pub fn build_notification_icon(item: &DesktopNotification, pixel_size: i32) -> Image {
+/// Visual layout variant for [`build_notification_card`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationCardVariant {
+    /// Floating popup banner toast in the screen corner.
+    Toast,
+    /// Notification entry inside the scrollable Notification Center panel.
+    Panel,
+}
+
+/// Resolves an application icon into an [`Image`] when an explicit file path or non-generic
+/// themed app icon exists; returns `None` so callers can fall back to a 4× supersampled Cairo glyph.
+fn resolve_custom_app_icon(item: &DesktopNotification, pixel_size: i32) -> Option<Image> {
     let raw_icon = item.app_icon.trim();
     if !raw_icon.is_empty() {
         let local_path = raw_icon.strip_prefix("file://").unwrap_or(raw_icon);
         if local_path.starts_with('/') && Path::new(local_path).is_file() {
             let img = Image::from_file(local_path);
             img.set_pixel_size(pixel_size);
-            return img;
+            img.set_halign(Align::Center);
+            img.set_valign(Align::Center);
+            return Some(img);
         }
     }
 
+    let is_generic = |name: &str| {
+        matches!(
+            name,
+            "" | "dialog-warning"
+                | "dialog-warning-symbolic"
+                | "dialog-information"
+                | "dialog-information-symbolic"
+                | "dialog-error"
+                | "dialog-error-symbolic"
+                | "preferences-system-notifications"
+                | "preferences-system-notifications-symbolic"
+                | "notifications-symbolic"
+        )
+    };
+
     let theme = gdk::Display::default().map(|d| gtk4::IconTheme::for_display(&d));
     let mut candidates: Vec<&str> = Vec::new();
-    if !raw_icon.is_empty() {
+    if !raw_icon.is_empty() && !is_generic(raw_icon) {
         candidates.push(raw_icon);
     }
     if let Some(ref de) = item.desktop_entry {
         let trimmed = de.trim().trim_end_matches(".desktop");
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty() && !is_generic(trimmed) {
             candidates.push(trimmed);
         }
     }
@@ -190,11 +220,20 @@ pub fn build_notification_icon(item: &DesktopNotification, pixel_size: i32) -> I
             if th.has_icon(cand) {
                 let img = Image::from_icon_name(cand);
                 img.set_pixel_size(pixel_size);
-                return img;
+                img.set_halign(Align::Center);
+                img.set_valign(Align::Center);
+                return Some(img);
             }
         }
     }
+    None
+}
 
+/// Builds a crisp icon for a notification from `app_icon` path, icon theme, or `desktop_entry`.
+pub fn build_notification_icon(item: &DesktopNotification, pixel_size: i32) -> Image {
+    if let Some(img) = resolve_custom_app_icon(item, pixel_size) {
+        return img;
+    }
     let fallback = match item.urgency {
         NotificationUrgency::Critical => "dialog-warning-symbolic",
         _ => "preferences-system-notifications-symbolic",
@@ -204,7 +243,298 @@ pub fn build_notification_icon(item: &DesktopNotification, pixel_size: i32) -> I
     img
 }
 
-/// Live notification toast stack rendered cleanly with Material 3 Expressive motion.
+/// Builds a rounded Liquid Glass squircle icon badge (`36×36` or `38×38`) containing either the
+/// resolved app icon or a crisp 4× supersampled Cairo vector glyph.
+pub fn build_notification_icon_badge(
+    item: &DesktopNotification,
+    badge_size: i32,
+    icon_size: i32,
+) -> GtkBox {
+    let badge = GtkBox::new(Orientation::Horizontal, 0);
+    badge.add_css_class("neon-notif-icon-badge");
+    if item.urgency == NotificationUrgency::Critical {
+        badge.add_css_class("critical");
+    }
+    badge.set_size_request(badge_size, badge_size);
+    badge.set_hexpand(false);
+    badge.set_vexpand(false);
+    badge.set_halign(Align::Center);
+    badge.set_valign(Align::Start);
+
+    if let Some(img) = resolve_custom_app_icon(item, icon_size) {
+        img.set_hexpand(true);
+        img.set_vexpand(true);
+        badge.append(&img);
+    } else {
+        let kind = match item.urgency {
+            NotificationUrgency::Critical => QsIconKind::AlertTriangle,
+            _ => QsIconKind::Bell,
+        };
+        let glyph = QsVectorIcon::new(kind, (icon_size - 3).max(14));
+        glyph.widget().set_hexpand(true);
+        glyph.widget().set_vexpand(true);
+        badge.append(glyph.widget());
+    }
+    badge
+}
+
+/// Builds a true 1:1 circular `22×22` dismiss button with a 4× supersampled Lucide `Close` glyph.
+pub fn build_dismiss_button(tooltip: &str) -> Button {
+    let btn = Button::new();
+    btn.add_css_class("neon-notif-dismiss-btn");
+    btn.set_size_request(22, 22);
+    btn.set_hexpand(false);
+    btn.set_vexpand(false);
+    btn.set_halign(Align::Center);
+    btn.set_valign(Align::Center);
+    btn.set_tooltip_text(Some(tooltip));
+    let ic = QsVectorIcon::new(QsIconKind::Close, 10);
+    ic.widget().set_hexpand(true);
+    ic.widget().set_vexpand(true);
+    btn.set_child(Some(ic.widget()));
+    btn
+}
+
+/// Builds a unified, Liquid Glass notification card shared between Notification Popups (Toasts)
+/// and Notification Center items.
+pub fn build_notification_card<FAct, FDis>(
+    item: &DesktopNotification,
+    variant: NotificationCardVariant,
+    on_activate: FAct,
+    on_dismiss: FDis,
+) -> GtkBox
+where
+    FAct: Fn(Option<String>) + Clone + 'static,
+    FDis: Fn() + 'static,
+{
+    let is_critical = item.urgency == NotificationUrgency::Critical;
+    let card = GtkBox::new(Orientation::Vertical, 0);
+    card.add_css_class(match variant {
+        NotificationCardVariant::Toast => "neon-toast-card",
+        NotificationCardVariant::Panel => "neon-nc-item",
+    });
+    if is_critical {
+        card.add_css_class("critical");
+    }
+
+    let main_row = GtkBox::new(Orientation::Horizontal, 11);
+    main_row.set_valign(Align::Start);
+
+    let (badge_sz, icon_sz) = match variant {
+        NotificationCardVariant::Toast => (38, 22),
+        NotificationCardVariant::Panel => (36, 20),
+    };
+    let badge = build_notification_icon_badge(item, badge_sz, icon_sz);
+    badge.set_margin_top(1);
+    main_row.append(&badge);
+
+    let right_col = GtkBox::new(Orientation::Vertical, 3);
+    right_col.set_hexpand(true);
+    right_col.set_valign(Align::Center);
+
+    // Top metadata line: App name · relative timestamp (or Urgent badge) + 22×22 round dismiss
+    let meta = GtkBox::new(Orientation::Horizontal, 6);
+    meta.set_valign(Align::Center);
+
+    let app_name = if item.app_name.trim().is_empty() {
+        "System"
+    } else {
+        item.app_name.trim()
+    };
+    let app_lbl = Label::new(Some(app_name));
+    app_lbl.add_css_class("neon-notif-app");
+    app_lbl.set_halign(Align::Start);
+    app_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    app_lbl.set_max_width_chars(20);
+    meta.append(&app_lbl);
+
+    if is_critical {
+        let urg_tag = Label::new(Some("Urgent"));
+        urg_tag.add_css_class("neon-notif-urgent-tag");
+        meta.append(&urg_tag);
+    }
+
+    let time_text = match variant {
+        NotificationCardVariant::Toast => "· now".to_string(),
+        NotificationCardVariant::Panel => {
+            format!("· {}", format_relative_time(item.received_unix_secs))
+        }
+    };
+    let time_lbl = Label::new(Some(&time_text));
+    time_lbl.add_css_class("neon-notif-time");
+    time_lbl.set_hexpand(true);
+    time_lbl.set_halign(Align::Start);
+    meta.append(&time_lbl);
+
+    let dismiss_btn = build_dismiss_button("Dismiss");
+    dismiss_btn.connect_clicked(move |_| on_dismiss());
+    meta.append(&dismiss_btn);
+    right_col.append(&meta);
+
+    // Clickable summary + body -> triggers D-Bus ActionInvoked + FocusWindow
+    let body_btn = Button::new();
+    body_btn.add_css_class("neon-notif-body-btn");
+    let body_col = GtkBox::new(Orientation::Vertical, 2);
+    let summary = Label::new(Some(&item.summary));
+    summary.add_css_class("neon-notif-title");
+    summary.set_halign(Align::Start);
+    summary.set_xalign(0.0);
+    summary.set_wrap(true);
+    summary.set_lines(2);
+    summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    summary.set_max_width_chars(34);
+    body_col.append(&summary);
+
+    if !item.body.trim().is_empty() {
+        let body = Label::new(Some(item.body.trim()));
+        body.add_css_class("neon-notif-body");
+        body.set_halign(Align::Start);
+        body.set_xalign(0.0);
+        body.set_wrap(true);
+        body.set_lines(3);
+        body.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        body.set_max_width_chars(38);
+        body_col.append(&body);
+    }
+    body_btn.set_child(Some(&body_col));
+    {
+        let act_cb = on_activate.clone();
+        body_btn.connect_clicked(move |_| act_cb(None));
+    }
+    right_col.append(&body_btn);
+
+    let actions = visible_notification_actions(&item.actions);
+    if !actions.is_empty() {
+        let act_row = GtkBox::new(Orientation::Horizontal, 6);
+        act_row.add_css_class("neon-notif-actions-row");
+        for (idx, act) in actions.into_iter().enumerate() {
+            let abtn = Button::with_label(&act.label);
+            abtn.add_css_class("neon-notif-action-btn");
+            if idx == 0 {
+                abtn.add_css_class("primary");
+            }
+            let key_c = act.key.clone();
+            let act_cb = on_activate.clone();
+            abtn.connect_clicked(move |_| act_cb(Some(key_c.clone())));
+            act_row.append(&abtn);
+        }
+        right_col.append(&act_row);
+    }
+
+    main_row.append(&right_col);
+    card.append(&main_row);
+    card
+}
+
+#[derive(Clone)]
+struct ToastEntry {
+    item: DesktopNotification,
+    total_ms: f64,
+    remaining_ms: Rc<Cell<f64>>,
+}
+
+/// Draws a sleek 3px pill-rounded auto-dismiss countdown hairline at the bottom of a toast card.
+fn build_toast_progress_bar(
+    total_ms: f64,
+    remaining_ms: Rc<Cell<f64>>,
+    hovered: Rc<Cell<bool>>,
+    is_critical: bool,
+    on_expire: impl Fn() + 'static,
+) -> DrawingArea {
+    let bar = DrawingArea::new();
+    bar.add_css_class("neon-toast-progress");
+    if is_critical {
+        bar.add_css_class("critical");
+    }
+    bar.set_content_height(3);
+    bar.set_size_request(-1, 3);
+    bar.set_hexpand(true);
+    bar.set_vexpand(false);
+    bar.set_can_target(false);
+
+    let rem_draw = Rc::clone(&remaining_ms);
+    bar.set_draw_func(move |area, cr, w, h| {
+        if w <= 2 || h <= 0 || total_ms <= 0.0 {
+            return;
+        }
+        let wf = f64::from(w);
+        let hf = f64::from(h);
+        let r = hf * 0.5;
+        let col = area.color();
+        let frac = (rem_draw.get() / total_ms).clamp(0.0, 1.0);
+
+        cr.set_antialias(gtk4::cairo::Antialias::Best);
+        // Subtle translucent track
+        draw_capsule_bar(cr, 0.0, 0.0, wf, hf, r);
+        cr.set_source_rgba(
+            f64::from(col.red()),
+            f64::from(col.green()),
+            f64::from(col.blue()),
+            0.16,
+        );
+        let _ = cr.fill();
+
+        // Smooth remaining progress bar
+        let fw = (wf * frac).max(0.0);
+        if fw >= 1.5 {
+            draw_capsule_bar(cr, 0.0, 0.0, fw, hf, r);
+            cr.set_source_rgba(
+                f64::from(col.red()),
+                f64::from(col.green()),
+                f64::from(col.blue()),
+                0.86,
+            );
+            let _ = cr.fill();
+        }
+    });
+
+    let last_us: Rc<Cell<Option<i64>>> = Rc::new(Cell::new(None));
+    let expired = Rc::new(Cell::new(false));
+    bar.add_tick_callback(move |area, clock| {
+        let now = clock.frame_time();
+        let dt_ms = match last_us.get() {
+            Some(prev) if now > prev => ((now - prev) as f64 / 1000.0).min(100.0),
+            _ => 0.0,
+        };
+        last_us.set(Some(now));
+        if !hovered.get() && dt_ms > 0.0 {
+            let next = (remaining_ms.get() - dt_ms).max(0.0);
+            remaining_ms.set(next);
+            area.queue_draw();
+            if next <= 0.0 && !expired.replace(true) {
+                on_expire();
+                return glib::ControlFlow::Break;
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+
+    bar
+}
+
+fn draw_capsule_bar(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w * 0.5).min(h * 0.5);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+    cr.arc(
+        x + r,
+        y + h - r,
+        r,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+    );
+    cr.arc(
+        x + r,
+        y + r,
+        r,
+        std::f64::consts::PI,
+        std::f64::consts::PI * 1.5,
+    );
+    cr.close_path();
+}
+
+/// Live notification toast stack rendered cleanly with Liquid Glass & Material 3 Expressive motion.
 #[derive(Clone)]
 pub struct NotificationOverlay {
     window: ApplicationWindow,
@@ -212,7 +542,7 @@ pub struct NotificationOverlay {
     store: Arc<NotificationStore>,
     ipc: IpcCommandSender,
     windows: Rc<RefCell<Vec<WindowInfo>>>,
-    visible_toasts: Rc<RefCell<Vec<DesktopNotification>>>,
+    visible_toasts: Rc<RefCell<Vec<ToastEntry>>>,
     seen_ids: Rc<RefCell<HashSet<u32>>>,
     cards_by_id: Rc<RefCell<HashMap<u32, GtkBox>>>,
     suppressed: Rc<Cell<bool>>,
@@ -234,7 +564,7 @@ impl NotificationOverlay {
             .title("NEON DE Notifications")
             .decorated(false)
             .resizable(false)
-            .default_width(340)
+            .default_width(364)
             .build();
         window.add_css_class("neon-toast-window");
 
@@ -245,12 +575,14 @@ impl NotificationOverlay {
             window.set_anchor(Edge::Top, true);
             window.set_anchor(Edge::Bottom, false);
             window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Top, 46);
-            window.set_margin(Edge::Right, 14);
+            // Offset accounts for `.neon-toast-stack` shadow padding so visual anchor stays exact
+            window.set_margin(Edge::Top, 36);
+            window.set_margin(Edge::Right, 0);
             window.set_keyboard_mode(KeyboardMode::None);
         }
 
-        let container = GtkBox::new(Orientation::Vertical, 8);
+        let container = GtkBox::new(Orientation::Vertical, 10);
+        container.add_css_class("neon-toast-stack");
         window.set_child(Some(&container));
         window.set_visible(false);
 
@@ -316,14 +648,14 @@ impl NotificationOverlay {
             if bottom {
                 self.window.set_anchor(Edge::Top, false);
                 self.window.set_anchor(Edge::Bottom, true);
-                self.window.set_margin(Edge::Bottom, m);
+                self.window.set_margin(Edge::Bottom, (m - 20).max(16));
             } else {
                 self.window.set_anchor(Edge::Bottom, false);
                 self.window.set_anchor(Edge::Top, true);
-                self.window.set_margin(Edge::Top, 46);
+                self.window.set_margin(Edge::Top, 36);
             }
             self.window.set_anchor(Edge::Right, true);
-            self.window.set_margin(Edge::Right, 14);
+            self.window.set_margin(Edge::Right, 0);
         }
     }
 
@@ -333,31 +665,61 @@ impl NotificationOverlay {
         }
         let id = item.id;
         let timeout_ms = item.expire_timeout_ms;
+        let total_ms = if timeout_ms > 0 {
+            f64::from(timeout_ms)
+        } else {
+            0.0
+        };
+        let remaining_ms = Rc::new(Cell::new(total_ms));
 
         {
             let mut list = self.visible_toasts.borrow_mut();
-            list.retain(|n| n.id != id);
-            list.insert(0, item);
+            list.retain(|n| n.item.id != id);
+            list.insert(
+                0,
+                ToastEntry {
+                    item,
+                    total_ms,
+                    remaining_ms: Rc::clone(&remaining_ms),
+                },
+            );
             if list.len() > 4 {
                 list.truncate(4);
             }
         }
         self.rebuild();
 
-        // Auto-expire banner popup cleanly after timeout while keeping the entry in Notification
-        // Center until explicitly clicked or dismissed.
+        // Fallback expiration timer for suppressed/hidden toasts (visible toasts expire cleanly
+        // via their hover-pausing VSync progress bar tick callback).
         if timeout_ms > 0 {
             let this = self.clone();
-            glib::timeout_add_local_once(Duration::from_millis(timeout_ms as u64), move || {
-                this.expire_or_defer_toast(id);
-            });
+            glib::timeout_add_local_once(
+                Duration::from_millis((timeout_ms as u64).saturating_add(300)),
+                move || {
+                    this.expire_or_defer_toast(id);
+                },
+            );
         }
     }
 
     fn expire_or_defer_toast(&self, id: u32) {
-        if self.hovered.get() {
+        let rem = self
+            .visible_toasts
+            .borrow()
+            .iter()
+            .find(|e| e.item.id == id)
+            .map(|e| e.remaining_ms.get());
+        let Some(rem_ms) = rem else {
+            return;
+        };
+        if self.hovered.get() || (self.window.is_visible() && rem_ms > 120.0) {
+            let wait_ms = if self.hovered.get() {
+                750
+            } else {
+                (rem_ms.ceil() as u64).clamp(250, 5000)
+            };
             let this = self.clone();
-            glib::timeout_add_local_once(Duration::from_millis(900), move || {
+            glib::timeout_add_local_once(Duration::from_millis(wait_ms), move || {
                 this.expire_or_defer_toast(id);
             });
             return;
@@ -371,7 +733,7 @@ impl NotificationOverlay {
         {
             card.add_css_class("toast-exit");
             let this = self.clone();
-            glib::timeout_add_local_once(Duration::from_millis(190), move || {
+            glib::timeout_add_local_once(Duration::from_millis(200), move || {
                 this.remove_toast_immediate(id);
             });
             return;
@@ -384,7 +746,7 @@ impl NotificationOverlay {
         let changed = {
             let mut list = self.visible_toasts.borrow_mut();
             let before = list.len();
-            list.retain(|n| n.id != id);
+            list.retain(|n| n.item.id != id);
             list.len() != before
         };
         if changed {
@@ -412,112 +774,56 @@ impl NotificationOverlay {
         }
 
         let mut seen = self.seen_ids.borrow_mut();
-        for item in toasts.iter() {
+        for entry in toasts.iter() {
+            let item = &entry.item;
             let is_new = seen.insert(item.id);
-            let card = GtkBox::new(Orientation::Vertical, 6);
-            card.add_css_class("neon-toast-card");
-            if item.urgency == NotificationUrgency::Critical {
-                card.add_css_class("critical");
+            let id = item.id;
+
+            let item_act = item.clone();
+            let store_act = Arc::clone(&self.store);
+            let wins_act = Rc::clone(&self.windows);
+            let ipc_act = self.ipc.clone();
+            let ov_act = self.clone();
+
+            let store_dis = Arc::clone(&self.store);
+            let ov_dis = self.clone();
+
+            let card = build_notification_card(
+                item,
+                NotificationCardVariant::Toast,
+                move |action_key| {
+                    activate_notification(
+                        &item_act,
+                        action_key.as_deref(),
+                        &store_act,
+                        &wins_act.borrow(),
+                        &ipc_act,
+                    );
+                    ov_act.remove_toast(item_act.id);
+                },
+                move || {
+                    store_dis.dismiss(id, 2);
+                    ov_dis.remove_toast(id);
+                },
+            );
+
+            if entry.total_ms > 0.0 {
+                let ov_exp = self.clone();
+                let bar = build_toast_progress_bar(
+                    entry.total_ms,
+                    Rc::clone(&entry.remaining_ms),
+                    Rc::clone(&self.hovered),
+                    item.urgency == NotificationUrgency::Critical,
+                    move || ov_exp.remove_toast(id),
+                );
+                card.append(&bar);
             }
+
             if is_new {
                 card.add_css_class("toast-enter");
             }
 
-            let header = GtkBox::new(Orientation::Horizontal, 8);
-            header.set_valign(Align::Center);
-            let icon = build_notification_icon(item, 18);
-            let app_lbl = Label::new(Some(if item.app_name.is_empty() {
-                "System"
-            } else {
-                &item.app_name
-            }));
-            app_lbl.add_css_class("neon-qs-muted");
-            app_lbl.set_hexpand(true);
-            app_lbl.set_halign(Align::Start);
-            app_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-
-            let close_btn = Button::with_label("×");
-            close_btn.add_css_class("neon-close-button");
-            {
-                let store = Arc::clone(&self.store);
-                let overlay = self.clone();
-                let id = item.id;
-                close_btn.connect_clicked(move |_| {
-                    store.dismiss(id, 2);
-                    overlay.remove_toast(id);
-                });
-            }
-            header.append(&icon);
-            header.append(&app_lbl);
-            header.append(&close_btn);
-            card.append(&header);
-
-            // Clickable summary + body -> triggers D-Bus ActionInvoked + FocusWindow
-            let body_btn = Button::new();
-            body_btn.add_css_class("neon-toast-body-btn");
-            let body_col = GtkBox::new(Orientation::Vertical, 3);
-            let summary = Label::new(Some(&item.summary));
-            summary.add_css_class("neon-qs-title");
-            summary.set_halign(Align::Start);
-            summary.set_xalign(0.0);
-            summary.set_wrap(true);
-            summary.set_max_width_chars(38);
-            body_col.append(&summary);
-
-            if !item.body.is_empty() {
-                let body = Label::new(Some(&item.body));
-                body.add_css_class("neon-qs-muted");
-                body.set_halign(Align::Start);
-                body.set_xalign(0.0);
-                body.set_wrap(true);
-                body.set_max_width_chars(42);
-                body.set_lines(3);
-                body.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                body_col.append(&body);
-            }
-            body_btn.set_child(Some(&body_col));
-            {
-                let item_c = item.clone();
-                let store = Arc::clone(&self.store);
-                let wins = Rc::clone(&self.windows);
-                let ipc = self.ipc.clone();
-                let overlay = self.clone();
-                body_btn.connect_clicked(move |_| {
-                    activate_notification(&item_c, None, &store, &wins.borrow(), &ipc);
-                    overlay.remove_toast(item_c.id);
-                });
-            }
-            card.append(&body_btn);
-
-            let actions = visible_notification_actions(&item.actions);
-            if !actions.is_empty() {
-                let act_row = GtkBox::new(Orientation::Horizontal, 6);
-                act_row.add_css_class("neon-toast-actions-row");
-                for act in actions {
-                    let abtn = Button::with_label(&act.label);
-                    abtn.add_css_class("neon-notif-action-btn");
-                    let item_c = item.clone();
-                    let key_c = act.key.clone();
-                    let store = Arc::clone(&self.store);
-                    let wins = Rc::clone(&self.windows);
-                    let ipc = self.ipc.clone();
-                    let overlay = self.clone();
-                    abtn.connect_clicked(move |_| {
-                        activate_notification(
-                            &item_c,
-                            Some(&key_c),
-                            &store,
-                            &wins.borrow(),
-                            &ipc,
-                        );
-                        overlay.remove_toast(item_c.id);
-                    });
-                    act_row.append(&abtn);
-                }
-                card.append(&act_row);
-            }
-
-            self.cards_by_id.borrow_mut().insert(item.id, card.clone());
+            self.cards_by_id.borrow_mut().insert(id, card.clone());
             self.container.append(&card);
             if is_new {
                 card.add_tick_callback(|w, _| {
@@ -603,5 +909,28 @@ mod tests {
         assert_eq!(format_relative_delta(125), "2m ago");
         assert_eq!(format_relative_delta(7200), "2h ago");
         assert_eq!(format_relative_delta(172_800), "2d ago");
+    }
+
+    #[test]
+    fn notification_styles_enforce_circular_dismiss_and_blur_alignment() {
+        let css = crate::style::build_shell_css(
+            &neon_ipc::AppearanceInfo::default(),
+            &neon_ipc::EffectsInfo::default(),
+        );
+        // Notification Center outer card must stay 24px radius to match neon-renderer blur
+        assert!(css.contains(".neon-nc-panel-card {\n"));
+        assert!(css.contains("border-radius: 24px;"));
+        // Dismiss button must be true 1:1 22x22 circle with zero horizontal padding
+        let dismiss_pos = css
+            .find("button.neon-notif-dismiss-btn {")
+            .expect("dismiss button rule present");
+        let dismiss_block = &css[dismiss_pos..dismiss_pos + 360];
+        assert!(dismiss_block.contains("min-width: 22px;"));
+        assert!(dismiss_block.contains("min-height: 22px;"));
+        assert!(dismiss_block.contains("padding: 0;"));
+        assert!(dismiss_block.contains("border-radius: 999px;"));
+        // Toast stack provides shadow breathing room so floating shadow never clips
+        assert!(css.contains(".neon-toast-stack {"));
+        assert!(css.contains(".neon-toast-progress {"));
     }
 }

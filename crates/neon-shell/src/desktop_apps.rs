@@ -554,6 +554,32 @@ fn find_icon_file_on_disk(icon_name: &str) -> Option<PathBuf> {
 /// Uses tiered exact matching (`StartupWMClass` > `.desktop` ID > reverse-DNS tail >
 /// executable basename > Flatpak app-id arg > slugified name) and explicitly prevents Chrome
 /// `--app-id=` PWAs or random alphabetical window-title substrings from hijacking other apps.
+/// Returns `true` when a window's `app_id` / `WM_CLASS` is a generic language runtime or toolkit
+/// identifier (e.g. `java-lang-Thread` for jpackage/JavaFX apps like BitChord, `sun-awt-X11-*`,
+/// `python3`, `electron`) rather than an application-specific identifier.
+fn is_generic_runtime_app_id(id_l: &str) -> bool {
+    matches!(
+        id_l,
+        "java"
+            | "javaw"
+            | "java-lang-thread"
+            | "python"
+            | "python3"
+            | "tk"
+            | "toplevel"
+            | "electron"
+            | "main"
+            | "app"
+            | "xwayland"
+            | "wine"
+            | "explorer.exe"
+    ) || id_l.starts_with("java-lang-")
+        || id_l.starts_with("sun-awt-")
+        || id_l.starts_with("com-sun-")
+        || id_l.starts_with("org-openjfx-")
+        || id_l.starts_with("python3.")
+}
+
 pub fn resolve_window_desktop_app<'a>(
     app_id: Option<&str>,
     title: Option<&str>,
@@ -564,6 +590,7 @@ pub fn resolve_window_desktop_app<'a>(
     let id_tail = id_l.rsplit('.').next().unwrap_or(&id_l);
     let id_slug = normalize_slug(&id_l);
     let title_l = title.unwrap_or("").trim().to_lowercase();
+    let generic_runtime_id = is_generic_runtime_app_id(&id_l);
 
     let mut best: Option<(u32, &'a DesktopApp)> = None;
     let mut consider = |score: u32, app: &'a DesktopApp| {
@@ -578,7 +605,7 @@ pub fn resolve_window_desktop_app<'a>(
             .iter()
             .any(|a| a.starts_with("--app-id=") || a.starts_with("--app="));
 
-        if !id_l.is_empty() {
+        if !id_l.is_empty() && !generic_runtime_id {
             // Tier 1: Exact StartupWMClass match (handles Chrome PWAs, OBS, Antigravity, BitChord, etc.)
             if let Some(ref wmc) = app.startup_wm_class
                 && wmc.trim().eq_ignore_ascii_case(raw_id)
@@ -658,19 +685,51 @@ pub fn resolve_window_desktop_app<'a>(
                 consider(70, app);
                 continue;
             }
-        } else if !title_l.is_empty() && !is_chrome_pwa {
-            // Tier 7 (ONLY when `app_id` is completely missing): exact match against the trailing
-            // app-name segment of the window title (e.g. `"Document - LibreOffice Writer"`).
+        }
+    }
+
+    // Tier 7 (ONLY when Tiers 1–6 matched nothing — e.g. missing `app_id`, generic JVM/Python
+    // runtime classes like `java-lang-Thread`, or unmatched custom WM_CLASS): match against exact
+    // app name or title delimiter segment while excluding Chrome PWAs so browser tabs never hijack.
+    drop(consider);
+    if best.is_none() && !title_l.is_empty() {
+        for app in all_apps {
+            let is_chrome_pwa = app
+                .exec_args
+                .iter()
+                .any(|a| a.starts_with("--app-id=") || a.starts_with("--app="));
+            if is_chrome_pwa {
+                continue;
+            }
             let name_l = app.name.to_lowercase();
-            if name_l.len() >= 3 {
+            if name_l.len() < 3 {
+                continue;
+            }
+            let score = if title_l == name_l {
+                Some(60)
+            } else {
                 let trailing = title_l
                     .rsplit(['-', '—', '–', '|'])
                     .next()
                     .map(str::trim)
                     .unwrap_or("");
-                if trailing == name_l || title_l == name_l {
-                    consider(50, app);
+                if trailing == name_l {
+                    Some(52)
+                } else if id_l.is_empty() || generic_runtime_id {
+                    let leading = title_l
+                        .split(['-', '—', '–', '|'])
+                        .next()
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if leading == name_l { Some(48) } else { None }
+                } else {
+                    None
                 }
+            };
+            if let Some(s) = score
+                && best.is_none_or(|(best_s, _)| s > best_s)
+            {
+                best = Some((s, app));
             }
         }
     }
@@ -1588,6 +1647,11 @@ Categories=System;TerminalEmulator;
                 "com.blackmagicdesign.resolve",
             )
             .unwrap(),
+            parse_desktop_str(
+                "[Desktop Entry]\nType=Application\nName=BitChord\nExec=/opt/bitchord/bin/BitChord\nIcon=/opt/bitchord/lib/BitChord.png\n",
+                "bitchord-BitChord",
+            )
+            .unwrap(),
         ];
 
         // Chrome showing an Instagram/Files/Terminal tab must NEVER be hijacked by Instagram or Files!
@@ -1650,6 +1714,27 @@ Categories=System;TerminalEmulator;
                 .name,
             "Antigravity"
         );
+
+        // Generic JVM/jpackage runtime `app_id` (e.g. BitChord's `java-lang-Thread`) resolves
+        // cleanly by exact or delimited window title without allowing Chrome PWAs to hijack.
+        assert_eq!(
+            resolve_window_desktop_app(Some("java-lang-Thread"), Some("BitChord"), &apps)
+                .unwrap()
+                .icon
+                .as_deref(),
+            Some("/opt/bitchord/lib/BitChord.png")
+        );
+        assert_eq!(
+            resolve_window_desktop_app(
+                Some("java-lang-Thread"),
+                Some("It Depends — BitChord"),
+                &apps,
+            )
+            .unwrap()
+            .name,
+            "BitChord"
+        );
+        assert!(resolve_window_desktop_app(Some("java-lang-Thread"), Some("Instagram"), &apps).is_none());
 
         // Reverse-DNS icon names must NOT have their last segment stripped as a file extension
         assert_eq!(strip_image_ext("com.obsproject.Studio"), "com.obsproject.Studio");

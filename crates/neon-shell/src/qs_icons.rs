@@ -51,6 +51,11 @@ pub enum QsIconKind {
     BtKeyboard,
     BtGamepad,
     BtPhone,
+    Bell,
+    BellOff,
+    Close,
+    AlertTriangle,
+    Trash,
 }
 
 impl QsIconKind {
@@ -645,7 +650,101 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
             cr.line_to(14.0, 18.2);
             let _ = cr.stroke();
         }
+        QsIconKind::Bell => {
+            draw_bell_body(cr);
+        }
+        QsIconKind::BellOff => {
+            draw_bell_body(cr);
+            // Crisp diagonal slash with round caps
+            cr.set_line_width(2.2);
+            cr.new_path();
+            cr.move_to(3.4, 3.4);
+            cr.line_to(20.6, 20.6);
+            let _ = cr.stroke();
+        }
+        QsIconKind::Close => {
+            cr.set_line_width(2.4);
+            cr.new_path();
+            cr.move_to(6.2, 6.2);
+            cr.line_to(17.8, 17.8);
+            cr.move_to(17.8, 6.2);
+            cr.line_to(6.2, 17.8);
+            let _ = cr.stroke();
+        }
+        QsIconKind::AlertTriangle => {
+            cr.set_line_width(2.15);
+            cr.new_path();
+            cr.move_to(10.6, 4.0);
+            cr.curve_to(11.3, 2.8, 12.7, 2.8, 13.4, 4.0);
+            cr.line_to(20.8, 17.4);
+            cr.curve_to(21.5, 18.7, 20.6, 20.2, 19.1, 20.2);
+            cr.line_to(4.9, 20.2);
+            cr.curve_to(3.4, 20.2, 2.5, 18.7, 3.2, 17.4);
+            cr.close_path();
+            let _ = cr.stroke();
+
+            cr.set_line_width(2.15);
+            cr.new_path();
+            cr.move_to(12.0, 9.2);
+            cr.line_to(12.0, 13.6);
+            let _ = cr.stroke();
+
+            cr.new_path();
+            cr.arc(12.0, 16.8, 1.15, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        QsIconKind::Trash => {
+            cr.set_line_width(2.05);
+            cr.new_path();
+            // Top bar + lid handle
+            cr.move_to(3.8, 6.5);
+            cr.line_to(20.2, 6.5);
+            cr.move_to(9.2, 6.5);
+            cr.line_to(9.2, 4.4);
+            cr.curve_to(9.2, 3.6, 9.8, 3.2, 10.6, 3.2);
+            cr.line_to(13.4, 3.2);
+            cr.curve_to(14.2, 3.2, 14.8, 3.6, 14.8, 4.4);
+            cr.line_to(14.8, 6.5);
+            let _ = cr.stroke();
+
+            // Tapered bin body
+            cr.new_path();
+            cr.move_to(5.8, 6.5);
+            cr.line_to(6.8, 19.2);
+            cr.curve_to(6.9, 20.2, 7.6, 20.8, 8.6, 20.8);
+            cr.line_to(15.4, 20.8);
+            cr.curve_to(16.4, 20.8, 17.1, 20.2, 17.2, 19.2);
+            cr.line_to(18.2, 6.5);
+            let _ = cr.stroke();
+
+            // Two inner vertical slats
+            cr.set_line_width(1.85);
+            cr.new_path();
+            cr.move_to(10.0, 10.6);
+            cr.line_to(10.3, 16.8);
+            cr.move_to(14.0, 10.6);
+            cr.line_to(13.7, 16.8);
+            let _ = cr.stroke();
+        }
     }
+}
+
+fn draw_bell_body(cr: &cairo::Context) {
+    cr.set_line_width(2.1);
+    cr.new_path();
+    // Symmetrical Lucide bell dome + flared rim
+    cr.move_to(18.0, 9.2);
+    cr.arc_negative(12.0, 9.2, 6.0, 0.0, PI);
+    cr.curve_to(6.0, 14.4, 4.6, 16.0, 3.4, 17.0);
+    cr.line_to(20.6, 17.0);
+    cr.curve_to(19.4, 16.0, 18.0, 14.4, 18.0, 9.2);
+    cr.close_path();
+    let _ = cr.stroke();
+
+    // Clapper arc at bottom
+    cr.new_path();
+    cr.arc(12.0, 19.0, 2.2, 0.15 * PI, 0.85 * PI);
+    let _ = cr.stroke();
 }
 
 fn draw_speaker_body(cr: &cairo::Context) {
@@ -725,6 +824,11 @@ mod tests {
             QsIconKind::BtKeyboard,
             QsIconKind::BtGamepad,
             QsIconKind::BtPhone,
+            QsIconKind::Bell,
+            QsIconKind::BellOff,
+            QsIconKind::Close,
+            QsIconKind::AlertTriangle,
+            QsIconKind::Trash,
         ];
 
         for kind in icons {

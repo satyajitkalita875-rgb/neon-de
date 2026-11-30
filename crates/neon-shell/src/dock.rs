@@ -2043,12 +2043,10 @@ impl Dock {
                 let xy_fn = compute_screen_xy.clone();
                 btn.connect_clicked(move |_| {
                     let (x, y) = xy_fn();
-                    if item_c.item_is_menu
-                        && let Some(ref mpath) = item_c.menu_path
-                    {
+                    if let Some(ref mpath) = item_c.menu_path {
                         *pending.borrow_mut() = Some(PendingTrayMenu {
                             key: item_c.key.clone(),
-                            app_title: item_c.display_title().to_string(),
+                            app_title: item_c.menu_title().to_string(),
                             object_path: item_c.object_path.clone(),
                             anchor_x: x,
                         });
@@ -2083,7 +2081,7 @@ impl Dock {
                     if let Some(ref mpath) = item_c.menu_path {
                         *pending.borrow_mut() = Some(PendingTrayMenu {
                             key: item_c.key.clone(),
-                            app_title: item_c.display_title().to_string(),
+                            app_title: item_c.menu_title().to_string(),
                             object_path: item_c.object_path.clone(),
                             anchor_x: x,
                         });

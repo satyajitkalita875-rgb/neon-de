@@ -3085,8 +3085,10 @@ fn convert_dbus_menu(
         let lower = label.to_lowercase();
         let destructive = lower == "quit"
             || lower == "exit"
+            || lower == "end"
             || lower.starts_with("quit ")
-            || lower.starts_with("exit ");
+            || lower.starts_with("exit ")
+            || lower.starts_with("end ");
         let checked = entry.toggle_type.as_ref().map(|_| entry.toggle_state == 1);
         let radio = entry
             .toggle_type

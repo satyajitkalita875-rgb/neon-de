@@ -15,7 +15,7 @@ use std::{
 
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, Calendar, EventControllerKey,
-    GestureClick, Image, Label, Orientation, PolicyType, ScrolledWindow, gdk, glib, prelude::*,
+    GestureClick, Label, Orientation, PolicyType, ScrolledWindow, gdk, glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use neon_ipc::{EffectsInfo, IpcRequest, WindowInfo};
@@ -24,12 +24,13 @@ use neon_system::notifications::NotificationStore;
 use crate::{
     ipc_bridge::IpcCommandSender,
     notifications::{
-        NotificationOverlay, activate_notification, build_notification_icon, format_relative_time,
-        visible_notification_actions,
+        NotificationCardVariant, NotificationOverlay, activate_notification,
+        build_notification_card,
     },
+    qs_icons::{QsIconKind, QsVectorIcon},
 };
 
-const NC_WIDTH: i32 = 364;
+const NC_WIDTH: i32 = 348;
 
 type StateChangeListeners = Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>;
 type VoidCallback = Rc<RefCell<Option<Box<dyn Fn()>>>>;
@@ -52,9 +53,10 @@ pub struct NotificationCenterPanel {
     bottom_margin: Rc<Cell<i32>>,
     on_before_open: VoidCallback,
     on_state_listeners: StateChangeListeners,
+    weekday_label: Label,
     date_label: Label,
     dnd_btn: Button,
-    dnd_icon: Image,
+    dnd_icon: QsVectorIcon,
     dnd_label: Label,
     count_pill: Label,
     clear_btn: Button,
@@ -116,32 +118,44 @@ impl NotificationCenterPanel {
             window.set_keyboard_mode(KeyboardMode::None);
         }
 
-        let card = GtkBox::new(Orientation::Vertical, 12);
+        let card = GtkBox::new(Orientation::Vertical, 11);
         card.add_css_class("neon-nc-panel-card");
         card.set_size_request(NC_WIDTH, -1);
 
         // =========================================================================
-        // Header: Formatted Date + Do Not Disturb Toggle + Clear All
+        // Header: Editorial Weekday + Date Title + Supersampled Vector DND Pill
         // =========================================================================
         let header = GtkBox::new(Orientation::Horizontal, 8);
+        header.add_css_class("neon-nc-header");
         header.set_valign(Align::Center);
 
-        let date_label = Label::new(Some(&format_full_date_now()));
+        let date_col = GtkBox::new(Orientation::Vertical, 1);
+        date_col.set_hexpand(true);
+        date_col.set_valign(Align::Center);
+
+        let (wk_str, md_str) = format_header_date_parts();
+        let weekday_label = Label::new(Some(&wk_str));
+        weekday_label.add_css_class("neon-nc-weekday");
+        weekday_label.set_halign(Align::Start);
+
+        let date_label = Label::new(Some(&md_str));
         date_label.add_css_class("neon-nc-date-title");
         date_label.set_halign(Align::Start);
-        date_label.set_hexpand(true);
         date_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+        date_col.append(&weekday_label);
+        date_col.append(&date_label);
 
         let dnd_btn = Button::new();
         dnd_btn.add_css_class("neon-nc-dnd-btn");
+        dnd_btn.set_valign(Align::Center);
         dnd_btn.set_tooltip_text(Some("Do Not Disturb (Silence popups)"));
-        let dnd_inner = GtkBox::new(Orientation::Horizontal, 5);
+        let dnd_inner = GtkBox::new(Orientation::Horizontal, 6);
         dnd_inner.set_valign(Align::Center);
-        let dnd_icon = Image::from_icon_name("notifications-disabled-symbolic");
-        dnd_icon.set_pixel_size(14);
+        let dnd_icon = QsVectorIcon::new(QsIconKind::Bell, 14);
         let dnd_label = Label::new(Some("DND"));
-        dnd_label.add_css_class("neon-cc-small-lbl");
-        dnd_inner.append(&dnd_icon);
+        dnd_label.add_css_class("neon-nc-dnd-lbl");
+        dnd_inner.append(dnd_icon.widget());
         dnd_inner.append(&dnd_label);
         dnd_btn.set_child(Some(&dnd_inner));
         {
@@ -152,25 +166,14 @@ impl NotificationCenterPanel {
             });
         }
 
-        let clear_btn = Button::with_label("Clear All");
-        clear_btn.add_css_class("neon-cc-small-btn");
-        clear_btn.set_visible(false);
-        {
-            let store_c = Arc::clone(&store);
-            clear_btn.connect_clicked(move |_| {
-                store_c.clear_all();
-            });
-        }
-
-        header.append(&date_label);
+        header.append(&date_col);
         header.append(&dnd_btn);
-        header.append(&clear_btn);
         card.append(&header);
 
         // =========================================================================
         // Compact Liquid Glass Mini Calendar
         // =========================================================================
-        let cal_card = GtkBox::new(Orientation::Vertical, 4);
+        let cal_card = GtkBox::new(Orientation::Vertical, 2);
         cal_card.add_css_class("neon-nc-calendar-card");
         let calendar = Calendar::new();
         calendar.add_css_class("neon-nc-calendar");
@@ -183,27 +186,52 @@ impl NotificationCenterPanel {
         // =========================================================================
         // Notifications Section Header + Scrollable Clickable List / Empty State
         // =========================================================================
-        let notif_head = GtkBox::new(Orientation::Horizontal, 8);
+        let notif_head = GtkBox::new(Orientation::Horizontal, 7);
+        notif_head.add_css_class("neon-nc-section-head");
         notif_head.set_valign(Align::Center);
+
         let notif_title = Label::new(Some("Notifications"));
-        notif_title.add_css_class("neon-cc-title");
+        notif_title.add_css_class("neon-nc-section-title");
         notif_title.set_halign(Align::Start);
 
         let count_pill = Label::new(Some("0"));
         count_pill.add_css_class("neon-nc-count-pill");
+        count_pill.set_valign(Align::Center);
         count_pill.set_visible(false);
 
         let head_spacer = GtkBox::new(Orientation::Horizontal, 0);
         head_spacer.set_hexpand(true);
 
+        let clear_btn = Button::new();
+        clear_btn.add_css_class("neon-nc-clear-btn");
+        clear_btn.set_valign(Align::Center);
+        clear_btn.set_tooltip_text(Some("Clear all notifications"));
+        let clear_inner = GtkBox::new(Orientation::Horizontal, 5);
+        clear_inner.set_valign(Align::Center);
+        let clear_icon = QsVectorIcon::new(QsIconKind::Trash, 12);
+        let clear_lbl = Label::new(Some("Clear All"));
+        clear_lbl.add_css_class("neon-nc-clear-lbl");
+        clear_inner.append(clear_icon.widget());
+        clear_inner.append(&clear_lbl);
+        clear_btn.set_child(Some(&clear_inner));
+        clear_btn.set_visible(false);
+        {
+            let store_c = Arc::clone(&store);
+            clear_btn.connect_clicked(move |_| {
+                store_c.clear_all();
+            });
+        }
+
         notif_head.append(&notif_title);
         notif_head.append(&count_pill);
         notif_head.append(&head_spacer);
+        notif_head.append(&clear_btn);
         card.append(&notif_head);
 
         let list_box = GtkBox::new(Orientation::Vertical, 8);
+        list_box.add_css_class("neon-nc-list");
         let scroller = ScrolledWindow::builder()
-            .max_content_height(280)
+            .max_content_height(300)
             .propagate_natural_height(true)
             .hscrollbar_policy(PolicyType::Never)
             .vscrollbar_policy(PolicyType::Automatic)
@@ -216,14 +244,21 @@ impl NotificationCenterPanel {
         empty_box.add_css_class("neon-nc-empty");
         empty_box.set_halign(Align::Center);
         empty_box.set_valign(Align::Center);
-        let empty_icon = Image::from_icon_name("preferences-system-notifications-symbolic");
-        empty_icon.set_pixel_size(28);
-        empty_icon.add_css_class("neon-nc-empty-icon");
-        let empty_title = Label::new(Some("No Notifications"));
-        empty_title.add_css_class("neon-cc-title");
-        let empty_sub = Label::new(Some("You're all caught up"));
-        empty_sub.add_css_class("neon-cc-sub");
-        empty_box.append(&empty_icon);
+        let empty_badge = GtkBox::new(Orientation::Horizontal, 0);
+        empty_badge.add_css_class("neon-nc-empty-badge");
+        empty_badge.set_size_request(44, 44);
+        empty_badge.set_halign(Align::Center);
+        empty_badge.set_valign(Align::Center);
+        let empty_icon = QsVectorIcon::new(QsIconKind::Bell, 20);
+        empty_icon.widget().set_hexpand(true);
+        empty_icon.widget().set_vexpand(true);
+        empty_badge.append(empty_icon.widget());
+
+        let empty_title = Label::new(Some("All Caught Up"));
+        empty_title.add_css_class("neon-nc-empty-title");
+        let empty_sub = Label::new(Some("No new notifications"));
+        empty_sub.add_css_class("neon-nc-empty-sub");
+        empty_box.append(&empty_badge);
         empty_box.append(&empty_title);
         empty_box.append(&empty_sub);
         card.append(&empty_box);
@@ -246,6 +281,7 @@ impl NotificationCenterPanel {
             bottom_margin: Rc::new(Cell::new(82)),
             on_before_open: Rc::new(RefCell::new(None)),
             on_state_listeners: Rc::new(RefCell::new(Vec::new())),
+            weekday_label,
             date_label,
             dnd_btn,
             dnd_icon,
@@ -341,7 +377,9 @@ impl NotificationCenterPanel {
         self.is_open.set(true);
         self.notify_state_change(true);
 
-        self.date_label.set_text(&format_full_date_now());
+        let (wk_str, md_str) = format_header_date_parts();
+        self.weekday_label.set_text(&wk_str);
+        self.date_label.set_text(&md_str);
         if let Ok(now) = glib::DateTime::now_local() {
             self.calendar.select_day(&now);
         }
@@ -423,13 +461,11 @@ impl NotificationCenterPanel {
         let dnd = self.store.is_do_not_disturb();
         if dnd {
             self.dnd_btn.add_css_class("active");
-            self.dnd_icon
-                .set_icon_name(Some("notifications-disabled-symbolic"));
+            self.dnd_icon.set_kind(QsIconKind::BellOff);
             self.dnd_label.set_text("DND On");
         } else {
             self.dnd_btn.remove_css_class("active");
-            self.dnd_icon
-                .set_icon_name(Some("preferences-system-notifications-symbolic"));
+            self.dnd_icon.set_kind(QsIconKind::Bell);
             self.dnd_label.set_text("DND");
         }
 
@@ -452,109 +488,51 @@ impl NotificationCenterPanel {
         self.empty_box.set_visible(count == 0);
 
         for item in history {
-            let row_card = GtkBox::new(Orientation::Vertical, 6);
-            row_card.add_css_class("neon-nc-item");
+            let id = item.id;
+            let item_act = item.clone();
+            let store_act = Arc::clone(&self.store);
+            let wins_act = Rc::clone(&self.windows);
+            let ipc_act = self.ipc.clone();
+            let nc_act = self.clone();
 
-            // Top meta line: App icon + app name + relative timestamp + dismiss ×
-            let meta = GtkBox::new(Orientation::Horizontal, 7);
-            meta.set_valign(Align::Center);
-            let icon = build_notification_icon(&item, 18);
-            let app_lbl = Label::new(Some(if item.app_name.is_empty() {
-                "System"
-            } else {
-                &item.app_name
-            }));
-            app_lbl.add_css_class("neon-qs-muted");
-            app_lbl.set_hexpand(true);
-            app_lbl.set_halign(Align::Start);
-            app_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            let card_slot: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
+            let card_slot_dis = Rc::clone(&card_slot);
+            let store_dis = Arc::clone(&self.store);
+            let nc_dis = self.clone();
+            let motion_on = self.motion_enabled.get();
 
-            let time_lbl = Label::new(Some(&format_relative_time(item.received_unix_secs)));
-            time_lbl.add_css_class("neon-nc-time");
-
-            let dismiss_btn = Button::with_label("×");
-            dismiss_btn.add_css_class("neon-close-button");
-            {
-                let store_c = Arc::clone(&self.store);
-                let nc = self.clone();
-                let id = item.id;
-                dismiss_btn.connect_clicked(move |_| {
-                    store_c.dismiss(id, 2);
-                    nc.refresh_notifications();
-                });
-            }
-
-            meta.append(&icon);
-            meta.append(&app_lbl);
-            meta.append(&time_lbl);
-            meta.append(&dismiss_btn);
-            row_card.append(&meta);
-
-            // Clickable notification body button -> invokes D-Bus ActionInvoked + FocusWindow
-            let body_btn = Button::new();
-            body_btn.add_css_class("neon-nc-item-body-btn");
-            let col = GtkBox::new(Orientation::Vertical, 2);
-            let sum_lbl = Label::new(Some(&item.summary));
-            sum_lbl.add_css_class("neon-qs-title");
-            sum_lbl.set_halign(Align::Start);
-            sum_lbl.set_xalign(0.0);
-            sum_lbl.set_wrap(true);
-            sum_lbl.set_max_width_chars(38);
-            col.append(&sum_lbl);
-
-            if !item.body.is_empty() {
-                let body_lbl = Label::new(Some(&item.body));
-                body_lbl.add_css_class("neon-qs-muted");
-                body_lbl.set_halign(Align::Start);
-                body_lbl.set_xalign(0.0);
-                body_lbl.set_wrap(true);
-                body_lbl.set_max_width_chars(42);
-                body_lbl.set_lines(3);
-                body_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                col.append(&body_lbl);
-            }
-            body_btn.set_child(Some(&col));
-            {
-                let item_c = item.clone();
-                let store_c = Arc::clone(&self.store);
-                let wins = Rc::clone(&self.windows);
-                let ipc = self.ipc.clone();
-                let nc = self.clone();
-                body_btn.connect_clicked(move |_| {
-                    activate_notification(&item_c, None, &store_c, &wins.borrow(), &ipc);
-                    nc.close();
-                });
-            }
-            row_card.append(&body_btn);
-
-            let actions = visible_notification_actions(&item.actions);
-            if !actions.is_empty() {
-                let act_row = GtkBox::new(Orientation::Horizontal, 6);
-                act_row.add_css_class("neon-toast-actions-row");
-                for act in actions {
-                    let abtn = Button::with_label(&act.label);
-                    abtn.add_css_class("neon-notif-action-btn");
-                    let item_c = item.clone();
-                    let key_c = act.key.clone();
-                    let store_c = Arc::clone(&self.store);
-                    let wins = Rc::clone(&self.windows);
-                    let ipc = self.ipc.clone();
-                    let nc = self.clone();
-                    abtn.connect_clicked(move |_| {
-                        activate_notification(
-                            &item_c,
-                            Some(&key_c),
-                            &store_c,
-                            &wins.borrow(),
-                            &ipc,
-                        );
-                        nc.close();
-                    });
-                    act_row.append(&abtn);
-                }
-                row_card.append(&act_row);
-            }
-
+            let row_card = build_notification_card(
+                &item,
+                NotificationCardVariant::Panel,
+                move |action_key| {
+                    activate_notification(
+                        &item_act,
+                        action_key.as_deref(),
+                        &store_act,
+                        &wins_act.borrow(),
+                        &ipc_act,
+                    );
+                    nc_act.close();
+                },
+                move || {
+                    if motion_on
+                        && let Some(card) = card_slot_dis.borrow().as_ref()
+                        && !card.has_css_class("nc-item-exit")
+                    {
+                        card.add_css_class("nc-item-exit");
+                        let st = Arc::clone(&store_dis);
+                        let nc_c = nc_dis.clone();
+                        glib::timeout_add_local_once(Duration::from_millis(180), move || {
+                            st.dismiss(id, 2);
+                            nc_c.refresh_notifications();
+                        });
+                        return;
+                    }
+                    store_dis.dismiss(id, 2);
+                    nc_dis.refresh_notifications();
+                },
+            );
+            *card_slot.borrow_mut() = Some(row_card.clone());
             self.list_box.append(&row_card);
         }
     }
@@ -566,10 +544,13 @@ impl NotificationCenterPanel {
     }
 }
 
-fn format_full_date_now() -> String {
+fn format_header_date_parts() -> (String, String) {
     glib::DateTime::now_local()
         .ok()
-        .and_then(|dt| dt.format("%A, %b %-d").ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "Today".to_string())
+        .and_then(|dt| {
+            let weekday = dt.format("%A").ok()?.to_string().to_uppercase();
+            let month_day = dt.format("%B %-d").ok()?.to_string();
+            Some((weekday, month_day))
+        })
+        .unwrap_or_else(|| ("TODAY".to_string(), "Calendar".to_string()))
 }

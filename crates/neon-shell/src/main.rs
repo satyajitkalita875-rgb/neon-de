@@ -105,6 +105,10 @@ struct Cli {
     #[arg(long, hide = true, default_value_t = false)]
     open_notifications: bool,
 
+    /// Push sample floating notification popup toasts on startup (for UI verification).
+    #[arg(long, hide = true, default_value_t = false)]
+    open_toasts_test: bool,
+
     /// Force Combined Bottom Taskbar + Dynamic Island mode (for automated UI verification).
     #[arg(long, hide = true, default_value_t = false)]
     force_combined_mode: bool,
@@ -140,6 +144,7 @@ fn main() {
     let open_ctx_on_start = cli.open_context_menu.clone();
     let open_polkit_on_start = cli.open_polkit_test;
     let open_notif_on_start = cli.open_notifications;
+    let open_toasts_on_start = cli.open_toasts_test;
     let force_combined_mode = cli.force_combined_mode;
     let open_island_on_start = cli.open_island_test.clone();
     let open_dock_preview_on_start = cli.open_dock_preview_test;
@@ -302,6 +307,47 @@ fn main() {
                     false,
                 );
                 nc_open.open();
+            });
+        }
+        if open_toasts_on_start {
+            let st_toast = Arc::clone(&notif_store);
+            glib::timeout_add_local_once(Duration::from_millis(750), move || {
+                st_toast.push_with_meta(
+                    0,
+                    "Google Chrome".into(),
+                    "google-chrome".into(),
+                    "ChatGPT response ready".into(),
+                    "Finished generating implementation notes for NEON DE.".into(),
+                    NotificationUrgency::Normal,
+                    24000,
+                    vec![
+                        NotificationAction {
+                            key: "open_tab".into(),
+                            label: "Open Tab".into(),
+                        },
+                        NotificationAction {
+                            key: "mute".into(),
+                            label: "Mute".into(),
+                        },
+                    ],
+                    Some("google-chrome".into()),
+                    false,
+                );
+                st_toast.push_with_meta(
+                    0,
+                    "Power Manager".into(),
+                    "".into(),
+                    "Battery critically low (5%)".into(),
+                    "Plug in your charger now to avoid losing unsaved work.".into(),
+                    NotificationUrgency::Critical,
+                    28000,
+                    vec![NotificationAction {
+                        key: "power_saver".into(),
+                        label: "Power Saver".into(),
+                    }],
+                    None,
+                    false,
+                );
             });
         }
         if let Some(ref isl_mode) = open_island_on_start {
