@@ -29,6 +29,7 @@ pub struct LoadedCursor {
 /// Manages loaded XCursor theme bitmaps with lazy per-scale caching per [`CursorIcon`].
 #[derive(Debug)]
 pub struct CursorCache {
+    requested_theme: String,
     theme_name: String,
     theme: Option<CursorTheme>,
     size: u32,
@@ -51,10 +52,16 @@ impl CursorCache {
 
     pub fn load_with(preferred_theme: &str, size: u32) -> Self {
         let size = size.clamp(16, 48);
-        let (chosen_name, chosen_theme) = resolve_cursor_theme(preferred_theme, size);
+        let desired = if preferred_theme.trim().is_empty() {
+            "macOS"
+        } else {
+            preferred_theme.trim()
+        };
+        let (chosen_name, chosen_theme) = resolve_cursor_theme(desired, size);
 
         let fallback = build_fallback_macos_cursor();
         let mut cache = Self {
+            requested_theme: desired.to_string(),
             theme_name: chosen_name,
             theme: chosen_theme,
             size,
@@ -73,10 +80,11 @@ impl CursorCache {
         } else {
             preferred_theme.trim()
         };
-        if self.theme_name == desired && self.size == clamped {
+        if self.requested_theme == desired && self.size == clamped {
             return;
         }
         let (chosen_name, chosen_theme) = resolve_cursor_theme(desired, clamped);
+        self.requested_theme = desired.to_string();
         self.theme_name = chosen_name;
         self.theme = chosen_theme;
         self.size = clamped;
@@ -318,5 +326,22 @@ mod tests {
         assert!(cur.hotspot.0 >= 0.0 && cur.hotspot.1 >= 0.0);
         let ptr = cache.get_named_scaled(CursorIcon::Pointer, 1.0);
         assert!(ptr.hotspot.0 >= 0.0 && ptr.hotspot.1 >= 0.0);
+    }
+
+    #[test]
+    fn cursor_cache_switches_requested_theme_and_size_live() {
+        let mut cache = CursorCache::load_with("macOS", 20);
+        assert_eq!(cache.requested_theme, "macOS");
+        assert_eq!(cache.size, 20);
+
+        cache.set_theme_and_size("Bibata-Modern-Ice", 24);
+        assert_eq!(cache.requested_theme, "Bibata-Modern-Ice");
+        assert_eq!(cache.size, 24);
+        let _ = cache.get_named_scaled(CursorIcon::Default, 1.0);
+
+        cache.set_theme_and_size("Adwaita", 32);
+        assert_eq!(cache.requested_theme, "Adwaita");
+        assert_eq!(cache.size, 32);
+        let _ = cache.get_named_scaled(CursorIcon::Pointer, 1.0);
     }
 }

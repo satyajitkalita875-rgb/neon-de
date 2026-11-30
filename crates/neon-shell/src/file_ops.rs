@@ -3,12 +3,127 @@
 //! and Get Info / Properties) shared across NEON DE context menus and the Desktop icons layer.
 
 use std::{
+    collections::BTreeMap,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::UNIX_EPOCH,
 };
+
+/// Authentic macOS Finder color tag palette `(name, css_class, hex_color)`.
+pub const FINDER_TAG_COLORS: [(&str, &str, &str); 7] = [
+    ("Red", "tag-red", "#FF453A"),
+    ("Orange", "tag-orange", "#FF9F0A"),
+    ("Yellow", "tag-yellow", "#FFD60A"),
+    ("Green", "tag-green", "#30D158"),
+    ("Blue", "tag-blue", "#0A84FF"),
+    ("Purple", "tag-purple", "#BF5AF2"),
+    ("Gray", "tag-gray", "#8E8E93"),
+];
+
+pub fn file_tags_store_path() -> PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("neon-de/file-tags.json")
+}
+
+fn load_file_tags_map_from(store_path: &Path) -> BTreeMap<String, Vec<String>> {
+    fs::read_to_string(store_path)
+        .ok()
+        .and_then(|txt| serde_json::from_str::<BTreeMap<String, Vec<String>>>(&txt).ok())
+        .unwrap_or_default()
+}
+
+fn save_file_tags_map_to(
+    store_path: &Path,
+    map: &BTreeMap<String, Vec<String>>,
+) -> Result<(), String> {
+    if let Some(parent) = store_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    let tmp = store_path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, store_path).map_err(|e| e.to_string())
+}
+
+/// Returns the persisted Finder-style color tag names attached to `path`.
+pub fn get_file_tags(path: &Path) -> Vec<String> {
+    let key = path.to_string_lossy().into_owned();
+    load_file_tags_map_from(&file_tags_store_path())
+        .remove(&key)
+        .unwrap_or_default()
+}
+
+/// Toggles `tag_name` on `path` in the persistent tag store and returns the updated tags list.
+pub fn toggle_file_tag(path: &Path, tag_name: &str) -> Result<Vec<String>, String> {
+    toggle_file_tag_in_store(&file_tags_store_path(), path, tag_name)
+}
+
+fn toggle_file_tag_in_store(
+    store_path: &Path,
+    path: &Path,
+    tag_name: &str,
+) -> Result<Vec<String>, String> {
+    let mut map = load_file_tags_map_from(store_path);
+    let key = path.to_string_lossy().into_owned();
+    let entry = map.entry(key.clone()).or_default();
+    if let Some(pos) = entry.iter().position(|t| t.eq_ignore_ascii_case(tag_name)) {
+        entry.remove(pos);
+    } else {
+        entry.push(tag_name.to_string());
+    }
+    let updated = entry.clone();
+    if updated.is_empty() {
+        map.remove(&key);
+    }
+    save_file_tags_map_to(store_path, &map)?;
+    Ok(updated)
+}
+
+/// Creates a macOS-style symbolic link alias (`"<name> alias"`) beside `path`.
+pub fn make_alias(path: &Path) -> Result<PathBuf, String> {
+    if !path.exists() {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Cannot determine parent directory".to_string())?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| "Invalid file name".to_string())?
+        .to_string_lossy();
+    let (stem, ext) = if path.is_dir() {
+        (file_name.as_ref(), "")
+    } else {
+        split_stem_ext(&file_name)
+    };
+    let mut idx = 0usize;
+    let alias_path = loop {
+        let candidate_name = if idx == 0 {
+            if ext.is_empty() {
+                format!("{stem} alias")
+            } else {
+                format!("{stem} alias.{ext}")
+            }
+        } else if ext.is_empty() {
+            format!("{stem} alias {idx}")
+        } else {
+            format!("{stem} alias {idx}.{ext}")
+        };
+        let cand = parent.join(candidate_name);
+        if !cand.exists() && fs::symlink_metadata(&cand).is_err() {
+            break cand;
+        }
+        idx += 1;
+    };
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    std::os::unix::fs::symlink(canonical, &alias_path).map_err(|e| e.to_string())?;
+    Ok(alias_path)
+}
 
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, Entry, EventControllerKey,
@@ -1176,6 +1291,18 @@ mod tests {
         let stats = compute_path_stats(&folder).unwrap();
         assert!(stats.is_dir);
         assert_eq!(stats.item_count, Some(1));
+
+        let alias = make_alias(&folder).unwrap();
+        assert_eq!(alias.file_name().unwrap(), "Projects alias");
+        assert!(fs::symlink_metadata(&alias).unwrap().file_type().is_symlink());
+
+        let tag_store = base.join("tags.json");
+        let t1 = toggle_file_tag_in_store(&tag_store, &folder, "Red").unwrap();
+        assert_eq!(t1, vec!["Red".to_string()]);
+        let t2 = toggle_file_tag_in_store(&tag_store, &folder, "Blue").unwrap();
+        assert_eq!(t2, vec!["Red".to_string(), "Blue".to_string()]);
+        let t3 = toggle_file_tag_in_store(&tag_store, &folder, "Red").unwrap();
+        assert_eq!(t3, vec!["Blue".to_string()]);
 
         let _ = fs::remove_dir_all(&base);
     }

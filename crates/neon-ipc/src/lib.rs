@@ -224,7 +224,9 @@ impl Default for EffectsInfo {
 /// Appearance & effects payload revision emitted by current `neon-compositor` builds.
 /// Older pre-restart compositors omit or emit a lower revision, allowing `neon-shell`
 /// to gracefully overlay newly added shell preferences from XDG config until next login.
-pub const APPEARANCE_PROTOCOL_REV: u32 = 9;
+/// Monotonic capability revision for `AppearanceInfo` / compositor IPC features.
+/// `rev >= 10` guarantees native compositor input injection & exact window move/resize IPC.
+pub const APPEARANCE_PROTOCOL_REV: u32 = 11;
 
 /// Screen-space Liquid Glass region reported by `neon-shell` for `neon-dynamic-island`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -342,6 +344,8 @@ pub struct AppearanceInfo {
     #[serde(default = "default_blur_strength")]
     pub blur_strength: f32,
     #[serde(default)]
+    pub icon_theme: Option<String>,
+    #[serde(default)]
     pub cursor_theme: Option<String>,
     #[serde(default)]
     pub cursor_size: Option<u32>,
@@ -381,6 +385,7 @@ impl Default for AppearanceInfo {
             wallpaper: None,
             reduce_blur: false,
             blur_strength: 1.0,
+            icon_theme: Some("WhiteSur".into()),
             cursor_theme: Some("macOS".into()),
             cursor_size: Some(20),
         }
@@ -420,6 +425,7 @@ pub struct AppearanceUpdate {
     pub wallpaper: Option<String>,
     pub reduce_blur: Option<bool>,
     pub blur_strength: Option<f32>,
+    pub icon_theme: Option<String>,
     pub cursor_theme: Option<String>,
     pub cursor_size: Option<u32>,
 }
@@ -457,6 +463,7 @@ impl From<AppearanceUpdate> for IpcRequest {
             wallpaper: u.wallpaper,
             reduce_blur: u.reduce_blur,
             blur_strength: u.blur_strength,
+            icon_theme: u.icon_theme,
             cursor_theme: u.cursor_theme,
             cursor_size: u.cursor_size,
         }
@@ -605,6 +612,48 @@ pub enum IpcRequest {
         #[serde(default)]
         window_id: Option<u64>,
     },
+    /// Moves and/or resizes a window to exact logical coordinates/dimensions (floating it if needed).
+    MoveResizeWindow {
+        window_id: u64,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        width: Option<i32>,
+        #[serde(default)]
+        height: Option<i32>,
+    },
+    /// Returns live cursor logical coordinates, focused window ID, and hovered window ID.
+    GetPointer,
+    /// Injects an absolute pointer motion event in logical desktop coordinates.
+    InjectPointerMove {
+        x: f64,
+        y: f64,
+    },
+    /// Injects a Linux evdev mouse button press or release (optional move to `(x, y)` first).
+    InjectPointerButton {
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
+        button: u32,
+        pressed: bool,
+    },
+    /// Injects horizontal/vertical pointer scroll wheel deltas (optional move to `(x, y)` first).
+    InjectPointerScroll {
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
+        dx: f64,
+        dy: f64,
+    },
+    /// Injects an XKB keycode (`evdev + 8`) key press or release into the active compositor seat.
+    InjectKey {
+        keycode: u32,
+        pressed: bool,
+    },
     MoveWindowToOutput {
         window_id: u64,
         output_name: String,
@@ -740,6 +789,8 @@ pub enum IpcRequest {
         #[serde(default)]
         blur_strength: Option<f32>,
         #[serde(default)]
+        icon_theme: Option<String>,
+        #[serde(default)]
         cursor_theme: Option<String>,
         #[serde(default)]
         cursor_size: Option<u32>,
@@ -809,6 +860,12 @@ pub enum IpcPayload {
     WindowBehavior { behavior: WindowBehaviorInfo },
     Screenshot { path: String },
     ScreencastTarget { target: ScreencastTarget },
+    Pointer {
+        x: f64,
+        y: f64,
+        focused_window_id: Option<u64>,
+        window_under_id: Option<u64>,
+    },
 }
 
 /// Active live capture target for PipeWire / `zwlr_screencopy_manager_v1` DMA-BUF screencasts.

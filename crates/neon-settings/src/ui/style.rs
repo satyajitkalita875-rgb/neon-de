@@ -797,12 +797,38 @@ button.search-hit-btn:hover {{
     color: #FF6961;
 }}
 
-popover > contents {{
+popover > contents,
+popover.menu > contents {{
     background-color: {card_bg};
     color: {fg};
-    border: 1px solid {card_border};
-    border-radius: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    border: 1px solid {btn_border};
+    border-radius: 10px;
+    padding: 5px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.10), inset 0 1px 0 {btn_top_hl};
+}}
+
+popover.menu modelbutton,
+popover listview > row {{
+    border-radius: 5px;
+    min-height: 22px;
+    padding: 2px 10px;
+    font-size: 13px;
+    font-weight: 450;
+    color: {fg};
+    background-color: transparent;
+}}
+
+popover.menu modelbutton:hover,
+popover listview > row:hover,
+popover listview > row:selected {{
+    background-color: {accent};
+    color: #FFFFFF;
+}}
+
+popover.menu separator {{
+    min-height: 1px;
+    margin: 4px 10px;
+    background-color: {row_sep};
 }}
 
 .monitor-canvas {{

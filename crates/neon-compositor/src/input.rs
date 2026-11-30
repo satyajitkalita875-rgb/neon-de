@@ -107,10 +107,42 @@ pub fn process_input_event<B: InputBackend>(state: &mut NeonState, event: InputE
 }
 
 fn handle_keyboard<B: InputBackend>(state: &mut NeonState, event: B::KeyboardKeyEvent) {
+    handle_keyboard_raw(
+        state,
+        event.key_code(),
+        event.state(),
+        Event::time_msec(&event),
+    );
+}
+
+/// Injects an XKB keycode (`evdev + 8`) press or release directly into NEON DE's active seat.
+///
+/// Honors compositor shortcuts and forwards keys to the active Wayland / XWayland / layer-shell
+/// keyboard focus cleanly. Callers must enforce lock-screen policy before calling.
+pub fn inject_key(state: &mut NeonState, xkb_keycode: u32, pressed: bool) {
+    let time = state.now_duration().as_millis() as u32;
+    let key_state = if pressed {
+        KeyState::Pressed
+    } else {
+        KeyState::Released
+    };
+    handle_keyboard_raw(
+        state,
+        smithay::input::keyboard::Keycode::new(xkb_keycode),
+        key_state,
+        time,
+    );
+    state.needs_redraw = true;
+    let _ = state.display_handle.flush_clients();
+}
+
+fn handle_keyboard_raw(
+    state: &mut NeonState,
+    keycode: smithay::input::keyboard::Keycode,
+    key_state: KeyState,
+    time: u32,
+) {
     let serial = SERIAL_COUNTER.next_serial();
-    let time = Event::time_msec(&event);
-    let keycode = event.key_code();
-    let key_state = event.state();
 
     let Some(keyboard) = state.seat.get_keyboard() else {
         return;
@@ -603,14 +635,94 @@ fn handle_touch_pointer<B: InputBackend, E: AbsolutePositionEvent<B>>(
     }
 }
 
+/// Injects an absolute logical pointer move and flushes Wayland clients immediately.
+pub fn inject_pointer_move(state: &mut NeonState, x: f64, y: f64) -> (f64, f64) {
+    let pos = state.clamp_pointer_location((x, y).into());
+    let time = state.now_duration().as_millis() as u32;
+    apply_pointer_motion_at(state, pos, time);
+    let _ = state.display_handle.flush_clients();
+    (state.pointer_location.x, state.pointer_location.y)
+}
+
+/// Injects a Linux evdev mouse button press or release (optionally moving to `(x, y)` first).
+pub fn inject_pointer_button(
+    state: &mut NeonState,
+    x: Option<f64>,
+    y: Option<f64>,
+    button: u32,
+    pressed: bool,
+) -> (f64, f64) {
+    let time = state.now_duration().as_millis() as u32;
+    if let (Some(px), Some(py)) = (x, y) {
+        let pos = state.clamp_pointer_location((px, py).into());
+        apply_pointer_motion_at(state, pos, time);
+    }
+    let button_state = if pressed {
+        ButtonState::Pressed
+    } else {
+        ButtonState::Released
+    };
+    handle_pointer_button_raw(state, button, button_state, time);
+    state.needs_redraw = true;
+    let _ = state.display_handle.flush_clients();
+    (state.pointer_location.x, state.pointer_location.y)
+}
+
+/// Injects pointer scroll wheel deltas (optionally moving to `(x, y)` first).
+pub fn inject_pointer_scroll(
+    state: &mut NeonState,
+    x: Option<f64>,
+    y: Option<f64>,
+    dx: f64,
+    dy: f64,
+) -> (f64, f64) {
+    let time = state.now_duration().as_millis() as u32;
+    if let (Some(px), Some(py)) = (x, y) {
+        let pos = state.clamp_pointer_location((px, py).into());
+        apply_pointer_motion_at(state, pos, time);
+    }
+    let mut frame = AxisFrame::new(time).source(AxisSource::Wheel);
+    if dx.abs() > 1e-4 {
+        let clamped_x = dx.clamp(-2400.0, 2400.0);
+        frame = frame
+            .value(Axis::Horizontal, clamped_x)
+            .v120(Axis::Horizontal, (clamped_x / 15.0 * 120.0).round() as i32);
+    }
+    if dy.abs() > 1e-4 {
+        let clamped_y = dy.clamp(-2400.0, 2400.0);
+        frame = frame
+            .value(Axis::Vertical, clamped_y)
+            .v120(Axis::Vertical, (clamped_y / 15.0 * 120.0).round() as i32);
+    }
+    if let Some(pointer) = state.seat.get_pointer() {
+        pointer.axis(state, frame);
+        pointer.frame(state);
+    }
+    state.needs_redraw = true;
+    let _ = state.display_handle.flush_clients();
+    (state.pointer_location.x, state.pointer_location.y)
+}
+
 fn handle_pointer_button<B: InputBackend>(state: &mut NeonState, event: B::PointerButtonEvent) {
+    handle_pointer_button_raw(
+        state,
+        event.button_code(),
+        event.state(),
+        event.time_msec(),
+    );
+}
+
+fn handle_pointer_button_raw(
+    state: &mut NeonState,
+    button: u32,
+    button_state: ButtonState,
+    time_msec: u32,
+) {
     let Some(pointer) = state.seat.get_pointer() else {
         return;
     };
 
     let serial = SERIAL_COUNTER.next_serial();
-    let button = event.button_code();
-    let button_state = event.state();
 
     if !state.is_locked() && button_state == ButtonState::Pressed && !pointer.is_grabbed() {
         let pos = state.pointer_location;
@@ -626,7 +738,7 @@ fn handle_pointer_button<B: InputBackend>(state: &mut NeonState, event: B::Point
                 &MotionEvent {
                     location: pos,
                     serial: SERIAL_COUNTER.next_serial(),
-                    time: event.time_msec(),
+                    time: time_msec,
                 },
             );
             pointer.frame(state);
@@ -1029,7 +1141,7 @@ fn handle_pointer_button<B: InputBackend>(state: &mut NeonState, event: B::Point
             button,
             state: button_state,
             serial,
-            time: event.time_msec(),
+            time: time_msec,
         },
     );
     pointer.frame(state);

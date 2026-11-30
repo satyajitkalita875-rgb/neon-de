@@ -1180,19 +1180,23 @@ impl NeonState {
         rect
     }
 
-    /// Returns `true` when any visible window on the active workspace is in fullscreen mode
-    /// and the App Drawer (Overview) is closed.
+    /// Returns `true` when the topmost visible window on the active workspace is in fullscreen
+    /// mode and the App Drawer (Overview) is closed.
+    ///
+    /// Checking the topmost visible window ensures that focusing/raising a regular or maximized
+    /// app on top of a background fullscreen window never disables the Dock, Top Bar, or edge
+    /// reveal sensors.
     pub fn has_visible_fullscreen_window(&self) -> bool {
         if self.overview_open {
             return false;
         }
         let active_ws = self.wm.active_workspace_id();
-        self.space.elements().any(|w| {
-            window_id(w)
-                .and_then(|id| self.wm.get(id))
-                .map(|rec| rec.is_visible_on(active_ws) && rec.mode.is_fullscreen())
-                .unwrap_or(false)
-        })
+        self.space
+            .elements()
+            .rev()
+            .filter_map(|w| window_id(w).and_then(|id| self.wm.get(id)))
+            .find(|rec| rec.is_visible_on(active_ws))
+            .is_some_and(|rec| rec.mode.is_fullscreen())
     }
 
     /// Moves or maps `window` to `loc` in `self.space` WITHOUT disturbing existing window Z-order.
@@ -2556,6 +2560,71 @@ impl NeonState {
         true
     }
 
+    /// Moves and/or resizes a managed window to exact logical coordinates & dimensions,
+    /// transitioning maximized/snapped/tiled windows cleanly to floating mode when needed.
+    pub fn move_resize_window_by_id(
+        &mut self,
+        id: WindowId,
+        x: Option<i32>,
+        y: Option<i32>,
+        width: Option<i32>,
+        height: Option<i32>,
+    ) -> bool {
+        let Some(rec) = self.wm.get(id).cloned() else {
+            return false;
+        };
+        if !rec.mode.is_floating() && !self.set_floating_window_by_id(id) {
+            return false;
+        }
+        let Some(updated) = self.wm.get(id).cloned() else {
+            return false;
+        };
+        let target_x = x.unwrap_or(updated.current_geometry.loc.x);
+        let target_y = y.unwrap_or(updated.current_geometry.loc.y);
+        let target_w = width
+            .unwrap_or(updated.current_geometry.size.w)
+            .clamp(120, 7680);
+        let target_h = height
+            .unwrap_or(updated.current_geometry.size.h)
+            .clamp(80, 4320);
+
+        let target_loc: Point<i32, Logical> = (target_x, target_y).into();
+        let target_size: Size<i32, Logical> = (target_w, target_h).into();
+        let size_changed =
+            target_w != updated.current_geometry.size.w || target_h != updated.current_geometry.size.h;
+
+        if let Some(win_rec) = self.wm.get_mut(id) {
+            let wm_rect = neon_window_manager::geometry::Rect::new(
+                to_wm_point(target_loc),
+                to_wm_size(target_size),
+            );
+            win_rec.current_geometry = wm_rect;
+            win_rec.floating_geometry = wm_rect;
+        }
+
+        if let Some(window) = self.find_window_by_id(id) {
+            if size_changed {
+                self.begin_geometry_transition(id, Some(to_wm_size(target_size)));
+            }
+            if let Some(toplevel) = window.toplevel() {
+                if size_changed {
+                    toplevel.with_pending_state(|s| {
+                        s.size = Some(target_size);
+                    });
+                    toplevel.send_pending_configure();
+                }
+            } else if let Some(x11) = window.x11_surface() {
+                let _ = x11.configure(Rectangle::new(target_loc, target_size));
+            }
+            if updated.is_visible_on(self.wm.active_workspace_id()) {
+                self.map_preserving_z_order(window, target_loc);
+            }
+        }
+        self.needs_redraw = true;
+        let _ = self.display_handle.flush_clients();
+        true
+    }
+
     pub fn move_window_to_output_by_name(&mut self, id: WindowId, output_name: &str) -> bool {
         let Some(out) = self
             .output_manager
@@ -3037,6 +3106,13 @@ impl NeonState {
         if let Some(x_display) = self.xwayland_display {
             cmd.env("DISPLAY", format!(":{x_display}"));
         }
+        if !self.config.appearance.cursor_theme.trim().is_empty() {
+            cmd.env("XCURSOR_THEME", &self.config.appearance.cursor_theme);
+        }
+        cmd.env(
+            "XCURSOR_SIZE",
+            self.config.appearance.cursor_size.clamp(16, 48).to_string(),
+        );
 
         match cmd.spawn() {
             Ok(child) => {

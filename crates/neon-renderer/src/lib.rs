@@ -15,7 +15,7 @@ pub use backdrop_blur::DynamicIslandGlassRect;
 
 use std::{
     collections::{HashMap, HashSet},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use neon_scene::{BorderStyle, NodeContent, SceneGraph, SceneLayer, ShadowStyle, TitlebarStyle};
@@ -266,6 +266,7 @@ pub struct NeonRenderer {
     last_blur_tex_commit: CommitCounter,
     chrome_blur_commit: CommitCounter,
     last_chrome_blur_tex_commit: CommitCounter,
+    last_chrome_overview_state: bool,
     closing_ghosts: Vec<ClosingGhost>,
     pub(crate) screencopy_offscreen: Option<(Size<i32, BufferCoord>, GlesTexture)>,
 }
@@ -317,6 +318,7 @@ impl NeonRenderer {
             last_blur_tex_commit: CommitCounter::default(),
             chrome_blur_commit: CommitCounter::default(),
             last_chrome_blur_tex_commit: CommitCounter::default(),
+            last_chrome_overview_state: false,
             closing_ghosts: Vec::new(),
             screencopy_offscreen: None,
         }
@@ -874,7 +876,7 @@ impl NeonRenderer {
                 if let Some(geo) = layer_map.layer_geometry(layer) {
                     match layer.namespace() {
                         "neon-context-submenu" => {
-                            blur_ov.insert(0, (layer.clone(), geo, 13.0_f32, 22i32));
+                            blur_ov.insert(0, (layer.clone(), geo, 10.0_f32, 22i32));
                         }
                         "neon-context-menu" => {
                             let idx = usize::from(
@@ -882,7 +884,7 @@ impl NeonRenderer {
                                     .first()
                                     .is_some_and(|(l, _, _, _)| l.namespace() == "neon-context-submenu"),
                             );
-                            blur_ov.insert(idx, (layer.clone(), geo, 13.0_f32, 22i32));
+                            blur_ov.insert(idx, (layer.clone(), geo, 10.0_f32, 22i32));
                         }
                         "neon-quick-settings" | "neon-notification-center" => {
                             blur_ov.push((layer.clone(), geo, 24.0_f32, 0i32));
@@ -911,7 +913,7 @@ impl NeonRenderer {
                             backdrop_ov.push((layer.clone(), geo.loc));
                         }
                         "neon-panel" | "neon-dock" => {
-                            chrome_ov.push((layer.clone(), geo.loc));
+                            chrome_ov.push((layer.clone(), geo));
                         }
                         _ => {
                             front.push((layer.clone(), geo.loc));
@@ -1395,6 +1397,13 @@ impl NeonRenderer {
         self.rounded_radii_cache
             .retain(|id, _| seen_windows.contains(id));
 
+        // Force a fresh chrome blur capture on the exact frame App Drawer / Mission Control
+        // maps or unmaps so neither transition ever displays a stale cached backdrop frame.
+        if self.last_chrome_overview_state != has_overview_layer {
+            self.last_chrome_overview_state = has_overview_layer;
+            self.chrome_blur_targets.invalidate();
+        }
+
         // Prepend `Layer::Top` chrome (Top Bar, Dock, App Drawer) above windows & wallpaper,
         // applying unified GPU backdrop blur behind Top Bar and Dock from `active_blur_strength`.
         let has_blur_chrome = !has_overview_layer
@@ -1487,66 +1496,105 @@ impl NeonRenderer {
                 && geo.size.h > 0
                 && let Some((ref blur_tex, out_phys, commit, ref rounded_prog, blend_alpha)) =
                     chrome_blur
+                && let Some((blur_rect, radius_logical)) =
+                    compute_chrome_blur_rect(ns, *geo, out_phys, scale_f)
             {
-                let blur_rect_and_radius: Option<(Rectangle<i32, Logical>, f32)> = match ns {
-                    "neon-panel" => Some((*geo, 0.0)),
-                    "neon-dock" => {
-                        let out_w_logical = ((out_phys.w as f64) / scale_f).round() as i32;
-                        if geo.size.w >= out_w_logical - 8 && geo.loc.x <= 4 {
-                            // Full-width Combined Bottom Taskbar includes 24px transparent top
-                            // pop-out headroom (`padding: 24px 0 0 0;`) so clicked & magnified
-                            // icons rise cleanly above the blurred bar without clipping.
-                            const COMBINED_HEADROOM: i32 = 24;
-                            let bar_h = geo.size.h - COMBINED_HEADROOM;
-                            if bar_h >= 28 {
-                                Some((
-                                    Rectangle::new(
-                                        (geo.loc.x, geo.loc.y + COMBINED_HEADROOM).into(),
-                                        (geo.size.w, bar_h).into(),
-                                    ),
-                                    0.0,
-                                ))
-                            } else {
-                                Some((*geo, 0.0))
-                            }
-                        } else if geo.size.h > geo.size.w {
-                            // Vertical Left/Right dock wrapper uses `padding: 16px 7px;`
-                            let pw = geo.size.w - 14;
-                            let ph = geo.size.h - 32;
-                            if pw > 16 && ph > 16 {
-                                let rad = if pw <= 42 { 15.0 } else { 20.0 };
-                                Some((
-                                    Rectangle::new(
-                                        (geo.loc.x + 7, geo.loc.y + 16).into(),
-                                        (pw, ph).into(),
-                                    ),
-                                    rad,
-                                ))
-                            } else {
-                                None
-                            }
-                        } else {
-                            // Horizontal Bottom dock wrapper uses `padding: 16px 24px 5px 24px;`
-                            // (16px top headroom for macOS wave magnification without clipping).
-                            let pw = geo.size.w - 48;
-                            let ph = geo.size.h - 21;
-                            if pw > 16 && ph > 16 {
-                                let rad = if ph <= 42 { 15.0 } else { 20.0 };
-                                Some((
-                                    Rectangle::new(
-                                        (geo.loc.x + 24, geo.loc.y + 16).into(),
-                                        (pw, ph).into(),
-                                    ),
-                                    rad,
-                                ))
-                            } else {
-                                None
-                            }
-                        }
-                    }
-                    _ => None,
+                let dst_phys: Rectangle<i32, Physical> =
+                    blur_rect.to_physical_precise_round(scale_f);
+                let elem_id = self
+                    .blur_element_ids
+                    .entry(format!("chrome:{ns}"))
+                    .or_insert_with(Id::new)
+                    .clone();
+                let radius_phys = radius_logical * scale_f as f32;
+                if let Some(blur_elem) = BlurredBackdropElement::new(
+                    elem_id,
+                    commit,
+                    blur_tex.clone(),
+                    out_phys,
+                    dst_phys,
+                    radius_phys,
+                    (radius_phys > 0.5).then(|| rounded_prog.clone()),
+                    blend_alpha,
+                ) {
+                    scene_below_overlay.push(NeonRenderElement::from(blur_elem));
+                }
+            }
+        }
+        scene_below_overlay.extend(elements);
+        // Prepend elevated Top Bar & Dock (`chrome_overlays`) cleanly above `Layer::Top`
+        // fullscreen backdrops (`neon-overview`, `neon-workspaces-panel`), while keeping them
+        // strictly BELOW popups (`neon-context-menu`, `neon-quick-settings`, `neon-power-menu`,
+        // `neon-screenshot-ui`, `neon-notifications`) and their click-catcher backdrops.
+        let elements = if chrome_overlays.is_empty() {
+            scene_below_overlay
+        } else {
+            let has_elevated_blur_dock = chrome_overlays
+                .iter()
+                .any(|(l, _)| l.namespace() == "neon-dock");
+            let elevated_blur = if active_blur_strength > 0.01
+                && has_elevated_blur_dock
+                && ws_slide.is_none()
+                && let Some(shaders) = self.shaders.clone()
+            {
+                // Track App Drawer / Mission Control fade-in & fade-out at 60 FPS so the Combined
+                // Bottom Taskbar and Floating Dock maintain continuous frosted GPU blur with zero
+                // drop-out on open or sudden pop-in on close.
+                let elevated_ttl = if has_overview_layer {
+                    Duration::from_millis(16)
+                } else {
+                    CHROME_BLUR_CACHE_TTL
                 };
-                if let Some((blur_rect, radius_logical)) = blur_rect_and_radius {
+                self.chrome_blur_targets
+                    .render_blurred_scene(
+                        renderer,
+                        output,
+                        &shaders,
+                        &scene_below_overlay,
+                        false,
+                        active_blur_strength,
+                        elevated_ttl,
+                    )
+                    .map(|(tex, out_phys, commit, blend_alpha)| {
+                        if commit != self.last_chrome_blur_tex_commit {
+                            self.last_chrome_blur_tex_commit = commit;
+                            self.chrome_blur_commit.increment();
+                        }
+                        (
+                            tex,
+                            out_phys,
+                            self.chrome_blur_commit,
+                            shaders.rounded_window,
+                            blend_alpha,
+                        )
+                    })
+            } else {
+                None
+            };
+
+            let mut with_chrome =
+                Vec::with_capacity(scene_below_overlay.len() + chrome_overlays.len() * 3);
+            for (layer, geo) in &chrome_overlays {
+                let ns = layer.namespace();
+                let phys_loc: Point<i32, Physical> = geo.loc.to_physical_precise_round(scale_f);
+                let layer_elements = AsRenderElements::<GlesRenderer>::render_elements::<
+                    WaylandSurfaceRenderElement<GlesRenderer>,
+                >(layer, renderer, phys_loc, scale, 1.0);
+                let has_committed = !layer_elements.is_empty();
+                with_chrome.extend(layer_elements.into_iter().map(NeonRenderElement::from));
+
+                // Keep GPU backdrop blur continuously active behind elevated `neon-dock`
+                // (Combined Bottom Taskbar & Floating Dock) during App Drawer / Mission Control
+                // transitions. (`neon-panel` stays intentionally transparent over Launchpad.)
+                if ns == "neon-dock"
+                    && has_committed
+                    && geo.size.w > 0
+                    && geo.size.h > 0
+                    && let Some((ref blur_tex, out_phys, commit, ref rounded_prog, blend_alpha)) =
+                        elevated_blur
+                    && let Some((blur_rect, radius_logical)) =
+                        compute_chrome_blur_rect(ns, *geo, out_phys, scale_f)
+                {
                     let dst_phys: Rectangle<i32, Physical> =
                         blur_rect.to_physical_precise_round(scale_f);
                     let elem_id = self
@@ -1565,27 +1613,9 @@ impl NeonRenderer {
                         (radius_phys > 0.5).then(|| rounded_prog.clone()),
                         blend_alpha,
                     ) {
-                        scene_below_overlay.push(NeonRenderElement::from(blur_elem));
+                        with_chrome.push(NeonRenderElement::from(blur_elem));
                     }
                 }
-            }
-        }
-        scene_below_overlay.extend(elements);
-        // Prepend elevated Top Bar & Dock (`chrome_overlays`) cleanly above `Layer::Top`
-        // fullscreen backdrops (`neon-overview`, `neon-workspaces-panel`), while keeping them
-        // strictly BELOW popups (`neon-context-menu`, `neon-quick-settings`, `neon-power-menu`,
-        // `neon-screenshot-ui`, `neon-notifications`) and their click-catcher backdrops.
-        let elements = if chrome_overlays.is_empty() {
-            scene_below_overlay
-        } else {
-            let mut with_chrome =
-                Vec::with_capacity(scene_below_overlay.len() + chrome_overlays.len() * 2);
-            for (layer, loc) in &chrome_overlays {
-                let phys_loc: Point<i32, Physical> = loc.to_physical_precise_round(scale_f);
-                let layer_elements = AsRenderElements::<GlesRenderer>::render_elements::<
-                    WaylandSurfaceRenderElement<GlesRenderer>,
-                >(layer, renderer, phys_loc, scale, 1.0);
-                with_chrome.extend(layer_elements.into_iter().map(NeonRenderElement::from));
             }
             with_chrome.extend(scene_below_overlay);
             with_chrome
@@ -2246,5 +2276,108 @@ impl NeonRenderer {
             accent,
         });
         Some(element)
+    }
+}
+
+/// Computes the logical blur rect and corner radius for a Top Bar (`neon-panel`) or
+/// Dock / Combined Bottom Taskbar (`neon-dock`) surface.
+///
+/// Shared identically between `Layer::Top` (`top_layers`) and elevated `Layer::Overlay`
+/// (`chrome_overlays`) so App Drawer & Mission Control handoffs keep exact pixel-aligned blur.
+fn compute_chrome_blur_rect(
+    ns: &str,
+    geo: Rectangle<i32, Logical>,
+    out_phys: Size<i32, Physical>,
+    scale_f: f64,
+) -> Option<(Rectangle<i32, Logical>, f32)> {
+    match ns {
+        "neon-panel" => Some((geo, 0.0)),
+        "neon-dock" => {
+            let out_w_logical = ((out_phys.w as f64) / scale_f).round() as i32;
+            if geo.size.w >= out_w_logical - 8 && geo.loc.x <= 4 {
+                // Full-width Combined Bottom Taskbar includes 24px transparent top pop-out
+                // headroom (`padding: 24px 0 0 0;`) so clicked & magnified icons rise cleanly
+                // above the blurred bar without clipping.
+                const COMBINED_HEADROOM: i32 = 24;
+                let bar_h = geo.size.h - COMBINED_HEADROOM;
+                if bar_h >= 28 {
+                    Some((
+                        Rectangle::new(
+                            (geo.loc.x, geo.loc.y + COMBINED_HEADROOM).into(),
+                            (geo.size.w, bar_h).into(),
+                        ),
+                        0.0,
+                    ))
+                } else {
+                    Some((geo, 0.0))
+                }
+            } else if geo.size.h > geo.size.w {
+                // Vertical Left/Right dock wrapper uses `padding: 16px 7px;`
+                let pw = geo.size.w - 14;
+                let ph = geo.size.h - 32;
+                if pw > 16 && ph > 16 {
+                    let rad = if pw <= 42 { 15.0 } else { 20.0 };
+                    Some((
+                        Rectangle::new((geo.loc.x + 7, geo.loc.y + 16).into(), (pw, ph).into()),
+                        rad,
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                // Horizontal Bottom dock wrapper uses `padding: 16px 24px 5px 24px;`
+                // (16px top headroom for macOS wave magnification without clipping).
+                let pw = geo.size.w - 48;
+                let ph = geo.size.h - 21;
+                if pw > 16 && ph > 16 {
+                    let rad = if ph <= 42 { 15.0 } else { 20.0 };
+                    Some((
+                        Rectangle::new((geo.loc.x + 24, geo.loc.y + 16).into(), (pw, ph).into()),
+                        rad,
+                    ))
+                } else {
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combined_bottom_blur_rect_trims_headroom_identically_for_top_and_overlay() {
+        let out_phys = Size::from((1920, 1080));
+        // Dock height 59 + 24px transparent pop-out headroom = 83px at bottom of 1080p display.
+        let geo = Rectangle::new((0, 997).into(), (1920, 83).into());
+        let (rect, radius) = compute_chrome_blur_rect("neon-dock", geo, out_phys, 1.0)
+            .expect("combined bottom dock must produce a blur rect");
+        assert_eq!(rect.loc, Point::from((0, 1021)));
+        assert_eq!(rect.size, Size::from((1920, 59)));
+        assert_eq!(radius, 0.0);
+    }
+
+    #[test]
+    fn floating_horizontal_dock_blur_rect_trims_wrapper_padding() {
+        let out_phys = Size::from((1920, 1080));
+        let geo = Rectangle::new((560, 1003).into(), (800, 77).into());
+        let (rect, radius) = compute_chrome_blur_rect("neon-dock", geo, out_phys, 1.0)
+            .expect("floating dock must produce a rounded blur rect");
+        assert_eq!(rect.loc, Point::from((584, 1019)));
+        assert_eq!(rect.size, Size::from((752, 56)));
+        assert_eq!(radius, 20.0);
+    }
+
+    #[test]
+    fn top_panel_blur_rect_matches_full_geometry() {
+        let out_phys = Size::from((1920, 1080));
+        let geo = Rectangle::new((0, 0).into(), (1920, 27).into());
+        let (rect, radius) = compute_chrome_blur_rect("neon-panel", geo, out_phys, 1.0)
+            .expect("top panel must produce a blur rect");
+        assert_eq!(rect, geo);
+        assert_eq!(radius, 0.0);
     }
 }

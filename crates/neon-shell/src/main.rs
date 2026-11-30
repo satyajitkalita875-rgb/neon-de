@@ -4,6 +4,7 @@ mod context_menu;
 mod desktop_apps;
 mod dock;
 mod dock_preview;
+mod dock_wave_slot;
 mod dynamic_island;
 mod file_ops;
 mod ipc_bridge;
@@ -753,6 +754,7 @@ fn main() {
                     quick_settings.update_appearance(&snapshot.appearance);
                     quick_settings.update_effects(&snapshot.effects);
                     quick_settings.update_window_behavior(&snapshot.window_behavior);
+                    notification_center.update_appearance(&snapshot.appearance);
                     notification_center.update_effects(&snapshot.effects);
                     power_menu.update_effects(&snapshot.effects);
                     polkit_dialog.update_effects(&snapshot.effects);

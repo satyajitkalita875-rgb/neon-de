@@ -382,6 +382,7 @@ pub fn build_appearance_request(cfg: &NeonConfig) -> IpcRequest {
         wallpaper: Some(cfg.appearance.wallpaper_path.clone().unwrap_or_default()),
         reduce_blur: Some(cfg.appearance.reduce_blur),
         blur_strength: Some(cfg.effects.blur_strength),
+        icon_theme: Some(cfg.appearance.icon_theme.clone()),
         cursor_theme: Some(cfg.appearance.cursor_theme.clone()),
         cursor_size: Some(cfg.appearance.cursor_size),
     })
@@ -408,7 +409,8 @@ pub fn build_window_behavior_request(cfg: &NeonConfig) -> IpcRequest {
     }
 }
 
-/// Applies cursor theme and pixel size immediately to GTK4 and GNOME/GTK gsettings.
+/// Applies cursor theme and pixel size immediately to GTK4, `gsettings`, GTK 3/4 `settings.ini`,
+/// and `~/.icons/default/index.theme` + `~/.local/share/icons/default/index.theme`.
 pub fn apply_system_cursor(theme: &str, size: u32) {
     if let Some(s) = gtk4::Settings::default() {
         s.set_gtk_cursor_theme_name(Some(theme));
@@ -416,26 +418,12 @@ pub fn apply_system_cursor(theme: &str, size: u32) {
     }
     let theme_owned = theme.to_string();
     std::thread::spawn(move || {
-        let _ = Command::new("gsettings")
-            .args([
-                "set",
-                "org.gnome.desktop.interface",
-                "cursor-theme",
-                &theme_owned,
-            ])
-            .status();
-        let _ = Command::new("gsettings")
-            .args([
-                "set",
-                "org.gnome.desktop.interface",
-                "cursor-size",
-                &size.to_string(),
-            ])
-            .status();
+        neon_system::portals::sync_system_cursor_theme(&theme_owned, size);
     });
 }
 
-/// Applies GTK/icon theme and font scaling via gsettings without blocking the UI thread.
+/// Applies GTK/icon theme and font scaling via GTK4, `gsettings`, and GTK 3/4 `settings.ini`
+/// without blocking the UI thread.
 pub fn apply_toolkit_appearance(
     gtk_theme: Option<&str>,
     icon_theme: Option<&str>,
@@ -445,6 +433,9 @@ pub fn apply_toolkit_appearance(
     if let Some(s) = gtk4::Settings::default() {
         if let Some(icon) = icon_theme {
             s.set_gtk_icon_theme_name(Some(icon));
+            if let Some(display) = gtk4::gdk::Display::default() {
+                gtk4::IconTheme::for_display(&display).set_theme_name(Some(icon));
+            }
         }
         if let Some(font) = font_name {
             s.set_gtk_font_name(Some(font));
@@ -460,9 +451,7 @@ pub fn apply_toolkit_appearance(
                 .status();
         }
         if let Some(v) = icon_t {
-            let _ = Command::new("gsettings")
-                .args(["set", "org.gnome.desktop.interface", "icon-theme", &v])
-                .status();
+            neon_system::portals::sync_system_icon_theme(&v);
         }
         if let Some(v) = font_t {
             let _ = Command::new("gsettings")

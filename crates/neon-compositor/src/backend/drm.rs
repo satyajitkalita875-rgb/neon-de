@@ -603,13 +603,30 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
         "NEON DE bare-metal DRM/KMS compositor is ready"
     );
 
+    let rt_for_idle = Rc::clone(&runtime);
     event_loop
         .run(None, &mut state, |state| {
             state.cleanup_dead_windows();
-            let mut display = display_cell.borrow_mut();
-            if let Err(err) = display.dispatch_clients(state) {
-                warn!(?err, "Error dispatching Wayland clients during idle");
+            {
+                let mut display = display_cell.borrow_mut();
+                if let Err(err) = display.dispatch_clients(state) {
+                    warn!(?err, "Error dispatching Wayland clients during idle");
+                }
             }
+            // Render immediately on Wayland commits or input when an output is not waiting on
+            // VBlank, eliminating unsynchronized timer latency and beat-frequency frame drops.
+            if state.needs_redraw {
+                let mut rt = rt_for_idle.borrow_mut();
+                let any_ready = !rt.paused
+                    && rt
+                        .outputs
+                        .values()
+                        .any(|o| o.pending_vblank_since.is_none());
+                if any_ready {
+                    render_all_drm_outputs(&mut rt, state);
+                }
+            }
+            let mut display = display_cell.borrow_mut();
             if let Err(err) = display.flush_clients() {
                 warn!(?err, "Error flushing Wayland clients");
             }
@@ -701,6 +718,7 @@ fn render_all_drm_outputs(rt: &mut DrmRuntime, state: &mut NeonState) {
     } else {
         false
     };
+    let had_pending_redraw = state.needs_redraw;
     state.needs_redraw = animating;
 
     let blur = BlurSettings {
@@ -895,12 +913,14 @@ fn render_all_drm_outputs(rt: &mut DrmRuntime, state: &mut NeonState) {
         }
     }
 
+    let mut deferred_for_vblank = false;
     for crtc_handle in crtcs {
         let Some(active) = rt.outputs.get_mut(&crtc_handle) else {
             continue;
         };
         if let Some(since) = active.pending_vblank_since {
             if since.elapsed() < Duration::from_millis(500) {
+                deferred_for_vblank = true;
                 continue;
             }
             warn!(crtc = ?active.crtc, "DRM VBlank watchdog expired; recovering output swapchain");
@@ -998,5 +1018,11 @@ fn render_all_drm_outputs(rt: &mut DrmRuntime, state: &mut NeonState) {
                 });
             }
         }
+    }
+
+    // Never drop pending client commits when an output was skipped mid-VBlank; preserve
+    // `needs_redraw` so `DrmEvent::VBlank` flips the waiting frame on the very next refresh.
+    if deferred_for_vblank && had_pending_redraw {
+        state.needs_redraw = true;
     }
 }

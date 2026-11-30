@@ -20,8 +20,7 @@ use std::{
 
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, DrawingArea,
-    EventControllerMotion, GestureClick, Image, Label, Orientation, Overlay, Separator, glib,
-    prelude::*,
+    EventControllerMotion, GestureClick, Image, Label, Orientation, Separator, glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use neon_ipc::{DesktopSnapshot, IpcRequest};
@@ -38,6 +37,7 @@ use crate::{
         select_favorites_with_pins,
     },
     dock_preview::{DockPreviewAnchor, DockPreviewPopup, DockPreviewTarget},
+    dock_wave_slot::DockWaveSlot,
     ipc_bridge::IpcCommandSender,
     notification_center::NotificationCenterPanel,
     panel::{
@@ -52,25 +52,24 @@ use crate::{
 
 type DockWindowSig = (u64, Option<String>, Option<String>, bool, bool);
 
-const DOCK_MAG_CLASSES: [&str; 8] = [
-    "dock-mag-1",
-    "dock-mag-2",
-    "dock-mag-3",
-    "dock-mag-4",
-    "dock-mag-5",
-    "dock-mag-6",
-    "dock-mag-7",
-    "dock-mag-8",
-];
+struct DockWaveItemState {
+    btn: Button,
+    slot: DockWaveSlot,
+    rel_center: f64,
+    cur_weight: f64,
+    cur_parting: f64,
+}
 
 #[derive(Default)]
 struct DockWaveState {
-    rest_rel_centers: Vec<(Button, f64)>,
-    levels: Vec<u8>,
+    items: Vec<DockWaveItemState>,
     pitch: f64,
     vertical: bool,
     dirty: bool,
     last_window_pos: Option<(f64, f64)>,
+    target_cursor_rel: Option<f64>,
+    tick_active: bool,
+    last_frame_us: Option<i64>,
     pending_replay: bool,
     pending_settle: bool,
     settled_anim_gen: u64,
@@ -292,6 +291,9 @@ struct DockHideState {
     auto_hide: bool,
     smart_hide: bool,
     magnification: bool,
+    magnification_scale: f64,
+    wave_animations_enabled: bool,
+    speed_scale: f64,
     has_fullscreen: bool,
     overview_open: bool,
     workspaces_open: bool,
@@ -301,6 +303,8 @@ struct DockHideState {
     window_overlaps_dock: bool,
     hovered_dock: bool,
     hovered_sensor: bool,
+    reveal_hold_active: bool,
+    reveal_hold_gen: u64,
     currently_shown: bool,
     last_exclusive: i32,
     position: String,
@@ -310,6 +314,16 @@ struct DockHideState {
 }
 
 type StopRecordingCallback = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+
+struct RunningDockEntry {
+    window_id: u64,
+    icon_spec: Option<String>,
+    icon_hint: String,
+    btn: Button,
+    title: Rc<RefCell<String>>,
+    focused: Rc<Cell<bool>>,
+    minimized: Rc<Cell<bool>>,
+}
 
 /// Floating glass dock (and full-width Combined Bottom Taskbar when enabled).
 pub struct Dock {
@@ -358,6 +372,7 @@ pub struct Dock {
     grid_icon_area: DrawingArea,
     all_apps: Rc<RefCell<Vec<DesktopApp>>>,
     last_windows: RefCell<Vec<DockWindowSig>>,
+    running_entries: RefCell<Vec<RunningDockEntry>>,
     known_window_ids: RefCell<HashSet<u64>>,
     seeded_windows: Cell<bool>,
     last_position: RefCell<String>,
@@ -367,6 +382,8 @@ pub struct Dock {
     last_icon_size: Cell<u32>,
     last_dock_height: Cell<u32>,
     last_magnification: Cell<bool>,
+    last_icon_theme: RefCell<String>,
+    last_sensor_out: Cell<(i32, i32)>,
     last_pinned_ids: RefCell<Vec<String>>,
     overview_elevated: Cell<bool>,
     workspaces_elevated: Cell<bool>,
@@ -411,19 +428,22 @@ impl Dock {
             window.set_exclusive_zone(68);
         }
 
-        // Invisible 4px screen-edge pointer sensor for reliable Auto-Hide & Smart-Hide reveal.
+        // Invisible 6px full-edge Overlay pointer sensor for reliable Auto-Hide & Smart-Hide reveal.
+        // Must stay resizable + explicitly sized to the active output edge so GTK4 always commits
+        // a full-width (or full-height) Wayland input surface above maximized/overlapping windows.
         let sensor_window = ApplicationWindow::builder()
             .application(app)
             .title("NEON DE Dock Sensor")
             .decorated(false)
-            .resizable(false)
-            .default_height(4)
+            .resizable(true)
+            .default_width(1920)
+            .default_height(6)
             .build();
         sensor_window.add_css_class("neon-edge-sensor-window");
         if gtk4_layer_shell::is_supported() {
             sensor_window.init_layer_shell();
             sensor_window.set_namespace(Some("neon-dock-sensor"));
-            sensor_window.set_layer(Layer::Top);
+            sensor_window.set_layer(Layer::Overlay);
             sensor_window.set_anchor(Edge::Bottom, true);
             sensor_window.set_anchor(Edge::Left, true);
             sensor_window.set_anchor(Edge::Right, true);
@@ -432,8 +452,9 @@ impl Dock {
         }
         let sensor_strip = GtkBox::new(Orientation::Horizontal, 0);
         sensor_strip.add_css_class("neon-edge-sensor-strip");
-        sensor_strip.set_size_request(-1, 4);
+        sensor_strip.set_size_request(1920, 6);
         sensor_strip.set_hexpand(true);
+        sensor_strip.set_vexpand(true);
         sensor_window.set_child(Some(&sensor_strip));
         sensor_window.set_visible(false);
 
@@ -486,6 +507,9 @@ impl Dock {
         let hide_state = Rc::new(RefCell::new(DockHideState {
             currently_shown: true,
             magnification: true,
+            magnification_scale: 1.35,
+            wave_animations_enabled: true,
+            speed_scale: 1.0,
             last_exclusive: 68,
             position: "bottom".into(),
             icon_size: 36,
@@ -797,12 +821,13 @@ impl Dock {
             let btn_set = settings_btn.clone();
             let st_set = Rc::clone(&hide_state);
             let lbl_set = dock_label.clone();
+            let hop_gen_set = Rc::new(Cell::new(0u64));
             settings_btn.connect_clicked(move |_| {
                 lbl_set.hide_immediate();
                 let pos = st_set.borrow().position.clone();
                 let (ox, oy) = dock_button_center_screen_coords(&cm_set, &cont_set, &btn_set, &pos);
                 ipc_set.send(IpcRequest::SetLaunchOrigin { x: ox, y: oy });
-                trigger_dock_launch_hop(&btn_set);
+                trigger_dock_launch_hop(&btn_set, &hop_gen_set);
                 launch_sibling_binary("neon-settings");
                 ipc_set.send(IpcRequest::SetOverview { open: false });
             });
@@ -855,9 +880,10 @@ impl Dock {
             let ipc_g = ipc.clone();
             let btn_g = grid_btn.clone();
             let lbl_g = dock_label.clone();
+            let hop_gen_g = Rc::new(Cell::new(0u64));
             grid_btn.connect_clicked(move |_| {
                 lbl_g.hide_immediate();
-                trigger_dock_launch_hop(&btn_g);
+                trigger_dock_launch_hop(&btn_g, &hop_gen_g);
                 ipc_g.send(IpcRequest::ToggleOverview);
             });
         }
@@ -917,11 +943,12 @@ impl Dock {
             {
                 let wave_c = Rc::clone(&wave_state);
                 let cont_c = container.clone();
+                let st_c = Rc::clone(&hide_state);
                 let lbl_c = dock_label.clone();
                 let prev_c = dock_preview.clone();
                 wave_motion.connect_leave(move |_| {
                     wave_c.borrow_mut().last_window_pos = None;
-                    clear_dock_wave(&wave_c, &cont_c);
+                    clear_dock_wave(&wave_c, &cont_c, &st_c);
                     lbl_c.hide_immediate();
                     prev_c.on_dock_item_leave();
                 });
@@ -1005,8 +1032,32 @@ impl Dock {
             let sen_in = sensor_window.clone();
             let wrap_in = wrapper.clone();
             motion.connect_enter(move |_, _, _| {
-                st_in.borrow_mut().hovered_dock = true;
+                {
+                    let mut st = st_in.borrow_mut();
+                    st.hovered_dock = true;
+                    st.reveal_hold_active = false;
+                }
                 sync_dock_visibility(&st_in, &win_in, &sen_in, &wrap_in, false);
+            });
+
+            let st_mv = Rc::clone(&hide_state);
+            let win_mv = window.clone();
+            let sen_mv = sensor_window.clone();
+            let wrap_mv = wrapper.clone();
+            motion.connect_motion(move |_, _, _| {
+                let needs_sync = {
+                    let mut st = st_mv.borrow_mut();
+                    if !st.hovered_dock || st.reveal_hold_active {
+                        st.hovered_dock = true;
+                        st.reveal_hold_active = false;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if needs_sync {
+                    sync_dock_visibility(&st_mv, &win_mv, &sen_mv, &wrap_mv, false);
+                }
             });
 
             let st_out = Rc::clone(&hide_state);
@@ -1021,13 +1072,21 @@ impl Dock {
         }
         {
             let motion = EventControllerMotion::new();
-            let st_in = Rc::clone(&hide_state);
-            let win_in = window.clone();
-            let sen_in = sensor_window.clone();
-            let wrap_in = wrapper.clone();
+            motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let st_enter = Rc::clone(&hide_state);
+            let win_enter = window.clone();
+            let sen_enter = sensor_window.clone();
+            let wrap_enter = wrapper.clone();
             motion.connect_enter(move |_, _, _| {
-                st_in.borrow_mut().hovered_sensor = true;
-                sync_dock_visibility(&st_in, &win_in, &sen_in, &wrap_in, false);
+                trigger_dock_sensor_reveal(&st_enter, &win_enter, &sen_enter, &wrap_enter);
+            });
+
+            let st_move = Rc::clone(&hide_state);
+            let win_move = window.clone();
+            let sen_move = sensor_window.clone();
+            let wrap_move = wrapper.clone();
+            motion.connect_motion(move |_, _, _| {
+                trigger_dock_sensor_reveal(&st_move, &win_move, &sen_move, &wrap_move);
             });
 
             let st_out = Rc::clone(&hide_state);
@@ -1038,7 +1097,7 @@ impl Dock {
                 st_out.borrow_mut().hovered_sensor = false;
                 sync_dock_visibility(&st_out, &win_out, &sen_out, &wrap_out, true);
             });
-            sensor_strip.add_controller(motion);
+            sensor_window.add_controller(motion);
         }
 
         // Keep an auto-hiding Dock open while the user hovers into a Dock preview popup,
@@ -1119,6 +1178,7 @@ impl Dock {
             grid_icon_area,
             all_apps,
             last_windows: RefCell::new(Vec::new()),
+            running_entries: RefCell::new(Vec::new()),
             known_window_ids: RefCell::new(HashSet::new()),
             seeded_windows: Cell::new(false),
             last_position: RefCell::new("bottom".into()),
@@ -1128,6 +1188,8 @@ impl Dock {
             last_icon_size: Cell::new(36),
             last_dock_height: Cell::new(52),
             last_magnification: Cell::new(true),
+            last_icon_theme: RefCell::new(String::new()),
+            last_sensor_out: Cell::new((1920, 1080)),
             last_pinned_ids: RefCell::new(Vec::new()),
             overview_elevated: Cell::new(false),
             workspaces_elevated: Cell::new(false),
@@ -1168,13 +1230,14 @@ impl Dock {
             let cont_fav = self.container.clone();
             let btn_fav = btn.clone();
             let st_fav = Rc::clone(&self.hide_state);
+            let hop_gen_fav = Rc::new(Cell::new(0u64));
             btn.connect_clicked(move |_| {
                 prev_fav_click.hide_immediate();
                 lbl_fav_click.hide_immediate();
                 let pos = st_fav.borrow().position.clone();
                 let (ox, oy) = dock_button_center_screen_coords(&cm_fav, &cont_fav, &btn_fav, &pos);
                 ipc_fav.send(IpcRequest::SetLaunchOrigin { x: ox, y: oy });
-                trigger_dock_launch_hop(&btn_fav);
+                trigger_dock_launch_hop(&btn_fav, &hop_gen_fav);
                 app_clone.launch();
                 ipc_fav.send(IpcRequest::SetOverview { open: false });
             });
@@ -1258,6 +1321,7 @@ impl Dock {
         pos: &str,
         combined: bool,
         out_w: i32,
+        out_h: i32,
         dock_height: u32,
         headroom: i32,
     ) {
@@ -1339,9 +1403,11 @@ impl Dock {
                 self.sensor_window.set_anchor(Edge::Top, false);
                 self.sensor_window.set_anchor(Edge::Left, true);
                 self.sensor_window.set_anchor(Edge::Right, true);
-                self.sensor_strip.set_size_request(-1, 4);
+                self.sensor_strip.set_size_request(out_w, 6);
                 self.sensor_strip.set_hexpand(true);
-                self.sensor_strip.set_vexpand(false);
+                self.sensor_strip.set_vexpand(true);
+                self.sensor_window.set_default_size(out_w, 6);
+                self.sensor_window.queue_resize();
             } else {
                 self.window.set_anchor(Edge::Bottom, pos == "bottom");
                 self.window.set_anchor(Edge::Left, pos == "left");
@@ -1356,14 +1422,17 @@ impl Dock {
                 self.sensor_window
                     .set_anchor(Edge::Right, pos == "right" || !vertical);
                 if vertical {
-                    self.sensor_strip.set_size_request(4, -1);
-                    self.sensor_strip.set_hexpand(false);
-                    self.sensor_strip.set_vexpand(true);
-                } else {
-                    self.sensor_strip.set_size_request(-1, 4);
+                    self.sensor_strip.set_size_request(6, out_h);
                     self.sensor_strip.set_hexpand(true);
-                    self.sensor_strip.set_vexpand(false);
+                    self.sensor_strip.set_vexpand(true);
+                    self.sensor_window.set_default_size(6, out_h);
+                } else {
+                    self.sensor_strip.set_size_request(out_w, 6);
+                    self.sensor_strip.set_hexpand(true);
+                    self.sensor_strip.set_vexpand(true);
+                    self.sensor_window.set_default_size(out_w, 6);
                 }
+                self.sensor_window.queue_resize();
             }
         }
         let target_h = dock_height.clamp(36, 88) as i32;
@@ -1403,6 +1472,7 @@ impl Dock {
     pub fn invalidate_window_icons(&self) {
         clear_icon_cache();
         self.last_windows.borrow_mut().clear();
+        self.running_entries.borrow_mut().clear();
     }
 
     fn sync_layer_elevation(&self) {
@@ -1521,6 +1591,18 @@ impl Dock {
             _ => "bottom",
         };
         let eff_pos = if combined { "bottom" } else { norm_pos };
+        let vertical_now = !combined && (eff_pos == "left" || eff_pos == "right");
+        if self.last_sensor_out.get() != (out_w, out_h) {
+            self.last_sensor_out.set((out_w, out_h));
+            if vertical_now {
+                self.sensor_strip.set_size_request(6, out_h);
+                self.sensor_window.set_default_size(6, out_h);
+            } else {
+                self.sensor_strip.set_size_request(out_w, 6);
+                self.sensor_window.set_default_size(out_w, 6);
+            }
+            self.sensor_window.queue_resize();
+        }
         let desired_height = snapshot.appearance.dock_height.clamp(36, 88);
         let desired_headroom = if combined
             && (snapshot.appearance.protocol_rev >= 9 || !snapshot.effects.blur_enabled)
@@ -1548,7 +1630,14 @@ impl Dock {
                 st.combined_out_w = out_w;
                 st.dock_height = desired_height;
             }
-            self.apply_position(norm_pos, combined, out_w, desired_height, desired_headroom);
+            self.apply_position(
+                norm_pos,
+                combined,
+                out_w,
+                out_h,
+                desired_height,
+                desired_headroom,
+            );
         } else if height_changed || headroom_changed {
             self.last_dock_height.set(desired_height);
             self.last_combined_headroom.set(desired_headroom);
@@ -1651,16 +1740,25 @@ impl Dock {
                 self.container.add_css_class("dock-magnify");
             } else {
                 self.container.remove_css_class("dock-magnify");
-                clear_dock_wave(&self.wave_state, &self.container);
+                clear_dock_wave(&self.wave_state, &self.container, &self.hide_state);
             }
         }
 
         let requested_icon = snapshot.appearance.dock_icon_size.clamp(22, 64);
         let max_icon_for_height = desired_height.saturating_sub(10).clamp(20, 64);
         let desired_size = requested_icon.min(max_icon_for_height);
+        let eff_icon_theme = neon_system::portals::resolve_effective_icon_theme(
+            snapshot.appearance.icon_theme.as_deref(),
+            light,
+        );
+        let icon_theme_changed = *self.last_icon_theme.borrow() != eff_icon_theme;
+        if icon_theme_changed {
+            *self.last_icon_theme.borrow_mut() = eff_icon_theme;
+            clear_icon_cache();
+        }
         let size_changed = self.last_icon_size.get() != desired_size;
         let pins_changed = *self.last_pinned_ids.borrow() != snapshot.appearance.dock_pinned_apps;
-        if size_changed || pins_changed {
+        if size_changed || pins_changed || icon_theme_changed {
             self.last_icon_size.set(desired_size);
             self.hide_state.borrow_mut().icon_size = desired_size;
             *self.last_pinned_ids.borrow_mut() = snapshot.appearance.dock_pinned_apps.clone();
@@ -1680,7 +1778,7 @@ impl Dock {
                 select_favorites_with_pins(&guard, &snapshot.appearance.dock_pinned_apps)
             };
             self.rebuild_pinned_buttons(&favs, desired_size as i32);
-            if size_changed {
+            if size_changed || icon_theme_changed {
                 update_dock_button_icon(
                     &self.settings_btn,
                     Some("preferences-system"),
@@ -1691,6 +1789,7 @@ impl Dock {
                 self.grid_icon_area.set_content_height(desired_size as i32);
                 self.grid_icon_area.queue_draw();
                 self.last_windows.borrow_mut().clear();
+                self.running_entries.borrow_mut().clear();
             }
             if combined {
                 self.taskbar_box
@@ -1736,6 +1835,12 @@ impl Dock {
             st.auto_hide = snapshot.appearance.dock_auto_hide;
             st.smart_hide = snapshot.appearance.dock_smart_hide;
             st.magnification = desired_mag;
+            st.magnification_scale = f64::from(snapshot.appearance.dock_magnification_scale)
+                .clamp(1.10, 1.80);
+            st.wave_animations_enabled = snapshot.effects.enabled
+                && !snapshot.effects.reduced_motion
+                && snapshot.effects.dock_animation;
+            st.speed_scale = snapshot.effects.speed_scale.clamp(0.4, 3.0);
             st.has_fullscreen = has_fullscreen;
             st.overview_open = snapshot.overview_open;
             st.window_overlaps_dock = window_overlaps_dock;
@@ -1768,39 +1873,87 @@ impl Dock {
         }
         *self.last_windows.borrow_mut() = sig;
 
-        invalidate_dock_wave(&self.wave_state, &self.container);
+        let apps_guard = self.all_apps.borrow();
+        let resolved: Vec<(Option<String>, String, String)> = snapshot
+            .windows
+            .iter()
+            .map(|win| {
+                let display_name = win
+                    .title
+                    .as_deref()
+                    .or(win.app_id.as_deref())
+                    .unwrap_or("Window")
+                    .to_string();
+                let icon_spec =
+                    resolve_window_icon(win.app_id.as_deref(), win.title.as_deref(), &apps_guard);
+                let icon_hint = win.app_id.as_deref().unwrap_or("").to_string();
+                (icon_spec, icon_hint, display_name)
+            })
+            .collect();
+        drop(apps_guard);
+
+        // Fast in-place path: when only focus, minimized state, or window title changed (same
+        // running windows and resolved icons), update button states directly without rebuilding
+        // `running_box` or collapsing the active Dock magnification wave.
+        {
+            let entries = self.running_entries.borrow();
+            let same_structure = entries.len() == snapshot.windows.len()
+                && entries
+                    .iter()
+                    .zip(snapshot.windows.iter().zip(resolved.iter()))
+                    .all(|(entry, (win, (icon_spec, icon_hint, _)))| {
+                        entry.window_id == win.id
+                            && entry.icon_spec == *icon_spec
+                            && entry.icon_hint == *icon_hint
+                    });
+            if same_structure {
+                for (entry, (win, (_, _, display_name))) in
+                    entries.iter().zip(snapshot.windows.iter().zip(resolved.iter()))
+                {
+                    entry.focused.set(win.focused);
+                    entry.minimized.set(win.minimized);
+                    *entry.title.borrow_mut() = display_name.clone();
+                    if win.focused {
+                        entry.btn.add_css_class("focused");
+                    } else {
+                        entry.btn.remove_css_class("focused");
+                    }
+                    sync_dock_button_dot_focused(&entry.btn, win.focused);
+                    entry.btn.set_opacity(if win.minimized { 0.55 } else { 1.0 });
+                }
+                return;
+            }
+        }
+
+        // Structure changed (window opened, closed, or icon changed): rebuild `running_box`
+        // WITHOUT collapsing the active hover magnification wave on `pinned_box`.
         self.dock_label.hide_immediate();
         self.dock_preview.on_dock_item_leave();
         while let Some(child) = self.running_box.first_child() {
             self.running_box.remove(&child);
         }
+        self.running_entries.borrow_mut().clear();
 
         let has_running = !snapshot.windows.is_empty();
         self.separator.set_visible(has_running);
         self.running_box.set_visible(has_running);
 
-        let apps_guard = self.all_apps.borrow();
         let icon_px = self.last_icon_size.get() as i32;
         let prev_known = self.known_window_ids.borrow().clone();
         let allow_pop_in = self.seeded_windows.get();
         let mut next_known: HashSet<u64> = HashSet::with_capacity(snapshot.windows.len());
         let mut anchor_buttons: Vec<(u64, Button)> = Vec::with_capacity(snapshot.windows.len());
-        for win in &snapshot.windows {
+        let mut next_entries: Vec<RunningDockEntry> = Vec::with_capacity(snapshot.windows.len());
+        for (win, (icon_spec, icon_hint, display_name)) in
+            snapshot.windows.iter().zip(resolved.into_iter())
+        {
             next_known.insert(win.id);
             let is_new_window = allow_pop_in && !prev_known.contains(&win.id);
-            let display_name = win
-                .title
-                .as_deref()
-                .or(win.app_id.as_deref())
-                .unwrap_or("Window");
-            let icon_spec =
-                resolve_window_icon(win.app_id.as_deref(), win.title.as_deref(), &apps_guard);
-            let icon_hint = win.app_id.as_deref().unwrap_or("");
 
             let btn = make_icon_dock_button(
                 icon_spec.as_deref(),
-                icon_hint,
-                display_name,
+                &icon_hint,
+                &display_name,
                 true,
                 win.focused,
                 icon_px,
@@ -1819,8 +1972,9 @@ impl Dock {
             }
 
             let win_id = win.id;
-            let was_focused = win.focused;
-            let was_minimized = win.minimized;
+            let focused_cell = Rc::new(Cell::new(win.focused));
+            let minimized_cell = Rc::new(Cell::new(win.minimized));
+            let title_cell = Rc::new(RefCell::new(display_name));
             {
                 let ipc = self.ipc.clone();
                 let cm = self.context_menu.clone();
@@ -1829,6 +1983,9 @@ impl Dock {
                 let cont = self.container.clone();
                 let btn_c = btn.clone();
                 let st_rc = Rc::clone(&self.hide_state);
+                let focused_c = Rc::clone(&focused_cell);
+                let minimized_c = Rc::clone(&minimized_cell);
+                let hop_gen_run = Rc::new(Cell::new(0u64));
                 btn.connect_clicked(move |_| {
                     prev_click.hide_immediate();
                     lbl_click.hide_immediate();
@@ -1839,11 +1996,11 @@ impl Dock {
                         x: ax,
                         y: ay,
                     });
-                    if was_focused && !was_minimized {
+                    if focused_c.get() && !minimized_c.get() {
                         ipc.send(IpcRequest::MinimizeWindow { window_id: win_id });
                     } else {
-                        if was_minimized {
-                            trigger_dock_launch_hop(&btn_c);
+                        if minimized_c.get() {
+                            trigger_dock_launch_hop(&btn_c, &hop_gen_run);
                         }
                         ipc.send(IpcRequest::SetOverview { open: false });
                         ipc.send(IpcRequest::FocusWindow { window_id: win_id });
@@ -1860,7 +2017,7 @@ impl Dock {
                 let tb_h = self.taskbar_box.clone();
                 let btn_h = btn.clone();
                 let st_h = Rc::clone(&self.hide_state);
-                let hover_title = display_name.to_string();
+                let title_h = Rc::clone(&title_cell);
                 hover_ctrl.connect_enter(move |_, _, _| {
                     let st = st_h.borrow();
                     if st.overview_open || st.workspaces_open || st.qs_open || st.nc_open {
@@ -1872,7 +2029,7 @@ impl Dock {
                     let (out_w, out_h) = cm_h.output_size();
                     let (sx, sy) = dock_button_center_screen_coords(&cm_h, &cont_h, &btn_h, &pos);
                     lbl_in.schedule_show(
-                        hover_title.clone(),
+                        title_h.borrow().clone(),
                         Rc::clone(&st_h),
                         cm_h.clone(),
                         cont_h.clone(),
@@ -1924,10 +2081,46 @@ impl Dock {
             }
             btn.add_controller(rc_gesture);
             self.running_box.append(&btn);
-            anchor_buttons.push((win_id, btn));
+            anchor_buttons.push((win_id, btn.clone()));
+            next_entries.push(RunningDockEntry {
+                window_id: win_id,
+                icon_spec,
+                icon_hint,
+                btn,
+                title: title_cell,
+                focused: focused_cell,
+                minimized: minimized_cell,
+            });
         }
+        *self.running_entries.borrow_mut() = next_entries;
         *self.known_window_ids.borrow_mut() = next_known;
         self.seeded_windows.set(true);
+
+        // Smoothly re-sync hover wave centers after GTK lays out the added/removed running icon
+        // without ever snapping existing magnified icons flat first.
+        {
+            self.wave_state.borrow_mut().dirty = true;
+            let wave_c = Rc::clone(&self.wave_state);
+            let win_c = self.window.clone();
+            let wrap_c = self.wrapper.clone();
+            let cont_c = self.container.clone();
+            let st_c = Rc::clone(&self.hide_state);
+            glib::idle_add_local_once(move || {
+                let hovered_pos = {
+                    let st = st_c.borrow();
+                    if st.hovered_dock {
+                        wave_c.borrow().last_window_pos
+                    } else {
+                        None
+                    }
+                };
+                if let Some((rx, ry)) = hovered_pos {
+                    update_dock_wave_from_window(&wave_c, &win_c, &wrap_c, &cont_c, &st_c, rx, ry);
+                } else {
+                    clear_dock_wave(&wave_c, &cont_c, &st_c);
+                }
+            });
+        }
 
         // Report each running window's exact Dock icon screen center once GTK finishes layout
         // so titlebar Minimize/Close and Super+H/Super+Q swoop accurately to/from that icon.
@@ -2157,6 +2350,44 @@ impl Dock {
     }
 }
 
+/// Reveals an auto-hidden / smart-hidden Dock immediately when the pointer hits the edge sensor,
+/// holding it open across a brief grace window so hiding the sensor strip never triggers a
+/// premature re-hide before the Dock surface maps and receives pointer focus.
+fn trigger_dock_sensor_reveal(
+    state_rc: &Rc<RefCell<DockHideState>>,
+    window: &ApplicationWindow,
+    sensor_window: &ApplicationWindow,
+    wrapper: &GtkBox,
+) {
+    let hold_gen = {
+        let mut st = state_rc.borrow_mut();
+        st.hovered_sensor = true;
+        st.reveal_hold_active = true;
+        st.reveal_hold_gen = st.reveal_hold_gen.wrapping_add(1);
+        st.reveal_hold_gen
+    };
+    sync_dock_visibility(state_rc, window, sensor_window, wrapper, false);
+
+    let st_c = Rc::clone(state_rc);
+    let win_c = window.clone();
+    let sen_c = sensor_window.clone();
+    let wrap_c = wrapper.clone();
+    glib::timeout_add_local_once(Duration::from_millis(1100), move || {
+        let should_sync = {
+            let mut st = st_c.borrow_mut();
+            if st.reveal_hold_gen == hold_gen && st.reveal_hold_active {
+                st.reveal_hold_active = false;
+                true
+            } else {
+                false
+            }
+        };
+        if should_sync {
+            sync_dock_visibility(&st_c, &win_c, &sen_c, &wrap_c, true);
+        }
+    });
+}
+
 fn sync_dock_visibility(
     state_rc: &Rc<RefCell<DockHideState>>,
     window: &ApplicationWindow,
@@ -2184,6 +2415,7 @@ fn sync_dock_visibility(
                 || popup_open
                 || st.hovered_dock
                 || st.hovered_sensor
+                || st.reveal_hold_active
                 || (st.smart_hide && !st.auto_hide && !st.window_overlaps_dock);
             (0, show, !show, false)
         }
@@ -2300,13 +2532,31 @@ fn sync_dock_input_region(window: &ApplicationWindow, hide_state: &Rc<RefCell<Do
     }
 }
 
-/// Triggers an expressive Material 3 spring launch hop on a clicked Dock icon.
-fn trigger_dock_launch_hop(btn: &Button) {
+/// Triggers a single-node critically-damped launch lift on a clicked Dock icon with a
+/// generation guard so rapid double-clicks extend cleanly instead of cutting off early.
+fn trigger_dock_launch_hop(btn: &Button, hop_gen: &Rc<Cell<u64>>) {
+    let next = hop_gen.get().wrapping_add(1);
+    hop_gen.set(next);
     btn.add_css_class("dock-launch-hop");
     let btn_c = btn.clone();
-    glib::timeout_add_local_once(Duration::from_millis(190), move || {
-        btn_c.remove_css_class("dock-launch-hop");
+    let gen_c = Rc::clone(hop_gen);
+    glib::timeout_add_local_once(Duration::from_millis(180), move || {
+        if gen_c.get() == next {
+            btn_c.remove_css_class("dock-launch-hop");
+        }
     });
+}
+
+fn sync_dock_button_dot_focused(btn: &Button, focused: bool) {
+    if let Some(wave_slot) = btn.child().and_then(|w| w.downcast::<DockWaveSlot>().ok())
+        && let Some(dot) = wave_slot.dot()
+    {
+        if focused {
+            dot.add_css_class("focused");
+        } else {
+            dot.remove_css_class("focused");
+        }
+    }
 }
 
 fn dock_point_screen_coords(
@@ -2417,19 +2667,14 @@ fn make_widget_dock_button(
     // Custom DockLabelPopup renders above bottom dock/panel icons so titles never clip off-screen.
     btn.set_has_tooltip(false);
 
-    // Overlay keeps the app icon dead-center (horizontally & vertically) inside symmetric slot
-    // padding while the running/focused indicator dot sits cleanly at the bottom edge without
-    // displacing the icon upward.
-    let overlay = Overlay::new();
-    overlay.set_halign(Align::Center);
-    overlay.set_valign(Align::Center);
-
+    // DockWaveSlot keeps the app icon dead-center inside symmetric slot padding while applying
+    // continuous GPU-accelerated hover magnification (`gsk::Transform` inside `snapshot()`),
+    // with the running/focused indicator dot grounded cleanly at the bottom edge.
     let icon_slot = GtkBox::new(Orientation::Vertical, 0);
     icon_slot.add_css_class("neon-dock-icon-slot");
     icon_slot.set_halign(Align::Center);
     icon_slot.set_valign(Align::Center);
     icon_slot.append(child_widget);
-    overlay.set_child(Some(&icon_slot));
 
     let dot = GtkBox::new(Orientation::Horizontal, 0);
     dot.add_css_class("neon-dock-dot");
@@ -2442,9 +2687,9 @@ fn make_widget_dock_button(
     if focused {
         dot.add_css_class("focused");
     }
-    overlay.add_overlay(&dot);
 
-    btn.set_child(Some(&overlay));
+    let wave_slot = DockWaveSlot::new(&icon_slot, &dot);
+    btn.set_child(Some(&wave_slot));
     btn
 }
 
@@ -2464,8 +2709,8 @@ fn make_icon_dock_button(
 }
 
 fn update_dock_button_icon(btn: &Button, icon_spec: Option<&str>, icon_hint: &str, pixel_size: i32) {
-    if let Some(overlay) = btn.child().and_then(|w| w.downcast::<Overlay>().ok())
-        && let Some(icon_slot) = overlay.child().and_then(|w| w.downcast::<GtkBox>().ok())
+    if let Some(wave_slot) = btn.child().and_then(|w| w.downcast::<DockWaveSlot>().ok())
+        && let Some(icon_slot) = wave_slot.icon_slot()
         && let Some(first) = icon_slot.first_child()
     {
         let next_icon = load_app_icon(icon_spec, icon_hint, pixel_size);
@@ -2578,6 +2823,19 @@ fn compute_dock_workspace_overlap(
     let mut has_fullscreen = false;
     let mut window_overlaps_dock = false;
 
+    let any_non_fullscreen_focused = snapshot.windows.iter().any(|w| {
+        if w.minimized || w.fullscreen || !w.focused {
+            return false;
+        }
+        if let Some((ws_id, ref ws_win_ids)) = active_ws_info
+            && w.workspace_id != ws_id
+            && !ws_win_ids.contains(&w.id)
+        {
+            return false;
+        }
+        true
+    });
+
     for w in &snapshot.windows {
         if w.minimized {
             continue;
@@ -2589,7 +2847,9 @@ fn compute_dock_workspace_overlap(
             continue;
         }
         if w.fullscreen {
-            has_fullscreen = true;
+            if !any_non_fullscreen_focused {
+                has_fullscreen = true;
+            }
             window_overlaps_dock = true;
         } else if w.maximized {
             window_overlaps_dock = true;
@@ -2611,19 +2871,101 @@ fn compute_dock_workspace_overlap(
     (has_fullscreen, window_overlaps_dock)
 }
 
-/// Gaussian macOS-style dock wave magnification level (`0..=8`).
+/// Continuous Gaussian macOS-style dock wave weight (`0.0..=1.0`).
 ///
-/// The hovered icon reaches level 8, immediate left/right neighbors reach ~6,
-/// second neighbors swell gently (~2), and distant icons stay at rest (`0`).
-pub(crate) fn compute_wave_level(cursor_axis: f64, btn_center: f64, pitch: f64) -> u8 {
+/// The hovered icon reaches `1.0`, immediate left/right neighbors reach `~0.72`,
+/// second neighbors swell gently (`~0.27`), and distant icons rest cleanly at `0.0`.
+pub(crate) fn compute_wave_weight(cursor_axis: f64, btn_center: f64, pitch: f64) -> f64 {
     let pitch = pitch.max(24.0);
     let dist = (cursor_axis - btn_center).abs() / pitch;
     if dist >= 3.2 {
-        return 0;
+        return 0.0;
     }
     let sigma = 1.24;
-    let weight = (-0.5 * (dist / sigma).powi(2)).exp();
-    (weight * 8.0).round().clamp(0.0, 8.0) as u8
+    (-0.5 * (dist / sigma).powi(2)).exp()
+}
+
+/// Smooth zero-net-expansion Gaussian dipole lateral parting offset (in logical px).
+///
+/// Keeps the hovered icon dead-center (`0.0px` horizontal drift for Fitts's Law) while
+/// smoothly parting immediate neighbors outward so magnified icons never crowd each other
+/// and the outer Dock pill / Wayland surface NEVER resizes mid-animation.
+pub(crate) fn compute_wave_parting(
+    cursor_axis: f64,
+    btn_center: f64,
+    pitch: f64,
+    max_parting_px: f64,
+) -> f64 {
+    let pitch = pitch.max(24.0);
+    let signed_dist = (btn_center - cursor_axis) / pitch;
+    if signed_dist.abs() >= 3.2 || max_parting_px <= 0.01 {
+        return 0.0;
+    }
+    let sigma = 1.24;
+    let u = signed_dist / sigma;
+    // Normalized derivative of Gaussian: peaks at exactly ±1.0 when |u| == 1.0 (|dist| == sigma).
+    let dipole = u * (0.5 - 0.5 * u * u).exp();
+    dipole * max_parting_px
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DockWaveProfile {
+    pub(crate) delta: f64,
+    pub(crate) max_lift: f64,
+    pub(crate) max_parting: f64,
+}
+
+/// Computes continuous peak scale delta, lift, and lateral parting for the active Dock geometry.
+pub(crate) fn compute_wave_profile(
+    raw_scale: f64,
+    icon_size: u32,
+    combined: bool,
+    headroom: i32,
+    vertical: bool,
+) -> DockWaveProfile {
+    let peak = raw_scale.clamp(1.10, 1.80);
+    let raw_delta = peak - 1.0;
+    let icon_f = f64::from(icon_size.clamp(22, 64));
+
+    if combined {
+        if headroom > 0 {
+            let delta = raw_delta * 0.72;
+            DockWaveProfile {
+                delta,
+                max_lift: (delta * 12.0).min(9.0),
+                max_parting: (delta * icon_f * 0.42).clamp(1.5, 11.0),
+            }
+        } else {
+            let delta = raw_delta * 0.55;
+            DockWaveProfile {
+                delta,
+                max_lift: (delta * 3.5).min(1.5),
+                max_parting: (delta * icon_f * 0.34).clamp(1.0, 8.5),
+            }
+        }
+    } else if vertical {
+        let delta = raw_delta * 0.90;
+        DockWaveProfile {
+            delta,
+            max_lift: (delta * 11.0).min(7.5),
+            max_parting: (delta * icon_f * 0.46).clamp(2.0, 12.5),
+        }
+    } else {
+        DockWaveProfile {
+            delta: raw_delta,
+            max_lift: (raw_delta * 17.5).min(10.5),
+            max_parting: (raw_delta * icon_f * 0.50).clamp(2.0, 13.0),
+        }
+    }
+}
+
+/// Frame-rate-independent exact exponential smoothing step (identical visual motion at 60/120/144/240Hz).
+pub(crate) fn step_wave_exponential(cur: f64, target: f64, dt_secs: f64, rate_per_sec: f64) -> f64 {
+    if dt_secs <= 0.0 || rate_per_sec <= 0.0 {
+        return cur;
+    }
+    let alpha = 1.0 - (-dt_secs * rate_per_sec).exp();
+    cur + (target - cur) * alpha
 }
 
 fn collect_dock_item_buttons(container: &GtkBox) -> Vec<Button> {
@@ -2653,33 +2995,44 @@ fn collect_dock_item_buttons(container: &GtkBox) -> Vec<Button> {
     out
 }
 
-fn strip_wave_classes(btn: &Button) {
-    for cls in DOCK_MAG_CLASSES {
-        btn.remove_css_class(cls);
-    }
-}
-
-fn clear_dock_wave(wave: &Rc<RefCell<DockWaveState>>, container: &GtkBox) {
-    let mut w = wave.borrow_mut();
-    for (btn, _) in &w.rest_rel_centers {
-        strip_wave_classes(btn);
-    }
-    for lvl in &mut w.levels {
-        *lvl = 0;
-    }
-    if w.rest_rel_centers.is_empty() {
-        for btn in collect_dock_item_buttons(container) {
-            strip_wave_classes(&btn);
-        }
+fn clear_dock_wave(
+    wave: &Rc<RefCell<DockWaveState>>,
+    container: &GtkBox,
+    hide_state: &Rc<RefCell<DockHideState>>,
+) {
+    let has_active = {
+        let mut w = wave.borrow_mut();
+        w.target_cursor_rel = None;
+        w.items
+            .iter()
+            .any(|it| it.cur_weight > 0.0005 || it.cur_parting.abs() > 0.015)
+    };
+    if has_active {
+        ensure_wave_tick_running(wave, container, hide_state);
     }
 }
 
 fn invalidate_dock_wave(wave: &Rc<RefCell<DockWaveState>>, container: &GtkBox) {
-    clear_dock_wave(wave, container);
     let mut w = wave.borrow_mut();
-    w.rest_rel_centers.clear();
-    w.levels.clear();
+    w.target_cursor_rel = None;
+    for item in &w.items {
+        item.slot.reset_wave_transform();
+    }
+    if w.items.is_empty() {
+        for btn in collect_dock_item_buttons(container) {
+            if let Some(slot) = btn.child().and_then(|c| c.downcast::<DockWaveSlot>().ok()) {
+                slot.reset_wave_transform();
+            }
+        }
+    }
+    w.items.clear();
     w.dirty = true;
+    w.last_frame_us = None;
+    if let Some(root) = container.root() {
+        root.queue_draw();
+    } else {
+        container.queue_draw();
+    }
 }
 
 /// Returns true when a pointer position mapped onto the dock icon container's primary axis
@@ -2741,7 +3094,7 @@ fn update_dock_wave_from_window(
         wave.borrow_mut().last_window_pos = Some((mx, my));
     }
     if !mag {
-        clear_dock_wave(wave, container);
+        clear_dock_wave(wave, container, hide_state);
         return;
     }
 
@@ -2815,7 +3168,10 @@ fn update_dock_wave_from_window(
         });
     }
 
-    let already_active = wave.borrow().levels.iter().any(|&l| l > 0);
+    let already_active = {
+        let w = wave.borrow();
+        w.target_cursor_rel.is_some() || w.items.iter().any(|it| it.cur_weight > 0.02)
+    };
     if !is_cursor_within_dock_cross_axis(
         mx,
         my,
@@ -2825,7 +3181,7 @@ fn update_dock_wave_from_window(
         &position,
         already_active,
     ) {
-        clear_dock_wave(wave, container);
+        clear_dock_wave(wave, container, hide_state);
         return;
     }
 
@@ -2847,11 +3203,295 @@ fn update_dock_wave_from_window(
     };
     let axis_pos = if vertical { cy } else { cx };
     if !is_cursor_within_dock_axis(axis_pos, live_span, pitch) {
-        clear_dock_wave(wave, container);
+        clear_dock_wave(wave, container, hide_state);
         return;
     }
 
     update_dock_wave(wave, container, hide_state, cx, cy);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum IntrinsicDockSlot {
+    Button(f64),
+    Separator(f64),
+}
+
+/// Computes exact un-magnified button centers relative to container center (`rel_center`) and
+/// median icon pitch from intrinsic per-item spans (independent of live CSS wave margins).
+fn compute_intrinsic_rest_centers(
+    groups: &[Vec<IntrinsicDockSlot>],
+    container_spacing: f64,
+    group_spacing: f64,
+) -> (Vec<f64>, f64) {
+    let mut cursor = 0.0_f64;
+    let mut raw_centers: Vec<f64> = Vec::new();
+    let mut non_empty_groups = 0usize;
+
+    for group in groups {
+        if group.is_empty() {
+            continue;
+        }
+        if non_empty_groups > 0 {
+            cursor += container_spacing;
+        }
+        non_empty_groups += 1;
+
+        for (i, slot) in group.iter().enumerate() {
+            if i > 0 {
+                cursor += group_spacing;
+            }
+            match *slot {
+                IntrinsicDockSlot::Button(span) => {
+                    raw_centers.push(cursor + span * 0.5);
+                    cursor += span;
+                }
+                IntrinsicDockSlot::Separator(span) => {
+                    cursor += span;
+                }
+            }
+        }
+    }
+
+    let half_span = cursor * 0.5;
+    let mut deltas: Vec<f64> = raw_centers
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .filter(|&d| d > 16.0 && d < 120.0)
+        .collect();
+    let pitch = if !deltas.is_empty() {
+        deltas.sort_by(|a, b| a.total_cmp(b));
+        deltas[deltas.len() / 2]
+    } else {
+        0.0
+    };
+    let rel_centers = raw_centers.into_iter().map(|c| c - half_span).collect();
+    (rel_centers, pitch)
+}
+
+fn measure_intrinsic_dock_layout(
+    container: &GtkBox,
+    vertical: bool,
+    icon_size: u32,
+    prev_items: &[DockWaveItemState],
+) -> (Vec<DockWaveItemState>, f64) {
+    let fallback_btn_span = f64::from(icon_size.clamp(22, 64)) + if vertical { 12.0 } else { 10.0 };
+    let compact = container.has_css_class("dock-compact");
+    let sep_span = if compact && !vertical { 9.0 } else { 11.0 };
+    let container_spacing = f64::from(container.spacing().max(0));
+
+    let mut groups: Vec<Vec<IntrinsicDockSlot>> = Vec::new();
+    let mut buttons: Vec<Button> = Vec::new();
+    let mut group_spacing = container_spacing;
+
+    let mut child = container.first_child();
+    while let Some(w) = child {
+        if w.is_visible() {
+            if let Ok(btn) = w.clone().downcast::<Button>() {
+                if btn.has_css_class("neon-dock-item") {
+                    let allocated = if vertical { btn.height() } else { btn.width() };
+                    let span = if allocated > 12 {
+                        f64::from(allocated)
+                    } else {
+                        fallback_btn_span
+                    };
+                    buttons.push(btn);
+                    groups.push(vec![IntrinsicDockSlot::Button(span)]);
+                }
+            } else if let Ok(inner_box) = w.clone().downcast::<GtkBox>() {
+                group_spacing = f64::from(inner_box.spacing().max(0));
+                let mut g = Vec::new();
+                let mut sub = inner_box.first_child();
+                while let Some(sw) = sub {
+                    if sw.is_visible()
+                        && let Ok(btn) = sw.clone().downcast::<Button>()
+                        && btn.has_css_class("neon-dock-item")
+                    {
+                        let allocated = if vertical { btn.height() } else { btn.width() };
+                        let span = if allocated > 12 {
+                            f64::from(allocated)
+                        } else {
+                            fallback_btn_span
+                        };
+                        buttons.push(btn);
+                        g.push(IntrinsicDockSlot::Button(span));
+                    }
+                    sub = sw.next_sibling();
+                }
+                if !g.is_empty() {
+                    groups.push(g);
+                }
+            } else if w.has_css_class("neon-dock-separator") {
+                groups.push(vec![IntrinsicDockSlot::Separator(sep_span)]);
+            }
+        }
+        child = w.next_sibling();
+    }
+
+    let (rel_centers, measured_pitch) =
+        compute_intrinsic_rest_centers(&groups, container_spacing, group_spacing);
+    let pitch = if measured_pitch > 16.0 {
+        measured_pitch
+    } else {
+        fallback_btn_span + group_spacing
+    };
+    let mut items = Vec::with_capacity(buttons.len());
+    for (btn, rel_center) in buttons.into_iter().zip(rel_centers.into_iter()) {
+        let Some(slot) = btn.child().and_then(|c| c.downcast::<DockWaveSlot>().ok()) else {
+            continue;
+        };
+        let (cur_weight, cur_parting) = prev_items
+            .iter()
+            .find(|p| p.btn == btn)
+            .map(|p| (p.cur_weight, p.cur_parting))
+            .unwrap_or((0.0, 0.0));
+        items.push(DockWaveItemState {
+            btn,
+            slot,
+            rel_center,
+            cur_weight,
+            cur_parting,
+        });
+    }
+    (items, pitch)
+}
+
+/// Ensures a single vsync-locked `GdkFrameClock` tick loop is driving all `DockWaveSlot`
+/// GPU transforms on `container`. Runs at the display's native refresh rate (60/120/144/240Hz)
+/// with ZERO CSS class churn, ZERO layout recalculations, and ZERO Wayland surface resizes,
+/// and automatically stops with 0% CPU wakeups as soon as every icon settles.
+fn ensure_wave_tick_running(
+    wave: &Rc<RefCell<DockWaveState>>,
+    container: &GtkBox,
+    hide_state: &Rc<RefCell<DockHideState>>,
+) {
+    {
+        let mut w = wave.borrow_mut();
+        if w.tick_active {
+            return;
+        }
+        w.tick_active = true;
+        w.last_frame_us = None;
+    }
+
+    let wave_c = Rc::clone(wave);
+    let hide_c = Rc::clone(hide_state);
+    container.add_tick_callback(move |cont, clock| {
+        if !cont.is_mapped() {
+            let mut w = wave_c.borrow_mut();
+            w.tick_active = false;
+            w.last_frame_us = None;
+            return glib::ControlFlow::Break;
+        }
+
+        let (mag, mag_scale, combined, headroom, position, vertical, icon_size, anim_on, speed_scale) = {
+            let st = hide_c.borrow();
+            let vertical = !st.combined_mode && (st.position == "left" || st.position == "right");
+            (
+                st.magnification,
+                st.magnification_scale,
+                st.combined_mode,
+                st.combined_headroom,
+                st.position.clone(),
+                vertical,
+                st.icon_size,
+                st.wave_animations_enabled,
+                st.speed_scale,
+            )
+        };
+
+        let now_us = clock.frame_time();
+        let mut w = wave_c.borrow_mut();
+        let dt_secs = match w.last_frame_us {
+            Some(prev) if now_us > prev => ((now_us - prev) as f64 / 1_000_000.0).clamp(0.001, 0.050),
+            _ => 1.0 / 60.0,
+        };
+        w.last_frame_us = Some(now_us);
+
+        if w.dirty || w.vertical != vertical || w.items.is_empty() {
+            let (items, pitch) = measure_intrinsic_dock_layout(cont, vertical, icon_size, &w.items);
+            if items.is_empty() {
+                w.tick_active = false;
+                w.last_frame_us = None;
+                return glib::ControlFlow::Break;
+            }
+            w.items = items;
+            w.pitch = pitch;
+            w.vertical = vertical;
+            w.dirty = false;
+        }
+
+        let profile = compute_wave_profile(mag_scale, icon_size, combined, headroom, vertical);
+        let target_cursor = if mag { w.target_cursor_rel } else { None };
+        let pitch = w.pitch;
+        let rate = if target_cursor.is_some() {
+            28.0 * speed_scale
+        } else {
+            19.0 * speed_scale
+        };
+
+        let mut any_pending = false;
+        let mut any_visual_change = false;
+
+        for item in &mut w.items {
+            let (target_w, target_p) = match target_cursor {
+                Some(cursor_rel) => (
+                    compute_wave_weight(cursor_rel, item.rel_center, pitch),
+                    compute_wave_parting(cursor_rel, item.rel_center, pitch, profile.max_parting),
+                ),
+                None => (0.0, 0.0),
+            };
+
+            if anim_on {
+                item.cur_weight = step_wave_exponential(item.cur_weight, target_w, dt_secs, rate);
+                item.cur_parting = step_wave_exponential(item.cur_parting, target_p, dt_secs, rate);
+            } else {
+                item.cur_weight = target_w;
+                item.cur_parting = target_p;
+            }
+
+            let dw = (target_w - item.cur_weight).abs();
+            let dp = (target_p - item.cur_parting).abs();
+            if dw < 0.0008 && dp < 0.02 {
+                item.cur_weight = target_w;
+                item.cur_parting = target_p;
+            } else {
+                any_pending = true;
+            }
+
+            let scale = (1.0 + profile.delta * item.cur_weight) as f32;
+            let lift = (profile.max_lift * item.cur_weight) as f32;
+            let part = item.cur_parting as f32;
+
+            let (tx, ty, dot_tx, dot_ty) = if vertical {
+                let edge_push = if position == "right" { -lift } else { lift };
+                (edge_push, part, 0.0, part)
+            } else {
+                (part, -lift, part, 0.0)
+            };
+
+            if item.slot.set_wave_transform(tx, ty, dot_tx, dot_ty, scale) {
+                any_visual_change = true;
+            }
+        }
+
+        if any_visual_change {
+            // Queue draw on the dock window root so pixels magnified into the transparent top
+            // headroom above `.neon-dock-container` always repaint cleanly with zero trails.
+            if let Some(root) = cont.root() {
+                root.queue_draw();
+            } else {
+                cont.queue_draw();
+            }
+        }
+
+        if !any_pending {
+            w.tick_active = false;
+            w.last_frame_us = None;
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
 }
 
 fn update_dock_wave(
@@ -2867,11 +3507,10 @@ fn update_dock_wave(
         (st.magnification, vertical, st.icon_size)
     };
     if !mag {
-        clear_dock_wave(wave, container);
+        clear_dock_wave(wave, container, hide_state);
         return;
     }
 
-    let mut w = wave.borrow_mut();
     let live_span = if vertical {
         f64::from(container.height())
     } else {
@@ -2881,65 +3520,25 @@ fn update_dock_wave(
         return;
     }
 
-    if w.dirty || w.vertical != vertical || w.rest_rel_centers.is_empty() {
-        let buttons = collect_dock_item_buttons(container);
-        for btn in &buttons {
-            strip_wave_classes(btn);
-        }
-        let half_span = live_span * 0.5;
-        let mut centers = Vec::with_capacity(buttons.len());
-        let mut raw_coords = Vec::with_capacity(buttons.len());
-        for btn in buttons {
-            if let Some(bounds) = btn.compute_bounds(container) {
-                let c = if vertical {
-                    f64::from(bounds.y()) + f64::from(bounds.height()) * 0.5
-                } else {
-                    f64::from(bounds.x()) + f64::from(bounds.width()) * 0.5
-                };
-                raw_coords.push(c);
-                centers.push((btn, c - half_span));
+    {
+        let mut w = wave.borrow_mut();
+        if w.dirty || w.vertical != vertical || w.items.is_empty() {
+            let (items, pitch) =
+                measure_intrinsic_dock_layout(container, vertical, icon_size, &w.items);
+            if items.is_empty() {
+                return;
             }
+            w.items = items;
+            w.pitch = pitch;
+            w.vertical = vertical;
+            w.dirty = false;
         }
-        if centers.is_empty() {
-            return;
-        }
-        let mut deltas: Vec<f64> = raw_coords
-            .windows(2)
-            .map(|pair| (pair[1] - pair[0]).abs())
-            .filter(|&d| d > 16.0 && d < 120.0)
-            .collect();
-        let pitch = if !deltas.is_empty() {
-            deltas.sort_by(|a, b| a.total_cmp(b));
-            deltas[deltas.len() / 2]
-        } else {
-            f64::from(icon_size.clamp(22, 64)) + 12.0
-        };
-        w.levels = vec![0; centers.len()];
-        w.rest_rel_centers = centers;
-        w.pitch = pitch;
-        w.vertical = vertical;
-        w.dirty = false;
+        let cursor_rel = (if vertical { my } else { mx }) - live_span * 0.5;
+        w.target_cursor_rel = Some(cursor_rel);
     }
 
-    let cursor_rel = (if vertical { my } else { mx }) - live_span * 0.5;
-    let pitch = w.pitch;
-    let DockWaveState {
-        rest_rel_centers,
-        levels,
-        ..
-    } = &mut *w;
-    for ((btn, rel_center), cur_lvl) in rest_rel_centers.iter().zip(levels.iter_mut()) {
-        let next_lvl = compute_wave_level(cursor_rel, *rel_center, pitch);
-        if *cur_lvl != next_lvl {
-            if *cur_lvl > 0 {
-                btn.remove_css_class(DOCK_MAG_CLASSES[(*cur_lvl - 1) as usize]);
-            }
-            if next_lvl > 0 {
-                btn.add_css_class(DOCK_MAG_CLASSES[(next_lvl - 1) as usize]);
-            }
-            *cur_lvl = next_lvl;
-        }
-    }
+    // Coalesce high-frequency pointer events cleanly into the single vsync-locked frame loop.
+    ensure_wave_tick_running(wave, container, hide_state);
 }
 
 #[cfg(test)]
@@ -3015,20 +3614,31 @@ mod tests {
     }
 
     #[test]
-    fn dock_wave_magnification_forms_gaussian_neighbor_bell_curve() {
-        let pitch = 48.0;
+    fn dock_wave_magnification_forms_continuous_gaussian_bell_and_dipole_parting() {
+        let pitch = 60.0;
         let center = 200.0;
-        let peak = compute_wave_level(center, center, pitch);
-        let neighbor_1 = compute_wave_level(center, center + pitch, pitch);
-        let neighbor_1_left = compute_wave_level(center, center - pitch, pitch);
-        let neighbor_2 = compute_wave_level(center, center + 2.0 * pitch, pitch);
-        let far = compute_wave_level(center, center + 4.0 * pitch, pitch);
+        let peak = compute_wave_weight(center, center, pitch);
+        let neighbor_1 = compute_wave_weight(center, center + pitch, pitch);
+        let neighbor_1_left = compute_wave_weight(center, center - pitch, pitch);
+        let neighbor_2 = compute_wave_weight(center, center + 2.0 * pitch, pitch);
+        let far = compute_wave_weight(center, center + 4.0 * pitch, pitch);
 
-        assert_eq!(peak, 8);
-        assert_eq!(neighbor_1, neighbor_1_left);
-        assert!(neighbor_1 >= 5 && neighbor_1 < peak);
-        assert!(neighbor_2 >= 1 && neighbor_2 < neighbor_1);
-        assert_eq!(far, 0);
+        assert!((peak - 1.0).abs() < 1e-6);
+        assert!((neighbor_1 - neighbor_1_left).abs() < 1e-6);
+        assert!(neighbor_1 > 0.65 && neighbor_1 < peak);
+        assert!(neighbor_2 > 0.20 && neighbor_2 < neighbor_1);
+        assert_eq!(far, 0.0);
+
+        // Zero-net-expansion dipole parting: hovered icon stays dead-center (0px drift),
+        // neighbors part symmetrically outward, and distant icons rest at 0px.
+        let p_self = compute_wave_parting(center, center, pitch, 6.0);
+        let p_right = compute_wave_parting(center, center + pitch, pitch, 6.0);
+        let p_left = compute_wave_parting(center, center - pitch, pitch, 6.0);
+        let p_far = compute_wave_parting(center, center + 4.0 * pitch, pitch, 6.0);
+        assert!(p_self.abs() < 1e-9);
+        assert!(p_right > 4.0 && p_right <= 6.01);
+        assert!((p_right + p_left).abs() < 1e-9);
+        assert_eq!(p_far, 0.0);
     }
 
     #[test]
@@ -3048,13 +3658,31 @@ mod tests {
     }
 
     #[test]
-    fn dock_wave_css_scales_peak_transform_with_configured_magnification() {
-        let subtle = crate::style::build_dock_wave_css(1.10);
-        let dramatic = crate::style::build_dock_wave_css(1.80);
+    fn dock_wave_profile_scales_smoothly_and_exponential_step_is_refresh_rate_invariant() {
+        let subtle = compute_wave_profile(1.10, 47, false, 0, false);
+        let dramatic = compute_wave_profile(1.80, 47, false, 0, false);
+        assert!((subtle.delta - 0.10).abs() < 1e-6);
+        assert!((dramatic.delta - 0.80).abs() < 1e-6);
+        assert!(dramatic.max_lift > subtle.max_lift);
+        assert!(dramatic.max_parting > subtle.max_parting);
 
-        assert!(subtle.contains("scale(1.100)"));
-        assert!(dramatic.contains("scale(1.800)"));
-        assert_ne!(subtle, dramatic);
+        // 60Hz (6 frames of 1/60s) and 144Hz (14.4 frames -> 120Hz = 12 frames of 1/120s)
+        // must arrive at the exact same position after 100ms.
+        let mut w60 = 0.0;
+        for _ in 0..6 {
+            w60 = step_wave_exponential(w60, 1.0, 1.0 / 60.0, 28.0);
+        }
+        let mut w120 = 0.0;
+        for _ in 0..12 {
+            w120 = step_wave_exponential(w120, 1.0, 1.0 / 120.0, 28.0);
+        }
+        let mut w240 = 0.0;
+        for _ in 0..24 {
+            w240 = step_wave_exponential(w240, 1.0, 1.0 / 240.0, 28.0);
+        }
+        assert!((w60 - w120).abs() < 1e-9);
+        assert!((w60 - w240).abs() < 1e-9);
+        assert!(w60 > 0.90 && w60 < 1.0);
     }
 
     #[test]
@@ -3086,5 +3714,121 @@ mod tests {
         assert!(pill_block.contains("background-color: transparent;"));
         assert!(pill_block.contains("border: none;"));
         assert!(pill_block.contains("box-shadow: none;"));
+    }
+
+    #[test]
+    fn dock_launch_hop_lives_strictly_on_icon_slot_never_double_stacking_on_button() {
+        let css = crate::style::build_shell_css(
+            &neon_ipc::AppearanceInfo::default(),
+            &neon_ipc::EffectsInfo::default(),
+        );
+        // Outer button must never apply its own dock-launch-hop transform (prevents double-jump).
+        assert!(!css.contains("button.neon-dock-item.dock-launch-hop {"));
+        // Single-node launch-hop must live on `.neon-dock-icon-slot`.
+        assert!(css.contains("button.neon-dock-item.dock-launch-hop .neon-dock-icon-slot"));
+    }
+
+    #[test]
+    fn intrinsic_rest_centers_are_symmetric_and_invariant_to_wave_margins() {
+        let groups = vec![
+            vec![
+                IntrinsicDockSlot::Button(56.0),
+                IntrinsicDockSlot::Button(56.0),
+                IntrinsicDockSlot::Button(56.0),
+            ],
+            vec![IntrinsicDockSlot::Separator(11.0)],
+            vec![IntrinsicDockSlot::Button(56.0)],
+            vec![IntrinsicDockSlot::Separator(11.0)],
+            vec![IntrinsicDockSlot::Button(56.0)],
+            vec![IntrinsicDockSlot::Button(56.0)],
+        ];
+        let (centers, pitch) = compute_intrinsic_rest_centers(&groups, 4.0, 4.0);
+        assert_eq!(centers.len(), 6);
+        // Adjacent buttons within pinned_box are exactly 56 + 4 = 60px apart.
+        assert!((centers[1] - centers[0] - 60.0).abs() < 1e-6);
+        assert!((centers[2] - centers[1] - 60.0).abs() < 1e-6);
+        assert!((pitch - 60.0).abs() < 1e-6);
+        // First and last centers are symmetric around 0 (since all button spans equal 56.0).
+        assert!((centers[0] + centers[5]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn background_fullscreen_under_focused_maximized_window_keeps_smart_hide_sensor_enabled() {
+        let bg_fullscreen = neon_ipc::WindowInfo {
+            id: 4,
+            workspace_id: 1,
+            app_id: Some("brave-origin".into()),
+            title: Some("Video".into()),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            focused: false,
+            minimized: false,
+            maximized: false,
+            fullscreen: true,
+            tiled: false,
+            always_on_top: false,
+        };
+        let fg_maximized = neon_ipc::WindowInfo {
+            id: 6,
+            workspace_id: 1,
+            app_id: Some("antigravity".into()),
+            title: Some("Antigravity".into()),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            focused: true,
+            minimized: false,
+            maximized: true,
+            fullscreen: false,
+            tiled: false,
+            always_on_top: false,
+        };
+        let mut snap = neon_ipc::DesktopSnapshot {
+            active_workspace_index: 0,
+            overview_open: false,
+            locked: false,
+            workspaces: vec![neon_ipc::WorkspaceInfo {
+                id: 1,
+                index: 0,
+                active: true,
+                pinned: false,
+                window_ids: vec![4, 6],
+            }],
+            windows: vec![bg_fullscreen, fg_maximized],
+            outputs: vec![neon_ipc::OutputInfo {
+                name: "eDP-1".into(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale: 1.0,
+                refresh_mhz: 60_000,
+                available_refresh_rates_mhz: vec![60_000],
+                primary: true,
+                transform: "normal".into(),
+            }],
+            effects: neon_ipc::EffectsInfo::default(),
+            appearance: neon_ipc::AppearanceInfo::default(),
+            window_behavior: neon_ipc::WindowBehaviorInfo::default(),
+            xwayland_display: None,
+        };
+
+        // Focused maximized window on top: Smart Hide hides dock (`overlaps == true`),
+        // but does NOT suppress the edge sensor (`has_fullscreen == false`).
+        assert_eq!(
+            compute_dock_workspace_overlap(&snap, "bottom", 68, 560, 1360, 1920, 1080 - 68),
+            (false, true)
+        );
+
+        // When the fullscreen window itself becomes focused, edge sensor IS suppressed.
+        snap.windows[0].focused = true;
+        snap.windows[1].focused = false;
+        assert_eq!(
+            compute_dock_workspace_overlap(&snap, "bottom", 68, 560, 1360, 1920, 1080 - 68),
+            (true, true)
+        );
     }
 }

@@ -62,6 +62,7 @@ struct TestClientState {
     received_keys: Vec<u32>,
     received_pointer_enter: bool,
     received_pointer_buttons: Vec<u32>,
+    received_pointer_axis: Vec<f64>,
     received_close: bool,
 }
 
@@ -281,6 +282,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for TestClientState {
             }
             wl_pointer::Event::Button { button, .. } => {
                 state.received_pointer_buttons.push(button);
+            }
+            wl_pointer::Event::Axis { value, .. } => {
+                state.received_pointer_axis.push(value);
             }
             _ => {}
         }
@@ -2747,4 +2751,301 @@ fn auto_tiling_gaps_maximize_reflow_resize_and_dead_cleanup() {
     h1.join().unwrap();
     h2.join().unwrap();
     h3.join().unwrap();
+}
+
+#[test]
+fn ipc_input_injection_move_resize_and_lock_screen_guard() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixStream as StdUnixStream;
+
+    use neon_compositor::{ipc::IpcServer, wayland::session_lock::SessionLockState};
+    use neon_ipc::{
+        IpcPayload, IpcRequest, IpcRequestEnvelope, IpcResult, IpcServerMessage, PROTOCOL_VERSION,
+        encode_frame,
+    };
+
+    let (_event_loop, mut display, mut state) = create_headless_server();
+
+    let sock_dir = std::env::temp_dir().join(format!(
+        "neon-test-mcp-ipc-{}-{}",
+        std::process::id(),
+        u32::from(SERIAL_COUNTER.next_serial())
+    ));
+    let _ = std::fs::remove_dir_all(&sock_dir);
+    let sock_path = sock_dir.join("ipc.sock");
+    let mut ipc_server = IpcServer::bind(sock_path.clone()).unwrap();
+
+    // Connect a real Wayland client window.
+    let (server_sock, client_sock) = UnixStream::pair().unwrap();
+    state.insert_client(server_sock);
+
+    let mapped = Arc::new(AtomicBool::new(false));
+    let mapped_c = Arc::clone(&mapped);
+    let exit_flag = Arc::new(AtomicBool::new(false));
+    let exit_c = Arc::clone(&exit_flag);
+
+    let client_handle = thread::spawn(move || {
+        let conn = Connection::from_socket(client_sock).unwrap();
+        let mut eq = conn.new_event_queue();
+        let qh = eq.handle();
+        let _reg = conn.display().get_registry(&qh, ());
+        let mut cs = TestClientState::default();
+        while cs.compositor.is_none()
+            || cs.shm.is_none()
+            || cs.wm_base.is_none()
+            || cs.pointer.is_none()
+            || cs.keyboard.is_none()
+        {
+            eq.blocking_dispatch(&mut cs).unwrap();
+        }
+        let surf = cs.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg_surf = cs
+            .wm_base
+            .as_ref()
+            .unwrap()
+            .get_xdg_surface(&surf, &qh, ());
+        let toplevel = xdg_surf.get_toplevel(&qh, ());
+        toplevel.set_title("MCP Target".into());
+        surf.commit();
+        while !cs.configured {
+            eq.blocking_dispatch(&mut cs).unwrap();
+        }
+        let (_f, _p, buf) = create_shm_buffer(cs.shm.as_ref().unwrap(), &qh, 400, 300);
+        surf.attach(Some(&buf), 0, 0);
+        surf.commit();
+        conn.flush().unwrap();
+        mapped_c.store(true, Ordering::SeqCst);
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !exit_c.load(Ordering::SeqCst) && Instant::now() < deadline {
+            let _ = eq.roundtrip(&mut cs);
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        drop(toplevel);
+        drop(xdg_surf);
+        drop(surf);
+        let _ = conn.flush();
+        (
+            cs.received_pointer_enter,
+            cs.received_pointer_buttons,
+            cs.received_pointer_axis,
+            cs.received_keyboard_enter,
+            cs.received_keys,
+            cs.last_configure_size,
+        )
+    });
+
+    let dl = Instant::now() + Duration::from_secs(4);
+    while !mapped.load(Ordering::SeqCst) && Instant::now() < dl {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..8 {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let wid = state.wm.all_window_ids()[0];
+
+    let mut ipc_stream = StdUnixStream::connect(&sock_path).unwrap();
+    ipc_stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut reader = BufReader::new(ipc_stream.try_clone().unwrap());
+    let mut next_id = 1u64;
+
+    let mut ipc_call = |ipc_server: &mut IpcServer,
+                        display: &mut Display<NeonState>,
+                        state: &mut NeonState,
+                        request: IpcRequest|
+     -> IpcResult {
+        let id = next_id;
+        next_id += 1;
+        let frame = encode_frame(&IpcRequestEnvelope {
+            version: PROTOCOL_VERSION,
+            id,
+            request,
+        })
+        .unwrap();
+        ipc_stream.write_all(&frame).unwrap();
+        ipc_stream.flush().unwrap();
+        for _ in 0..10 {
+            ipc_server.poll_requests(state);
+            pump_server(display, state);
+            thread::sleep(Duration::from_millis(4));
+        }
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        match serde_json::from_str::<IpcServerMessage>(&line).unwrap() {
+            IpcServerMessage::Response { result, .. } => result,
+            other => panic!("expected IPC Response, got {other:?}"),
+        }
+    };
+
+    // 1. MoveResizeWindow positions and sizes the window precisely.
+    match ipc_call(
+        &mut ipc_server,
+        &mut display,
+        &mut state,
+        IpcRequest::MoveResizeWindow {
+            window_id: wid.0,
+            x: Some(100),
+            y: Some(120),
+            width: Some(500),
+            height: Some(360),
+        },
+    ) {
+        IpcResult::Ok { .. } => {}
+        other => panic!("MoveResizeWindow failed: {other:?}"),
+    }
+    let geom = state.wm.get(wid).unwrap().current_geometry;
+    assert_eq!((geom.loc.x, geom.loc.y, geom.size.w, geom.size.h), (100, 120, 500, 360));
+
+    // 2. InjectPointerMove moves cursor inside the window and GetPointer reports window_under_id.
+    match ipc_call(
+        &mut ipc_server,
+        &mut display,
+        &mut state,
+        IpcRequest::InjectPointerMove { x: 250.0, y: 240.0 },
+    ) {
+        IpcResult::Ok { .. } => {}
+        other => panic!("InjectPointerMove failed: {other:?}"),
+    }
+    match ipc_call(&mut ipc_server, &mut display, &mut state, IpcRequest::GetPointer) {
+        IpcResult::Ok {
+            payload:
+                IpcPayload::Pointer {
+                    x,
+                    y,
+                    window_under_id,
+                    ..
+                },
+        } => {
+            assert!((x - 250.0).abs() < 0.5 && (y - 240.0).abs() < 0.5);
+            assert_eq!(window_under_id, Some(wid.0));
+        }
+        other => panic!("GetPointer failed: {other:?}"),
+    }
+
+    // 3. InjectPointerButton (left click) & InjectPointerScroll deliver native Wayland events.
+    for pressed in [true, false] {
+        match ipc_call(
+            &mut ipc_server,
+            &mut display,
+            &mut state,
+            IpcRequest::InjectPointerButton {
+                button: 0x110,
+                pressed,
+                x: None,
+                y: None,
+            },
+        ) {
+            IpcResult::Ok { .. } => {}
+            other => panic!("InjectPointerButton({pressed}) failed: {other:?}"),
+        }
+    }
+    match ipc_call(
+        &mut ipc_server,
+        &mut display,
+        &mut state,
+        IpcRequest::InjectPointerScroll {
+            dx: 0.0,
+            dy: 30.0,
+            x: None,
+            y: None,
+        },
+    ) {
+        IpcResult::Ok { .. } => {}
+        other => panic!("InjectPointerScroll failed: {other:?}"),
+    }
+
+    // 4. InjectKey (XKB 38 = evdev 30 = KEY_A) delivers native wl_keyboard::key to focused app,
+    //    and invalid keycodes (< 8) are rejected.
+    for pressed in [true, false] {
+        match ipc_call(
+            &mut ipc_server,
+            &mut display,
+            &mut state,
+            IpcRequest::InjectKey {
+                keycode: 38,
+                pressed,
+            },
+        ) {
+            IpcResult::Ok { .. } => {}
+            other => panic!("InjectKey({pressed}) failed: {other:?}"),
+        }
+    }
+    match ipc_call(
+        &mut ipc_server,
+        &mut display,
+        &mut state,
+        IpcRequest::InjectKey {
+            keycode: 2,
+            pressed: true,
+        },
+    ) {
+        IpcResult::Err { code, .. } => assert_eq!(code, "invalid_keycode"),
+        other => panic!("expected invalid_keycode error, got {other:?}"),
+    }
+
+    // 5. Security invariant: while locked, ALL synthetic input injection MUST be rejected.
+    state.lock_state = SessionLockState::Locked {
+        surfaces: Default::default(),
+    };
+    for req in [
+        IpcRequest::InjectPointerMove { x: 10.0, y: 10.0 },
+        IpcRequest::InjectPointerButton {
+            button: 0x110,
+            pressed: true,
+            x: None,
+            y: None,
+        },
+        IpcRequest::InjectPointerScroll {
+            dx: 0.0,
+            dy: 10.0,
+            x: None,
+            y: None,
+        },
+        IpcRequest::InjectKey {
+            keycode: 38,
+            pressed: true,
+        },
+    ] {
+        match ipc_call(&mut ipc_server, &mut display, &mut state, req) {
+            IpcResult::Err { code, .. } => assert_eq!(code, "session_locked"),
+            other => panic!("expected session_locked when locked, got {other:?}"),
+        }
+    }
+    state.lock_state = SessionLockState::Unlocked;
+
+    // Give client thread time to receive all flushed Wayland events, then verify!
+    for _ in 0..10 {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(8));
+    }
+    exit_flag.store(true, Ordering::SeqCst);
+    let dl2 = Instant::now() + Duration::from_secs(3);
+    while !client_handle.is_finished() && Instant::now() < dl2 {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let (ptr_enter, ptr_btns, ptr_axis, kbd_enter, keys, cfg_size) = client_handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(&sock_dir);
+
+    assert!(ptr_enter, "client must receive wl_pointer::enter from InjectPointerMove");
+    assert!(
+        ptr_btns.contains(&0x110),
+        "client must receive BTN_LEFT from InjectPointerButton, got {ptr_btns:?}"
+    );
+    assert!(
+        !ptr_axis.is_empty(),
+        "client must receive wl_pointer::axis from InjectPointerScroll"
+    );
+    assert!(kbd_enter, "client must have keyboard focus after click");
+    assert!(
+        keys.contains(&30),
+        "client must receive Linux evdev KEY_A (30) from XKB keycode 38, got {keys:?}"
+    );
+    assert_eq!(cfg_size, (500, 360), "MoveResizeWindow must configure client size");
 }

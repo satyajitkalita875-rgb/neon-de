@@ -59,6 +59,8 @@ struct PanelHideState {
     window_overlaps_panel: bool,
     hovered_panel: bool,
     hovered_sensor: bool,
+    reveal_hold_active: bool,
+    reveal_hold_gen: u64,
     currently_shown: bool,
     auto_exclusive_active: bool,
     anim_gen: u64,
@@ -85,6 +87,8 @@ impl Default for NetworkIconVisual {
 pub struct TopPanel {
     window: ApplicationWindow,
     sensor_window: ApplicationWindow,
+    sensor_strip: GtkBox,
+    last_sensor_width: Cell<i32>,
     bar: CenterBox,
     activities_btn: Button,
     ws_icon_area: DrawingArea,
@@ -150,19 +154,20 @@ impl TopPanel {
             window.set_exclusive_zone(31);
         }
 
-        // Invisible 3px top-edge hover sensor for Smart-Hide Top Bar reveal.
+        // Invisible 5px full-width top-edge Overlay hover sensor for Smart-Hide Top Bar reveal.
         let sensor_window = ApplicationWindow::builder()
             .application(app)
             .title("NEON DE Top Bar Sensor")
             .decorated(false)
-            .resizable(false)
-            .default_height(3)
+            .resizable(true)
+            .default_width(1920)
+            .default_height(5)
             .build();
         sensor_window.add_css_class("neon-edge-sensor-window");
         if gtk4_layer_shell::is_supported() {
             sensor_window.init_layer_shell();
             sensor_window.set_namespace(Some("neon-panel-sensor"));
-            sensor_window.set_layer(Layer::Top);
+            sensor_window.set_layer(Layer::Overlay);
             sensor_window.set_anchor(Edge::Top, true);
             sensor_window.set_anchor(Edge::Left, true);
             sensor_window.set_anchor(Edge::Right, true);
@@ -171,8 +176,9 @@ impl TopPanel {
         }
         let sensor_strip = GtkBox::new(Orientation::Horizontal, 0);
         sensor_strip.add_css_class("neon-edge-sensor-strip");
-        sensor_strip.set_size_request(-1, 3);
+        sensor_strip.set_size_request(1920, 5);
         sensor_strip.set_hexpand(true);
+        sensor_strip.set_vexpand(true);
         sensor_window.set_child(Some(&sensor_strip));
         sensor_window.set_visible(false);
 
@@ -492,8 +498,31 @@ impl TopPanel {
             let sen_in = sensor_window.clone();
             let bar_in = bar.clone();
             motion.connect_enter(move |_, _, _| {
-                st_in.borrow_mut().hovered_panel = true;
+                {
+                    let mut st = st_in.borrow_mut();
+                    st.hovered_panel = true;
+                    st.reveal_hold_active = false;
+                }
                 sync_panel_visibility(&st_in, &win_in, &sen_in, &bar_in, false);
+            });
+            let st_mv = Rc::clone(&hide_state);
+            let win_mv = window.clone();
+            let sen_mv = sensor_window.clone();
+            let bar_mv = bar.clone();
+            motion.connect_motion(move |_, _, _| {
+                let needs_sync = {
+                    let mut st = st_mv.borrow_mut();
+                    if !st.hovered_panel || st.reveal_hold_active {
+                        st.hovered_panel = true;
+                        st.reveal_hold_active = false;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if needs_sync {
+                    sync_panel_visibility(&st_mv, &win_mv, &sen_mv, &bar_mv, false);
+                }
             });
             let st_out = Rc::clone(&hide_state);
             let win_out = window.clone();
@@ -507,13 +536,20 @@ impl TopPanel {
         }
         {
             let motion = EventControllerMotion::new();
+            motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
             let st_in = Rc::clone(&hide_state);
             let win_in = window.clone();
             let sen_in = sensor_window.clone();
             let bar_in = bar.clone();
             motion.connect_enter(move |_, _, _| {
-                st_in.borrow_mut().hovered_sensor = true;
-                sync_panel_visibility(&st_in, &win_in, &sen_in, &bar_in, false);
+                trigger_panel_sensor_reveal(&st_in, &win_in, &sen_in, &bar_in);
+            });
+            let st_mv = Rc::clone(&hide_state);
+            let win_mv = window.clone();
+            let sen_mv = sensor_window.clone();
+            let bar_mv = bar.clone();
+            motion.connect_motion(move |_, _, _| {
+                trigger_panel_sensor_reveal(&st_mv, &win_mv, &sen_mv, &bar_mv);
             });
             let st_out = Rc::clone(&hide_state);
             let win_out = window.clone();
@@ -523,7 +559,7 @@ impl TopPanel {
                 st_out.borrow_mut().hovered_sensor = false;
                 sync_panel_visibility(&st_out, &win_out, &sen_out, &bar_out, true);
             });
-            sensor_strip.add_controller(motion);
+            sensor_window.add_controller(motion);
         }
 
         window.set_child(Some(&bar));
@@ -532,6 +568,8 @@ impl TopPanel {
         Self {
             window,
             sensor_window,
+            sensor_strip,
+            last_sensor_width: Cell::new(1920),
             bar,
             activities_btn,
             ws_icon_area,
@@ -790,6 +828,19 @@ impl TopPanel {
 
         // Compute fullscreen & smart-hide overlap strictly on the active workspace (an empty
         // active workspace must NEVER inherit fullscreen/overlap state from another workspace).
+        let out_w = snapshot
+            .outputs
+            .iter()
+            .find(|o| o.primary)
+            .or_else(|| snapshot.outputs.first())
+            .map(|o| o.width.max(320))
+            .unwrap_or(1920);
+        if self.last_sensor_width.get() != out_w {
+            self.last_sensor_width.set(out_w);
+            self.sensor_strip.set_size_request(out_w, 5);
+            self.sensor_window.set_default_size(out_w, 5);
+            self.sensor_window.queue_resize();
+        }
         let (has_fullscreen, window_overlaps_panel) = compute_panel_workspace_overlap(snapshot);
         let combined_mode = snapshot
             .appearance
@@ -1295,6 +1346,41 @@ pub(crate) fn draw_control_center_icon(
     let _ = cr.fill();
 }
 
+fn trigger_panel_sensor_reveal(
+    state_rc: &Rc<RefCell<PanelHideState>>,
+    window: &ApplicationWindow,
+    sensor_window: &ApplicationWindow,
+    bar: &CenterBox,
+) {
+    let hold_gen = {
+        let mut st = state_rc.borrow_mut();
+        st.hovered_sensor = true;
+        st.reveal_hold_active = true;
+        st.reveal_hold_gen = st.reveal_hold_gen.wrapping_add(1);
+        st.reveal_hold_gen
+    };
+    sync_panel_visibility(state_rc, window, sensor_window, bar, false);
+
+    let st_c = Rc::clone(state_rc);
+    let win_c = window.clone();
+    let sen_c = sensor_window.clone();
+    let bar_c = bar.clone();
+    glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+        let should_sync = {
+            let mut st = st_c.borrow_mut();
+            if st.reveal_hold_gen == hold_gen && st.reveal_hold_active {
+                st.reveal_hold_active = false;
+                true
+            } else {
+                false
+            }
+        };
+        if should_sync {
+            sync_panel_visibility(&st_c, &win_c, &sen_c, &bar_c, true);
+        }
+    });
+}
+
 fn sync_panel_visibility(
     state_rc: &Rc<RefCell<PanelHideState>>,
     window: &ApplicationWindow,
@@ -1318,6 +1404,7 @@ fn sync_panel_visibility(
                 || popup_open
                 || st.hovered_panel
                 || st.hovered_sensor
+                || st.reveal_hold_active
                 || !st.window_overlaps_panel;
             (false, show, !show, false)
         }
@@ -1503,20 +1590,31 @@ fn compute_panel_workspace_overlap(snapshot: &DesktopSnapshot) -> (bool, bool) {
     let active_ws_info: Option<(u64, HashSet<u64>)> =
         active_ws.map(|ws| (ws.id, ws.window_ids.iter().copied().collect()));
 
+    let active_ws_windows: Vec<&neon_ipc::WindowInfo> = snapshot
+        .windows
+        .iter()
+        .filter(|w| {
+            if w.minimized {
+                return false;
+            }
+            if let Some((ws_id, ref ws_win_ids)) = active_ws_info
+                && w.workspace_id != ws_id
+                && !ws_win_ids.contains(&w.id)
+            {
+                return false;
+            }
+            true
+        })
+        .collect();
+    let any_non_fullscreen_focused = active_ws_windows.iter().any(|w| w.focused && !w.fullscreen);
+
     let mut has_fullscreen = false;
     let mut window_overlaps_panel = false;
-    for w in &snapshot.windows {
-        if w.minimized {
-            continue;
-        }
-        if let Some((ws_id, ref ws_win_ids)) = active_ws_info
-            && w.workspace_id != ws_id
-            && !ws_win_ids.contains(&w.id)
-        {
-            continue;
-        }
+    for w in active_ws_windows {
         if w.fullscreen {
-            has_fullscreen = true;
+            if !any_non_fullscreen_focused {
+                has_fullscreen = true;
+            }
             window_overlaps_panel = true;
         } else if w.maximized || w.y < 34 {
             window_overlaps_panel = true;

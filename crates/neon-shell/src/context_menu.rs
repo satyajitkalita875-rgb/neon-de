@@ -21,7 +21,7 @@ use std::{
 };
 
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerKey,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, EventControllerKey,
     EventControllerMotion, GestureClick, Image, Label, Orientation, Separator, gdk, glib,
     prelude::*,
 };
@@ -41,10 +41,11 @@ use crate::{
         select_favorites_with_pins, set_launch_at_login,
     },
     file_ops::{
-        ArchiveFormat, FileClipboard, FileClipboardOp, compress_path, copy_text_to_clipboard,
-        desktop_dir, duplicate_path, extract_archive, is_archive, move_to_trash, open_path,
-        open_terminal_in, show_delete_confirm_dialog, show_new_folder_dialog,
-        show_properties_dialog, show_rename_dialog,
+        ArchiveFormat, FINDER_TAG_COLORS, FileClipboard, FileClipboardOp, compress_path,
+        copy_text_to_clipboard, desktop_dir, duplicate_path, extract_archive, get_file_tags,
+        is_archive, make_alias, move_to_trash, open_path, open_terminal_in,
+        show_delete_confirm_dialog, show_new_folder_dialog, show_properties_dialog,
+        show_rename_dialog, toggle_file_tag,
     },
     ipc_bridge::IpcCommandSender,
 };
@@ -66,6 +67,11 @@ pub enum PanelMenuZone {
 pub enum ContextMenuItem {
     Header(String),
     Separator,
+    TagRow {
+        active_tags: Vec<String>,
+        on_toggle: Rc<dyn Fn(String)>,
+        on_open_tags: MenuCallback,
+    },
     Action {
         icon: Option<String>,
         label: String,
@@ -187,8 +193,8 @@ struct MenuNavState {
 }
 
 const WRAPPER_PAD: i32 = 22;
-const MENU_MIN_W: i32 = 248;
-const SUBMENU_MIN_W: i32 = 228;
+const MENU_MIN_W: i32 = 224;
+const SUBMENU_MIN_W: i32 = 196;
 
 /// Unified macOS-style frosted glass context menu controller shared by the entire NEON DE shell.
 #[derive(Clone)]
@@ -264,7 +270,7 @@ impl ContextMenuOverlay {
 
         let menu_wrapper = GtkBox::new(Orientation::Vertical, 0);
         menu_wrapper.add_css_class("neon-ctx-wrapper");
-        let menu_card = GtkBox::new(Orientation::Vertical, 2);
+        let menu_card = GtkBox::new(Orientation::Vertical, 0);
         menu_card.add_css_class("neon-ctx-menu");
         menu_card.set_width_request(MENU_MIN_W);
         menu_wrapper.append(&menu_card);
@@ -291,7 +297,7 @@ impl ContextMenuOverlay {
 
         let sub_wrapper = GtkBox::new(Orientation::Vertical, 0);
         sub_wrapper.add_css_class("neon-ctx-wrapper");
-        let submenu_card = GtkBox::new(Orientation::Vertical, 2);
+        let submenu_card = GtkBox::new(Orientation::Vertical, 0);
         submenu_card.add_css_class("neon-ctx-menu");
         submenu_card.add_css_class("neon-ctx-submenu");
         submenu_card.set_width_request(SUBMENU_MIN_W);
@@ -651,8 +657,11 @@ impl ContextMenuOverlay {
         }
 
         let mut rows: Vec<RowHandle> = Vec::new();
-        let mut est_h: i32 = 12;
-        let mut max_chars: usize = 20;
+        let mut est_h: i32 = 10;
+        let mut max_chars: usize = 18;
+        let has_checks = cleaned
+            .iter()
+            .any(|it| matches!(it, ContextMenuItem::Action { checked: Some(_), .. }));
 
         for item in cleaned {
             match item {
@@ -669,7 +678,106 @@ impl ContextMenuOverlay {
                     hdr.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                     hdr.set_max_width_chars(30);
                     card.append(&hdr);
-                    est_h += 24;
+                    est_h += 22;
+                }
+                ContextMenuItem::TagRow {
+                    active_tags,
+                    on_toggle,
+                    on_open_tags,
+                } => {
+                    let row_idx = rows.len();
+                    let block = GtkBox::new(Orientation::Vertical, 2);
+                    block.add_css_class("neon-ctx-tag-block");
+
+                    let dots_row = GtkBox::new(Orientation::Horizontal, 7);
+                    dots_row.add_css_class("neon-ctx-tag-dots");
+                    dots_row.set_halign(Align::Start);
+                    dots_row.set_valign(Align::Center);
+
+                    let caption_lbl = Label::new(Some("Tags…"));
+                    caption_lbl.add_css_class("neon-ctx-tag-caption");
+                    caption_lbl.set_halign(Align::Start);
+                    caption_lbl.set_hexpand(true);
+
+                    for &(tag_name, css_cls, _hex) in &FINDER_TAG_COLORS {
+                        let is_active = active_tags
+                            .iter()
+                            .any(|t| t.eq_ignore_ascii_case(tag_name));
+                        let dot = Button::new();
+                        dot.add_css_class("neon-ctx-tag-dot");
+                        dot.add_css_class(css_cls);
+                        if is_active {
+                            dot.add_css_class("active");
+                        }
+                        dot.set_size_request(14, 14);
+                        dot.set_halign(Align::Center);
+                        dot.set_valign(Align::Center);
+                        dot.set_tooltip_text(Some(tag_name));
+
+                        {
+                            let ov = self.clone();
+                            let cb = Rc::clone(&on_toggle);
+                            let name_owned = tag_name.to_string();
+                            dot.connect_clicked(move |_| {
+                                ov.close();
+                                cb(name_owned.clone());
+                            });
+                        }
+                        {
+                            let motion = EventControllerMotion::new();
+                            let lbl_in = caption_lbl.clone();
+                            let hover_text = if is_active {
+                                format!("Remove \"{tag_name}\"")
+                            } else {
+                                format!("Add \"{tag_name}\"")
+                            };
+                            motion.connect_enter(move |_, _, _| {
+                                lbl_in.set_text(&hover_text);
+                            });
+                            let lbl_out = caption_lbl.clone();
+                            motion.connect_leave(move |_| {
+                                lbl_out.set_text("Tags…");
+                            });
+                            dot.add_controller(motion);
+                        }
+                        dots_row.append(&dot);
+                    }
+                    block.append(&dots_row);
+
+                    let tags_btn = Button::new();
+                    tags_btn.add_css_class("neon-ctx-item");
+                    let tags_inner = GtkBox::new(Orientation::Horizontal, 6);
+                    tags_inner.set_valign(Align::Center);
+                    if has_checks {
+                        let pad = GtkBox::new(Orientation::Horizontal, 0);
+                        pad.set_size_request(13, 12);
+                        tags_inner.append(&pad);
+                    }
+                    tags_inner.append(&caption_lbl);
+                    tags_btn.set_child(Some(&tags_inner));
+                    {
+                        let ov = self.clone();
+                        let cb = Rc::clone(&on_open_tags);
+                        tags_btn.connect_clicked(move |_| {
+                            ov.close();
+                            cb();
+                        });
+                        let motion = EventControllerMotion::new();
+                        let ov_h = self.clone();
+                        motion.connect_enter(move |_, _, _| {
+                            ov_h.on_row_hovered(is_submenu, row_idx, false);
+                        });
+                        tags_btn.add_controller(motion);
+                    }
+                    block.append(&tags_btn);
+                    card.append(&block);
+                    rows.push(RowHandle {
+                        btn: tags_btn,
+                        enabled: true,
+                        on_activate: Some(on_open_tags),
+                        submenu_items: None,
+                    });
+                    est_h += 48;
                 }
                 ContextMenuItem::Action {
                     icon,
@@ -696,33 +804,28 @@ impl ContextMenuOverlay {
                         btn.set_sensitive(false);
                     }
 
-                    let row = GtkBox::new(Orientation::Horizontal, 9);
+                    let row = GtkBox::new(Orientation::Horizontal, 7);
                     row.set_valign(Align::Center);
 
-                    // Left 16px leading gutter: checkmark / radio dot / symbolic icon
-                    let lead = GtkBox::new(Orientation::Horizontal, 0);
-                    lead.set_size_request(16, 16);
-                    lead.set_halign(Align::Center);
-                    lead.set_valign(Align::Center);
-                    if let Some(is_checked) = checked {
-                        if is_checked {
-                            let ic = if radio {
-                                "radio-checked-symbolic"
-                            } else {
-                                "object-select-symbolic"
-                            };
-                            let img = Image::from_icon_name(ic);
-                            img.set_pixel_size(13);
-                            img.add_css_class("neon-ctx-check");
-                            lead.append(&img);
+                    if has_checks {
+                        let lead = GtkBox::new(Orientation::Horizontal, 0);
+                        lead.set_size_request(13, 12);
+                        lead.set_halign(Align::Center);
+                        lead.set_valign(Align::Center);
+                        if checked == Some(true) {
+                            lead.append(&make_macos_check(radio));
                         }
-                    } else if let Some(ref ic_name) = icon {
-                        let img = Image::from_icon_name(ic_name);
-                        img.set_pixel_size(14);
-                        img.add_css_class("neon-ctx-icon");
-                        lead.append(&img);
+                        row.append(&lead);
                     }
-                    row.append(&lead);
+
+                    if let Some(ref ic_name) = icon
+                        && should_render_menu_icon(ic_name)
+                    {
+                        let img = Image::from_icon_name(ic_name);
+                        img.set_pixel_size(15);
+                        img.add_css_class("neon-ctx-icon");
+                        row.append(&img);
+                    }
 
                     let lbl = Label::new(Some(&label));
                     lbl.set_halign(Align::Start);
@@ -762,7 +865,7 @@ impl ContextMenuOverlay {
                         on_activate: Some(on_click),
                         submenu_items: None,
                     });
-                    est_h += 31;
+                    est_h += 24;
                 }
                 ContextMenuItem::Submenu {
                     icon,
@@ -781,31 +884,32 @@ impl ContextMenuOverlay {
                         btn.set_sensitive(false);
                     }
 
-                    let row = GtkBox::new(Orientation::Horizontal, 9);
+                    let row = GtkBox::new(Orientation::Horizontal, 7);
                     row.set_valign(Align::Center);
 
-                    let lead = GtkBox::new(Orientation::Horizontal, 0);
-                    lead.set_size_request(16, 16);
-                    lead.set_halign(Align::Center);
-                    lead.set_valign(Align::Center);
-                    if let Some(ref ic_name) = icon {
-                        let img = Image::from_icon_name(ic_name);
-                        img.set_pixel_size(14);
-                        img.add_css_class("neon-ctx-icon");
-                        lead.append(&img);
+                    if has_checks {
+                        let lead = GtkBox::new(Orientation::Horizontal, 0);
+                        lead.set_size_request(13, 12);
+                        row.append(&lead);
                     }
-                    row.append(&lead);
+
+                    if let Some(ref ic_name) = icon
+                        && should_render_menu_icon(ic_name)
+                    {
+                        let img = Image::from_icon_name(ic_name);
+                        img.set_pixel_size(15);
+                        img.add_css_class("neon-ctx-icon");
+                        row.append(&img);
+                    }
 
                     let lbl = Label::new(Some(&label));
                     lbl.set_halign(Align::Start);
                     lbl.set_hexpand(true);
                     lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                    lbl.set_max_width_chars(26);
+                    lbl.set_max_width_chars(28);
                     row.append(&lbl);
 
-                    let chev = Image::from_icon_name("pan-end-symbolic");
-                    chev.set_pixel_size(13);
-                    chev.add_css_class("neon-ctx-chevron");
+                    let chev = make_macos_chevron();
                     row.append(&chev);
 
                     btn.set_child(Some(&row));
@@ -832,13 +936,13 @@ impl ContextMenuOverlay {
                         on_activate: None,
                         submenu_items: Some(sub_rc),
                     });
-                    est_h += 31;
+                    est_h += 24;
                 }
             }
         }
 
-        let est_w = (max_chars as i32 * 8 + 86)
-            .clamp(if is_submenu { SUBMENU_MIN_W } else { MENU_MIN_W }, 360);
+        let est_w = (max_chars as i32 * 7 + if has_checks { 74 } else { 58 })
+            .clamp(if is_submenu { SUBMENU_MIN_W } else { MENU_MIN_W }, 340);
         (rows, est_w, est_h)
     }
 
@@ -907,7 +1011,7 @@ impl ContextMenuOverlay {
                 .btn
                 .compute_bounds(&self.menu_card)
                 .map(|b| b.y().round() as i32)
-                .unwrap_or((parent_row_idx as i32) * 31 + 6);
+                .unwrap_or((parent_row_idx as i32) * 24 + 5);
 
             let items = clone_menu_items(sub_rc);
             let actual_w = self.menu_card.width().max(nav.main_size.0);
@@ -1324,25 +1428,19 @@ impl ContextMenuOverlay {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
+        let short_name: String = if fname.chars().count() > 22 {
+            format!("{}…", fname.chars().take(21).collect::<String>())
+        } else {
+            fname.clone()
+        };
 
-        let mut items: Vec<ContextMenuItem> = vec![ContextMenuItem::Header(fname)];
+        let mut items: Vec<ContextMenuItem> = Vec::new();
 
-        // Open
+        // ── Group 1: Open / Open With / Move to Trash (authentic macOS Finder top block) ──
         {
             let p = path.clone();
-            items.push(ContextMenuItem::action_sc(
-                if is_dir {
-                    "folder-open-symbolic"
-                } else {
-                    "document-open-symbolic"
-                },
-                "Open",
-                "Enter",
-                move || open_path(&p),
-            ));
+            items.push(ContextMenuItem::action("", "Open", move || open_path(&p)));
         }
-
-        // Open With ▶ (real XDG MIME-matched apps!)
         {
             let apps_guard = self.all_apps.borrow();
             let matching = find_apps_for_file(&path, &apps_guard);
@@ -1363,230 +1461,247 @@ impl ContextMenuOverlay {
                 .collect();
             if is_dir {
                 let p = path.clone();
-                sub.push(ContextMenuItem::action(
-                    "utilities-terminal-symbolic",
-                    "Terminal",
-                    move || open_terminal_in(&p),
-                ));
+                sub.push(ContextMenuItem::action("utilities-terminal", "Terminal", move || {
+                    open_terminal_in(&p)
+                }));
             }
             if sub.is_empty() {
                 let p = path.clone();
-                sub.push(ContextMenuItem::action(
-                    "document-open-symbolic",
-                    "System Default",
-                    move || open_path(&p),
-                ));
+                sub.push(ContextMenuItem::action("", "System Default", move || open_path(&p)));
             }
-            items.push(ContextMenuItem::submenu("open-menu-symbolic", "Open With", sub));
+            items.push(ContextMenuItem::submenu("", "Open With", sub));
         }
-
-        if is_dir {
+        {
             let p = path.clone();
-            items.push(ContextMenuItem::action(
-                "utilities-terminal-symbolic",
-                "Open Terminal Here",
-                move || open_terminal_in(&p),
-            ));
+            let ov = self.clone();
+            items.push(ContextMenuItem::action("", "Move to Trash", move || {
+                if let Err(err) = move_to_trash(&p) {
+                    warn!(%err, "Move to Trash failed");
+                } else {
+                    ov.trigger_desktop_refresh();
+                }
+            }));
         }
 
         items.push(ContextMenuItem::Separator);
 
-        // Cut / Copy / (Paste on folders)
-        {
-            let clip = Rc::clone(&self.file_clipboard);
-            let p = path.clone();
-            items.push(ContextMenuItem::action_sc(
-                "edit-cut-symbolic",
-                "Cut",
-                "Ctrl+X",
-                move || clip.borrow_mut().set(FileClipboardOp::Cut, vec![p.clone()]),
-            ));
-        }
-        {
-            let clip = Rc::clone(&self.file_clipboard);
-            let p = path.clone();
-            items.push(ContextMenuItem::action_sc(
-                "edit-copy-symbolic",
-                "Copy",
-                "Ctrl+C",
-                move || clip.borrow_mut().set(FileClipboardOp::Copy, vec![p.clone()]),
-            ));
-        }
-        if is_dir && self.file_clipboard.borrow().has_valid_items() {
-            let clip = Rc::clone(&self.file_clipboard);
-            let p = path.clone();
-            let ov = self.clone();
-            items.push(ContextMenuItem::action_sc(
-                "edit-paste-symbolic",
-                "Paste Into Folder",
-                "Ctrl+V",
-                move || {
-                    if let Err(err) = clip.borrow_mut().paste_into(&p) {
-                        warn!(%err, "Paste into folder failed");
-                    } else {
-                        ov.trigger_desktop_refresh();
-                    }
-                },
-            ));
-        }
-
-        // Rename… / Duplicate
+        // ── Group 2: Get Info / Rename / Compress "<name>" / Duplicate / Make Alias / Quick Look ──
         {
             let gtk_app = self.app.clone();
             let p = path.clone();
             let ov = self.clone();
-            items.push(ContextMenuItem::action_sc(
-                "document-edit-symbolic",
-                "Rename…",
-                "F2",
-                move || {
-                    let ov2 = ov.clone();
-                    show_rename_dialog(
-                        &gtk_app,
-                        p.clone(),
-                        Box::new(move || ov2.trigger_desktop_refresh()),
-                    );
-                },
-            ));
+            items.push(ContextMenuItem::action("", "Get Info", move || {
+                let ov2 = ov.clone();
+                show_properties_dialog(
+                    &gtk_app,
+                    p.clone(),
+                    Box::new(move || ov2.trigger_desktop_refresh()),
+                );
+            }));
         }
         {
+            let gtk_app = self.app.clone();
             let p = path.clone();
             let ov = self.clone();
-            items.push(ContextMenuItem::action(
-                "edit-copy-symbolic",
-                "Duplicate",
-                move || {
-                    if let Err(err) = duplicate_path(&p) {
-                        warn!(%err, "Duplicate failed");
-                    } else {
-                        ov.trigger_desktop_refresh();
-                    }
-                },
-            ));
+            items.push(ContextMenuItem::action("", "Rename", move || {
+                let ov2 = ov.clone();
+                show_rename_dialog(
+                    &gtk_app,
+                    p.clone(),
+                    Box::new(move || ov2.trigger_desktop_refresh()),
+                );
+            }));
         }
-
-        items.push(ContextMenuItem::Separator);
-
-        // Compress ▶
         {
             let p_zip = path.clone();
             let ov_zip = self.clone();
-            let p_tar = path.clone();
-            let ov_tar = self.clone();
-            let sub = vec![
-                ContextMenuItem::action("package-x-generic-symbolic", "Compress to ZIP (.zip)", move || {
+            items.push(ContextMenuItem::action(
+                "",
+                format!("Compress \u{201c}{short_name}\u{201d}"),
+                move || {
                     if let Err(err) = compress_path(&p_zip, ArchiveFormat::Zip) {
                         warn!(%err, "ZIP compression failed");
                     } else {
                         ov_zip.trigger_desktop_refresh();
                     }
-                }),
-                ContextMenuItem::action(
-                    "package-x-generic-symbolic",
-                    "Compress to TAR.GZ (.tar.gz)",
-                    move || {
-                        if let Err(err) = compress_path(&p_tar, ArchiveFormat::TarGz) {
-                            warn!(%err, "TAR.GZ compression failed");
-                        } else {
-                            ov_tar.trigger_desktop_refresh();
-                        }
-                    },
-                ),
-            ];
-            items.push(ContextMenuItem::submenu("package-x-generic-symbolic", "Compress", sub));
+                },
+            ));
+        }
+        {
+            let p = path.clone();
+            let ov = self.clone();
+            items.push(ContextMenuItem::action("", "Duplicate", move || {
+                if let Err(err) = duplicate_path(&p) {
+                    warn!(%err, "Duplicate failed");
+                } else {
+                    ov.trigger_desktop_refresh();
+                }
+            }));
+        }
+        {
+            let p = path.clone();
+            let ov = self.clone();
+            items.push(ContextMenuItem::action("", "Make Alias", move || {
+                if let Err(err) = make_alias(&p) {
+                    warn!(%err, "Make Alias failed");
+                } else {
+                    ov.trigger_desktop_refresh();
+                }
+            }));
+        }
+        {
+            let p = path.clone();
+            items.push(ContextMenuItem::action("", "Quick Look", move || open_path(&p)));
         }
 
-        // Context-aware Extract ▶ (ONLY shown for recognized archive files!)
-        if archive {
-            let p_here = path.clone();
-            let ov_here = self.clone();
-            let p_dir = path.clone();
-            let ov_dir = self.clone();
-            let sub = vec![
-                ContextMenuItem::action("extract-archive-symbolic", "Extract Here", move || {
+        items.push(ContextMenuItem::Separator);
+
+        // ── Group 3: Copy / Cut / Paste Into Folder / Copy Path ──
+        {
+            let clip = Rc::clone(&self.file_clipboard);
+            let p = path.clone();
+            items.push(ContextMenuItem::action("", "Copy", move || {
+                clip.borrow_mut().set(FileClipboardOp::Copy, vec![p.clone()]);
+            }));
+        }
+        {
+            let clip = Rc::clone(&self.file_clipboard);
+            let p = path.clone();
+            items.push(ContextMenuItem::action("", "Cut", move || {
+                clip.borrow_mut().set(FileClipboardOp::Cut, vec![p.clone()]);
+            }));
+        }
+        if is_dir && self.file_clipboard.borrow().has_valid_items() {
+            let clip = Rc::clone(&self.file_clipboard);
+            let p = path.clone();
+            let ov = self.clone();
+            items.push(ContextMenuItem::action("", "Paste Into Folder", move || {
+                if let Err(err) = clip.borrow_mut().paste_into(&p) {
+                    warn!(%err, "Paste into folder failed");
+                } else {
+                    ov.trigger_desktop_refresh();
+                }
+            }));
+        }
+        {
+            let p_str = path.to_string_lossy().into_owned();
+            items.push(ContextMenuItem::action("", "Copy Path", move || {
+                copy_text_to_clipboard(&p_str);
+            }));
+        }
+
+        items.push(ContextMenuItem::Separator);
+
+        // ── Group 4: Authentic 7-dot macOS Color Tags Strip + "Tags…" ──
+        {
+            let active_tags = get_file_tags(&path);
+            let p_tag = path.clone();
+            let ov_tag = self.clone();
+            let gtk_app = self.app.clone();
+            let p_info = path.clone();
+            let ov_info = self.clone();
+            items.push(ContextMenuItem::TagRow {
+                active_tags,
+                on_toggle: Rc::new(move |tag_name| {
+                    if let Err(err) = toggle_file_tag(&p_tag, &tag_name) {
+                        warn!(%err, "Failed to update file color tag");
+                    } else {
+                        ov_tag.trigger_desktop_refresh();
+                    }
+                }),
+                on_open_tags: Rc::new(move || {
+                    let ov2 = ov_info.clone();
+                    show_properties_dialog(
+                        &gtk_app,
+                        p_info.clone(),
+                        Box::new(move || ov2.trigger_desktop_refresh()),
+                    );
+                }),
+            });
+        }
+
+        items.push(ContextMenuItem::Separator);
+
+        // ── Group 5: Quick Actions > & Services > ──
+        {
+            let mut qa_sub: Vec<ContextMenuItem> = Vec::new();
+            if is_dir {
+                let p = path.clone();
+                qa_sub.push(ContextMenuItem::action("", "Open Terminal Here", move || {
+                    open_terminal_in(&p)
+                }));
+            }
+            {
+                let p_zip = path.clone();
+                let ov_zip = self.clone();
+                qa_sub.push(ContextMenuItem::action("", "Compress to ZIP (.zip)", move || {
+                    if let Err(err) = compress_path(&p_zip, ArchiveFormat::Zip) {
+                        warn!(%err, "ZIP compression failed");
+                    } else {
+                        ov_zip.trigger_desktop_refresh();
+                    }
+                }));
+            }
+            {
+                let p_tar = path.clone();
+                let ov_tar = self.clone();
+                qa_sub.push(ContextMenuItem::action("", "Compress to TAR.GZ (.tar.gz)", move || {
+                    if let Err(err) = compress_path(&p_tar, ArchiveFormat::TarGz) {
+                        warn!(%err, "TAR.GZ compression failed");
+                    } else {
+                        ov_tar.trigger_desktop_refresh();
+                    }
+                }));
+            }
+            if archive {
+                let p_here = path.clone();
+                let ov_here = self.clone();
+                let p_dir = path.clone();
+                let ov_dir = self.clone();
+                qa_sub.push(ContextMenuItem::Separator);
+                qa_sub.push(ContextMenuItem::action("", "Extract Here", move || {
                     if let Err(err) = extract_archive(&p_here, false) {
                         warn!(%err, "Extract here failed");
                     } else {
                         ov_here.trigger_desktop_refresh();
                     }
-                }),
-                ContextMenuItem::action("folder-new-symbolic", "Extract to Folder", move || {
+                }));
+                qa_sub.push(ContextMenuItem::action("", "Extract to Folder", move || {
                     if let Err(err) = extract_archive(&p_dir, true) {
                         warn!(%err, "Extract to folder failed");
                     } else {
                         ov_dir.trigger_desktop_refresh();
                     }
-                }),
-            ];
-            items.push(ContextMenuItem::submenu("extract-archive-symbolic", "Extract", sub));
+                }));
+            }
+            items.push(ContextMenuItem::submenu("", "Quick Actions", qa_sub));
         }
 
-        // Copy Path
         {
             let p_str = path.to_string_lossy().into_owned();
-            items.push(ContextMenuItem::action(
-                "edit-find-replace-symbolic",
-                "Copy Path",
-                move || copy_text_to_clipboard(&p_str),
-            ));
-        }
-
-        // Properties… (macOS Get Info)
-        {
-            let gtk_app = self.app.clone();
-            let p = path.clone();
-            let ov = self.clone();
-            items.push(ContextMenuItem::action_sc(
-                "document-properties-symbolic",
-                "Properties…",
-                "Alt+Enter",
-                move || {
-                    let ov2 = ov.clone();
-                    show_properties_dialog(
-                        &gtk_app,
-                        p.clone(),
-                        Box::new(move || ov2.trigger_desktop_refresh()),
-                    );
-                },
-            ));
-        }
-
-        items.push(ContextMenuItem::Separator);
-
-        // Move to Trash & Delete Permanently…
-        {
-            let p = path.clone();
-            let ov = self.clone();
-            items.push(ContextMenuItem::destructive(
-                "user-trash-symbolic",
-                "Move to Trash",
-                Some("Del"),
-                move || {
-                    if let Err(err) = move_to_trash(&p) {
-                        warn!(%err, "Move to Trash failed");
-                    } else {
-                        ov.trigger_desktop_refresh();
-                    }
-                },
-            ));
-        }
-        {
-            let gtk_app = self.app.clone();
-            let p = path;
-            let ov = self.clone();
-            items.push(ContextMenuItem::destructive(
-                "edit-delete-symbolic",
-                "Delete Permanently…",
-                Some("Shift+Del"),
-                move || {
-                    let ov2 = ov.clone();
-                    show_delete_confirm_dialog(
-                        &gtk_app,
-                        p.clone(),
-                        Box::new(move || ov2.trigger_desktop_refresh()),
-                    );
-                },
-            ));
+            let gtk_app_del = self.app.clone();
+            let p_del = path;
+            let ov_del = self.clone();
+            let svc_sub = vec![
+                ContextMenuItem::action("", "Copy Full Path", move || {
+                    copy_text_to_clipboard(&p_str);
+                }),
+                ContextMenuItem::Separator,
+                ContextMenuItem::destructive(
+                    "",
+                    "Delete Permanently…",
+                    Some("Shift+Del"),
+                    move || {
+                        let ov2 = ov_del.clone();
+                        show_delete_confirm_dialog(
+                            &gtk_app_del,
+                            p_del.clone(),
+                            Box::new(move || ov2.trigger_desktop_refresh()),
+                        );
+                    },
+                ),
+            ];
+            items.push(ContextMenuItem::submenu("", "Services", svc_sub));
         }
 
         self.show_at(x, y, items);
@@ -3010,12 +3125,91 @@ fn next_enabled_index(rows: &[RowHandle], current: Option<usize>, delta: isize) 
     None
 }
 
+fn should_render_menu_icon(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty() && !trimmed.ends_with("-symbolic")
+}
+
+/// Crisp, theme-independent macOS SF-style slim right chevron (`›`) rendered with Cairo.
+fn make_macos_chevron() -> DrawingArea {
+    let da = DrawingArea::new();
+    da.set_content_width(10);
+    da.set_content_height(12);
+    da.set_halign(Align::Center);
+    da.set_valign(Align::Center);
+    da.add_css_class("neon-ctx-chevron");
+    da.set_draw_func(|w, cr, width, height| {
+        let col = w.color();
+        cr.set_antialias(gtk4::cairo::Antialias::Best);
+        cr.set_source_rgba(
+            f64::from(col.red()),
+            f64::from(col.green()),
+            f64::from(col.blue()),
+            f64::from(col.alpha()) * 0.78,
+        );
+        cr.set_line_width(1.45);
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.set_line_join(gtk4::cairo::LineJoin::Round);
+        let cx = f64::from(width) * 0.52;
+        let cy = f64::from(height) * 0.5;
+        cr.move_to(cx - 2.3, cy - 3.6);
+        cr.line_to(cx + 1.5, cy);
+        cr.line_to(cx - 2.3, cy + 3.6);
+        let _ = cr.stroke();
+    });
+    da
+}
+
+/// Crisp macOS menu checkmark (`✓`) or subtle radio dot rendered in the active row ink color.
+fn make_macos_check(radio: bool) -> DrawingArea {
+    let da = DrawingArea::new();
+    da.set_content_width(12);
+    da.set_content_height(12);
+    da.set_halign(Align::Center);
+    da.set_valign(Align::Center);
+    da.add_css_class("neon-ctx-check");
+    da.set_draw_func(move |w, cr, width, height| {
+        let col = w.color();
+        cr.set_antialias(gtk4::cairo::Antialias::Best);
+        cr.set_source_rgba(
+            f64::from(col.red()),
+            f64::from(col.green()),
+            f64::from(col.blue()),
+            f64::from(col.alpha()),
+        );
+        let cx = f64::from(width) * 0.5;
+        let cy = f64::from(height) * 0.5;
+        if radio {
+            cr.arc(cx, cy, 2.5, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        } else {
+            cr.set_line_width(1.65);
+            cr.set_line_cap(gtk4::cairo::LineCap::Round);
+            cr.set_line_join(gtk4::cairo::LineJoin::Round);
+            cr.move_to(cx - 4.0, cy + 0.2);
+            cr.line_to(cx - 1.2, cy + 3.1);
+            cr.line_to(cx + 4.2, cy - 3.1);
+            let _ = cr.stroke();
+        }
+    });
+    da
+}
+
 fn clone_menu_items(items: &[ContextMenuItem]) -> Vec<ContextMenuItem> {
     items
         .iter()
         .map(|it| match it {
             ContextMenuItem::Header(h) => ContextMenuItem::Header(h.clone()),
             ContextMenuItem::Separator => ContextMenuItem::Separator,
+            ContextMenuItem::TagRow {
+                active_tags,
+                on_toggle,
+                on_open_tags,
+            } => ContextMenuItem::TagRow {
+                active_tags: active_tags.clone(),
+                on_toggle: Rc::clone(on_toggle),
+                on_open_tags: Rc::clone(on_open_tags),
+            },
             ContextMenuItem::Action {
                 icon,
                 label,
@@ -3135,3 +3329,32 @@ pub fn launch_settings_page(page: Option<&str>) {
 
 #[allow(dead_code)]
 fn _path_unused(_: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_menu_suppresses_generic_symbolic_icons_and_keeps_app_badges() {
+        assert!(!should_render_menu_icon(""));
+        assert!(!should_render_menu_icon("folder-new-symbolic"));
+        assert!(!should_render_menu_icon("edit-copy-symbolic"));
+        assert!(should_render_menu_icon("google-chrome"));
+        assert!(should_render_menu_icon("utilities-terminal"));
+        assert!(should_render_menu_icon("application-x-executable"));
+    }
+
+    #[test]
+    fn macos_context_menu_css_uses_compact_rows_10px_radius_and_tag_dots() {
+        let css = crate::style::build_shell_css(
+            &neon_ipc::AppearanceInfo::default(),
+            &neon_ipc::EffectsInfo::default(),
+        );
+        assert!(css.contains(".neon-ctx-menu {\n    background-color:"));
+        assert!(css.contains("border-radius: 10px;"));
+        assert!(css.contains("border-radius: 5px;\n    padding: 2px 10px;\n    min-height: 22px;"));
+        assert!(css.contains("button.neon-ctx-tag-dot"));
+        assert!(css.contains(".tag-red"));
+        assert!(css.contains(".tag-purple"));
+    }
+}

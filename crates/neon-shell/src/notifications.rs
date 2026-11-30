@@ -321,8 +321,8 @@ where
     main_row.set_valign(Align::Start);
 
     let (badge_sz, icon_sz) = match variant {
-        NotificationCardVariant::Toast => (38, 22),
-        NotificationCardVariant::Panel => (36, 20),
+        NotificationCardVariant::Toast => (38, 24),
+        NotificationCardVariant::Panel => (36, 24),
     };
     let badge = build_notification_icon_badge(item, badge_sz, icon_sz);
     badge.set_margin_top(1);
@@ -380,9 +380,10 @@ where
     summary.set_halign(Align::Start);
     summary.set_xalign(0.0);
     summary.set_wrap(true);
+    summary.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
     summary.set_lines(2);
     summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    summary.set_max_width_chars(34);
+    summary.set_max_width_chars(30);
     body_col.append(&summary);
 
     if !item.body.trim().is_empty() {
@@ -391,9 +392,10 @@ where
         body.set_halign(Align::Start);
         body.set_xalign(0.0);
         body.set_wrap(true);
+        body.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         body.set_lines(3);
         body.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        body.set_max_width_chars(38);
+        body.set_max_width_chars(34);
         body_col.append(&body);
     }
     body_btn.set_child(Some(&body_col));
@@ -408,11 +410,15 @@ where
         let act_row = GtkBox::new(Orientation::Horizontal, 6);
         act_row.add_css_class("neon-notif-actions-row");
         for (idx, act) in actions.into_iter().enumerate() {
-            let abtn = Button::with_label(&act.label);
+            let abtn = Button::new();
             abtn.add_css_class("neon-notif-action-btn");
             if idx == 0 {
                 abtn.add_css_class("primary");
             }
+            let albl = Label::new(Some(&act.label));
+            albl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            albl.set_max_width_chars(16);
+            abtn.set_child(Some(&albl));
             let key_c = act.key.clone();
             let act_cb = on_activate.clone();
             abtn.connect_clicked(move |_| act_cb(Some(key_c.clone())));
@@ -932,5 +938,20 @@ mod tests {
         // Toast stack provides shadow breathing room so floating shadow never clips
         assert!(css.contains(".neon-toast-stack {"));
         assert!(css.contains(".neon-toast-progress {"));
+        // Custom calendar day cells stay true 1:1 30×30 circles with constant 1px border (no click resize)
+        let cal_day_pos = css
+            .find("button.neon-nc-cal-day {")
+            .expect("custom calendar day rule present");
+        let cal_day_block = &css[cal_day_pos..cal_day_pos + 360];
+        assert!(cal_day_block.contains("min-width: 30px;"));
+        assert!(cal_day_block.contains("min-height: 30px;"));
+        assert!(cal_day_block.contains("border: 1px solid transparent;"));
+        assert!(cal_day_block.contains("border-radius: 999px;"));
+        // Action buttons never upscale on hover (prevents 1x fractional font blur)
+        let act_hover_pos = css
+            .find("button.neon-notif-action-btn:hover {")
+            .expect("action hover rule present");
+        let act_hover_block = &css[act_hover_pos..act_hover_pos + 220];
+        assert!(!act_hover_block.contains("scale(1.02)"));
     }
 }

@@ -1,5 +1,6 @@
 //! Entrypoint for `neon-mcp` — NEON DE's Model Context Protocol (MCP) stdio control server.
 
+mod input_map;
 mod ipc;
 mod protocol;
 mod tools;

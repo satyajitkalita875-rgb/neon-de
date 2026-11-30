@@ -1,10 +1,13 @@
 //! NEON DE Dedicated Liquid Glass Notification Center (`zwlr_layer_shell_v1` `Layer::Overlay`).
 //!
 //! Opens cleanly when clicking the Top Bar or Combined Bottom Taskbar Clock/Date button:
-//! - Header: Current formatted date + interactive **Do Not Disturb** toggle + **Clear All**
-//! - Compact Liquid Glass **Mini Calendar**
-//! - Scrollable list of **clickable notification cards** with app icons, relative timestamps,
-//!   Freedesktop action buttons, and instant dismiss (`×`)
+//! - Rock-solid fixed outer geometry (`348 × 610`) so clicking any button (DND, month arrows,
+//!   calendar days, dismiss, or Clear All) never grows, shrinks, or shifts the panel
+//! - Header: Current formatted date + fixed-width supersampled **Do Not Disturb** pill
+//! - Custom anti-aliased Liquid Glass **Mini Calendar** (4× supersampled Lucide chevrons,
+//!   fixed 7×6 grid of true 1:1 `30×30` circular day buttons, click month title to jump to today)
+//! - Scrollable list of **clickable notification cards** with crisp app icons, relative
+//!   timestamps, theme-matched Freedesktop action buttons, and instant dismiss (`×`)
 
 use std::{
     cell::{Cell, RefCell},
@@ -14,11 +17,12 @@ use std::{
 };
 
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, Calendar, EventControllerKey,
-    GestureClick, Label, Orientation, PolicyType, ScrolledWindow, gdk, glib, prelude::*,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerKey,
+    EventControllerScroll, EventControllerScrollFlags, GestureClick, Grid, Label, Orientation,
+    Overflow, PolicyType, ScrolledWindow, gdk, glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use neon_ipc::{EffectsInfo, IpcRequest, WindowInfo};
+use neon_ipc::{AppearanceInfo, EffectsInfo, IpcRequest, WindowInfo};
 use neon_system::notifications::NotificationStore;
 
 use crate::{
@@ -31,9 +35,247 @@ use crate::{
 };
 
 const NC_WIDTH: i32 = 348;
+const NC_HEIGHT: i32 = 610;
+const CALENDAR_CELLS: usize = 42;
 
 type StateChangeListeners = Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>;
 type VoidCallback = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CalendarDate {
+    year: i32,
+    month: u32,
+    day: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CalendarCellData {
+    date: CalendarDate,
+    in_view_month: bool,
+}
+
+#[derive(Clone)]
+struct MiniCalendarWidget {
+    card: GtkBox,
+    prev_icon: QsVectorIcon,
+    next_icon: QsVectorIcon,
+    month_label: Label,
+    cells: Vec<(Button, Label)>,
+    cell_dates: Rc<RefCell<[CalendarCellData; CALENDAR_CELLS]>>,
+    view_ym: Rc<Cell<(i32, u32)>>,
+    selected: Rc<Cell<CalendarDate>>,
+    today: Rc<Cell<CalendarDate>>,
+}
+
+impl MiniCalendarWidget {
+    fn build() -> Self {
+        let today_date = current_local_date();
+        let initial_cells = build_calendar_cells(today_date.year, today_date.month);
+
+        let card = GtkBox::new(Orientation::Vertical, 6);
+        card.add_css_class("neon-nc-calendar-card");
+        card.set_vexpand(false);
+        card.set_valign(Align::Start);
+
+        // Header row: [ < ]  [ November 2026 ]  [ > ]
+        let header = GtkBox::new(Orientation::Horizontal, 4);
+        header.add_css_class("neon-nc-cal-header");
+        header.set_valign(Align::Center);
+        header.set_vexpand(false);
+        header.set_size_request(-1, 28);
+
+        let prev_btn = Button::new();
+        prev_btn.add_css_class("neon-nc-cal-nav-btn");
+        prev_btn.set_size_request(28, 28);
+        prev_btn.set_hexpand(false);
+        prev_btn.set_vexpand(false);
+        prev_btn.set_halign(Align::Start);
+        prev_btn.set_valign(Align::Center);
+        prev_btn.set_tooltip_text(Some("Previous month"));
+        let prev_icon = QsVectorIcon::new(QsIconKind::ChevronLeft, 13);
+        prev_btn.set_child(Some(prev_icon.widget()));
+
+        let month_btn = Button::new();
+        month_btn.add_css_class("neon-nc-cal-month-btn");
+        month_btn.set_hexpand(true);
+        month_btn.set_vexpand(false);
+        month_btn.set_halign(Align::Center);
+        month_btn.set_valign(Align::Center);
+        month_btn.set_tooltip_text(Some("Jump to today"));
+        let month_label = Label::new(Some(&format_month_year(today_date.year, today_date.month)));
+        month_label.add_css_class("neon-nc-cal-month-lbl");
+        month_btn.set_child(Some(&month_label));
+
+        let next_btn = Button::new();
+        next_btn.add_css_class("neon-nc-cal-nav-btn");
+        next_btn.set_size_request(28, 28);
+        next_btn.set_hexpand(false);
+        next_btn.set_vexpand(false);
+        next_btn.set_halign(Align::End);
+        next_btn.set_valign(Align::Center);
+        next_btn.set_tooltip_text(Some("Next month"));
+        let next_icon = QsVectorIcon::new(QsIconKind::ChevronRight, 13);
+        next_btn.set_child(Some(next_icon.widget()));
+
+        header.append(&prev_btn);
+        header.append(&month_btn);
+        header.append(&next_btn);
+        card.append(&header);
+
+        // Fixed 7-column homogeneous weekday row
+        let weekdays_row = GtkBox::new(Orientation::Horizontal, 2);
+        weekdays_row.set_homogeneous(true);
+        weekdays_row.add_css_class("neon-nc-cal-weekdays");
+        weekdays_row.set_size_request(-1, 18);
+        for name in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] {
+            let lbl = Label::new(Some(name));
+            lbl.add_css_class("neon-nc-cal-day-name");
+            lbl.set_halign(Align::Center);
+            lbl.set_valign(Align::Center);
+            weekdays_row.append(&lbl);
+        }
+        card.append(&weekdays_row);
+
+        // Fixed 6×7 homogeneous grid of 42 true 1:1 30×30 circular day buttons
+        let grid = Grid::new();
+        grid.add_css_class("neon-nc-cal-grid");
+        grid.set_column_homogeneous(true);
+        grid.set_row_homogeneous(true);
+        grid.set_column_spacing(2);
+        grid.set_row_spacing(2);
+
+        let mut cells = Vec::with_capacity(CALENDAR_CELLS);
+        for idx in 0..CALENDAR_CELLS {
+            let btn = Button::new();
+            btn.add_css_class("neon-nc-cal-day");
+            btn.set_size_request(30, 30);
+            btn.set_hexpand(false);
+            btn.set_vexpand(false);
+            btn.set_halign(Align::Center);
+            btn.set_valign(Align::Center);
+            let lbl = Label::new(Some("1"));
+            lbl.add_css_class("neon-nc-cal-day-lbl");
+            lbl.set_halign(Align::Center);
+            lbl.set_valign(Align::Center);
+            btn.set_child(Some(&lbl));
+            let col = (idx % 7) as i32;
+            let row = (idx / 7) as i32;
+            grid.attach(&btn, col, row, 1, 1);
+            cells.push((btn, lbl));
+        }
+        card.append(&grid);
+
+        let cal = Self {
+            card,
+            prev_icon,
+            next_icon,
+            month_label,
+            cells,
+            cell_dates: Rc::new(RefCell::new(initial_cells)),
+            view_ym: Rc::new(Cell::new((today_date.year, today_date.month))),
+            selected: Rc::new(Cell::new(today_date)),
+            today: Rc::new(Cell::new(today_date)),
+        };
+
+        {
+            let c = cal.clone();
+            prev_btn.connect_clicked(move |_| c.step_month(-1));
+        }
+        {
+            let c = cal.clone();
+            next_btn.connect_clicked(move |_| c.step_month(1));
+        }
+        {
+            let c = cal.clone();
+            month_btn.connect_clicked(move |_| c.reset_to_today());
+        }
+        for (idx, (btn, _)) in cal.cells.iter().enumerate() {
+            let c = cal.clone();
+            btn.connect_clicked(move |_| {
+                let cell = c.cell_dates.borrow()[idx];
+                c.selected.set(cell.date);
+                c.view_ym.set((cell.date.year, cell.date.month));
+                c.render();
+            });
+        }
+
+        // Scroll wheel over calendar steps months smoothly without changing layout geometry.
+        {
+            let scroll = EventControllerScroll::new(
+                EventControllerScrollFlags::VERTICAL | EventControllerScrollFlags::DISCRETE,
+            );
+            let c = cal.clone();
+            scroll.connect_scroll(move |_, _, dy| {
+                if dy > 0.1 {
+                    c.step_month(1);
+                    glib::Propagation::Stop
+                } else if dy < -0.1 {
+                    c.step_month(-1);
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+            cal.card.add_controller(scroll);
+        }
+
+        cal.render();
+        cal
+    }
+
+    fn step_month(&self, delta: i32) {
+        let (y, m) = self.view_ym.get();
+        let (ny, nm) = shift_month(y, m, delta);
+        self.view_ym.set((ny, nm));
+        self.render();
+    }
+
+    fn reset_to_today(&self) {
+        let now = current_local_date();
+        self.today.set(now);
+        self.selected.set(now);
+        self.view_ym.set((now.year, now.month));
+        self.render();
+    }
+
+    fn queue_icon_redraw(&self) {
+        self.prev_icon.widget().queue_draw();
+        self.next_icon.widget().queue_draw();
+    }
+
+    fn render(&self) {
+        let (vy, vm) = self.view_ym.get();
+        let today = self.today.get();
+        let selected = self.selected.get();
+        self.month_label.set_text(&format_month_year(vy, vm));
+
+        let next_cells = build_calendar_cells(vy, vm);
+        *self.cell_dates.borrow_mut() = next_cells;
+
+        for (idx, cell) in next_cells.iter().enumerate() {
+            let (ref btn, ref lbl) = self.cells[idx];
+            lbl.set_text(&cell.date.day.to_string());
+
+            if cell.in_view_month {
+                btn.remove_css_class("other-month");
+            } else {
+                btn.add_css_class("other-month");
+            }
+
+            if cell.date == today {
+                btn.add_css_class("today");
+            } else {
+                btn.remove_css_class("today");
+            }
+
+            if cell.date == selected {
+                btn.add_css_class("selected");
+            } else {
+                btn.remove_css_class("selected");
+            }
+        }
+    }
+}
 
 /// Live frosted-glass Notification Center anchored beneath the Top Bar clock (or above the
 /// Combined Bottom Taskbar clock).
@@ -51,6 +293,7 @@ pub struct NotificationCenterPanel {
     speed_scale: Rc<Cell<f64>>,
     anchor_bottom: Rc<Cell<bool>>,
     bottom_margin: Rc<Cell<i32>>,
+    last_theme_sig: Rc<RefCell<Option<(String, String, bool, bool)>>>,
     on_before_open: VoidCallback,
     on_state_listeners: StateChangeListeners,
     weekday_label: Label,
@@ -60,7 +303,9 @@ pub struct NotificationCenterPanel {
     dnd_label: Label,
     count_pill: Label,
     clear_btn: Button,
-    calendar: Calendar,
+    clear_icon: QsVectorIcon,
+    empty_icon: QsVectorIcon,
+    calendar: MiniCalendarWidget,
     list_box: GtkBox,
     scroller: ScrolledWindow,
     empty_box: GtkBox,
@@ -103,6 +348,8 @@ impl NotificationCenterPanel {
             .title("NEON DE Notification Center")
             .decorated(false)
             .resizable(false)
+            .default_width(NC_WIDTH)
+            .default_height(NC_HEIGHT)
             .build();
         window.add_css_class("neon-notification-center-window");
         if gtk4_layer_shell::is_supported() {
@@ -118,16 +365,20 @@ impl NotificationCenterPanel {
             window.set_keyboard_mode(KeyboardMode::None);
         }
 
-        let card = GtkBox::new(Orientation::Vertical, 11);
+        // Fixed-size outer Liquid Glass card with clean rounded overflow clipping so clicking
+        // any control inside the panel never resizes the layer-shell surface.
+        let card = GtkBox::new(Orientation::Vertical, 10);
         card.add_css_class("neon-nc-panel-card");
-        card.set_size_request(NC_WIDTH, -1);
+        card.set_size_request(NC_WIDTH, NC_HEIGHT);
+        card.set_overflow(Overflow::Hidden);
 
         // =========================================================================
-        // Header: Editorial Weekday + Date Title + Supersampled Vector DND Pill
+        // Header: Editorial Weekday + Date Title + Fixed-Width Vector DND Pill
         // =========================================================================
         let header = GtkBox::new(Orientation::Horizontal, 8);
         header.add_css_class("neon-nc-header");
         header.set_valign(Align::Center);
+        header.set_size_request(-1, 40);
 
         let date_col = GtkBox::new(Orientation::Vertical, 1);
         date_col.set_hexpand(true);
@@ -149,8 +400,10 @@ impl NotificationCenterPanel {
         let dnd_btn = Button::new();
         dnd_btn.add_css_class("neon-nc-dnd-btn");
         dnd_btn.set_valign(Align::Center);
+        dnd_btn.set_size_request(82, 28);
         dnd_btn.set_tooltip_text(Some("Do Not Disturb (Silence popups)"));
         let dnd_inner = GtkBox::new(Orientation::Horizontal, 6);
+        dnd_inner.set_halign(Align::Center);
         dnd_inner.set_valign(Align::Center);
         let dnd_icon = QsVectorIcon::new(QsIconKind::Bell, 14);
         let dnd_label = Label::new(Some("DND"));
@@ -171,24 +424,18 @@ impl NotificationCenterPanel {
         card.append(&header);
 
         // =========================================================================
-        // Compact Liquid Glass Mini Calendar
+        // Custom Anti-Aliased Liquid Glass Mini Calendar (Fixed 7×6 Grid)
         // =========================================================================
-        let cal_card = GtkBox::new(Orientation::Vertical, 2);
-        cal_card.add_css_class("neon-nc-calendar-card");
-        let calendar = Calendar::new();
-        calendar.add_css_class("neon-nc-calendar");
-        calendar.set_show_heading(true);
-        calendar.set_show_day_names(true);
-        calendar.set_show_week_numbers(false);
-        cal_card.append(&calendar);
-        card.append(&cal_card);
+        let calendar = MiniCalendarWidget::build();
+        card.append(&calendar.card);
 
         // =========================================================================
-        // Notifications Section Header + Scrollable Clickable List / Empty State
+        // Notifications Section Header (Fixed Height) + Fixed-Flex Scrollable List
         // =========================================================================
         let notif_head = GtkBox::new(Orientation::Horizontal, 7);
         notif_head.add_css_class("neon-nc-section-head");
         notif_head.set_valign(Align::Center);
+        notif_head.set_size_request(-1, 28);
 
         let notif_title = Label::new(Some("Notifications"));
         notif_title.add_css_class("neon-nc-section-title");
@@ -205,8 +452,10 @@ impl NotificationCenterPanel {
         let clear_btn = Button::new();
         clear_btn.add_css_class("neon-nc-clear-btn");
         clear_btn.set_valign(Align::Center);
+        clear_btn.set_size_request(-1, 26);
         clear_btn.set_tooltip_text(Some("Clear all notifications"));
         let clear_inner = GtkBox::new(Orientation::Horizontal, 5);
+        clear_inner.set_halign(Align::Center);
         clear_inner.set_valign(Align::Center);
         let clear_icon = QsVectorIcon::new(QsIconKind::Trash, 12);
         let clear_lbl = Label::new(Some("Clear All"));
@@ -231,10 +480,12 @@ impl NotificationCenterPanel {
         let list_box = GtkBox::new(Orientation::Vertical, 8);
         list_box.add_css_class("neon-nc-list");
         let scroller = ScrolledWindow::builder()
-            .max_content_height(300)
-            .propagate_natural_height(true)
+            .propagate_natural_width(false)
+            .propagate_natural_height(false)
             .hscrollbar_policy(PolicyType::Never)
             .vscrollbar_policy(PolicyType::Automatic)
+            .vexpand(true)
+            .hexpand(true)
             .build();
         scroller.add_css_class("neon-nc-scroller");
         scroller.set_child(Some(&list_box));
@@ -244,6 +495,8 @@ impl NotificationCenterPanel {
         empty_box.add_css_class("neon-nc-empty");
         empty_box.set_halign(Align::Center);
         empty_box.set_valign(Align::Center);
+        empty_box.set_vexpand(true);
+        empty_box.set_hexpand(true);
         let empty_badge = GtkBox::new(Orientation::Horizontal, 0);
         empty_badge.add_css_class("neon-nc-empty-badge");
         empty_badge.set_size_request(44, 44);
@@ -279,6 +532,7 @@ impl NotificationCenterPanel {
             speed_scale: Rc::new(Cell::new(1.0)),
             anchor_bottom: Rc::new(Cell::new(false)),
             bottom_margin: Rc::new(Cell::new(82)),
+            last_theme_sig: Rc::new(RefCell::new(None)),
             on_before_open: Rc::new(RefCell::new(None)),
             on_state_listeners: Rc::new(RefCell::new(Vec::new())),
             weekday_label,
@@ -288,6 +542,8 @@ impl NotificationCenterPanel {
             dnd_label,
             count_pill,
             clear_btn,
+            clear_icon,
+            empty_icon,
             calendar,
             list_box,
             scroller,
@@ -329,6 +585,27 @@ impl NotificationCenterPanel {
 
     pub fn add_on_state_change<F: Fn(bool) + 'static>(&self, cb: F) {
         self.on_state_listeners.borrow_mut().push(Box::new(cb));
+    }
+
+    /// Synchronizes vector icons and notification card themes live when the system theme,
+    /// accent color, high-contrast mode, or blur setting changes.
+    pub fn update_appearance(&self, appearance: &AppearanceInfo) {
+        let sig = (
+            appearance.theme.clone(),
+            appearance.accent_color.clone(),
+            appearance.high_contrast,
+            appearance.reduce_blur,
+        );
+        if self.last_theme_sig.borrow().as_ref() == Some(&sig) {
+            return;
+        }
+        *self.last_theme_sig.borrow_mut() = Some(sig);
+        self.dnd_icon.widget().queue_draw();
+        self.clear_icon.widget().queue_draw();
+        self.empty_icon.widget().queue_draw();
+        self.calendar.queue_icon_redraw();
+        self.refresh_notifications();
+        self.window.queue_draw();
     }
 
     pub fn update_effects(&self, effects: &EffectsInfo) {
@@ -380,9 +657,7 @@ impl NotificationCenterPanel {
         let (wk_str, md_str) = format_header_date_parts();
         self.weekday_label.set_text(&wk_str);
         self.date_label.set_text(&md_str);
-        if let Ok(now) = glib::DateTime::now_local() {
-            self.calendar.select_day(&now);
-        }
+        self.calendar.reset_to_today();
 
         if gtk4_layer_shell::is_supported() {
             self.window.set_keyboard_mode(KeyboardMode::OnDemand);
@@ -553,4 +828,163 @@ fn format_header_date_parts() -> (String, String) {
             Some((weekday, month_day))
         })
         .unwrap_or_else(|| ("TODAY".to_string(), "Calendar".to_string()))
+}
+
+fn current_local_date() -> CalendarDate {
+    glib::DateTime::now_local()
+        .ok()
+        .map(|dt| CalendarDate {
+            year: dt.year(),
+            month: dt.month().clamp(1, 12) as u32,
+            day: dt.day_of_month().clamp(1, 31) as u32,
+        })
+        .unwrap_or(CalendarDate {
+            year: 2026,
+            month: 1,
+            day: 1,
+        })
+}
+
+fn format_month_year(year: i32, month: u32) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let name = MONTHS[(month.clamp(1, 12) - 1) as usize];
+    format!("{name} {year}")
+}
+
+fn shift_month(year: i32, month: u32, delta: i32) -> (i32, u32) {
+    let total = year * 12 + (month.clamp(1, 12) as i32 - 1) + delta;
+    let ny = total.div_euclid(12).clamp(1970, 2999);
+    let nm = (total.rem_euclid(12) + 1) as u32;
+    (ny, nm)
+}
+
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+/// Returns Sunday = 0 .. Saturday = 6 for any Gregorian calendar date (Sakamoto's algorithm).
+fn weekday_sun0(year: i32, month: u32, day: u32) -> u32 {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let m = month.clamp(1, 12);
+    let y = if m < 3 { year - 1 } else { year };
+    ((y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + day as i32).rem_euclid(7)) as u32
+}
+
+/// Builds a fixed 42-cell (6×7) Sunday-first calendar grid for `(view_year, view_month)`.
+fn build_calendar_cells(view_year: i32, view_month: u32) -> [CalendarCellData; CALENDAR_CELLS] {
+    let mut out = [CalendarCellData {
+        date: CalendarDate {
+            year: view_year,
+            month: view_month,
+            day: 1,
+        },
+        in_view_month: true,
+    }; CALENDAR_CELLS];
+
+    let lead = weekday_sun0(view_year, view_month, 1) as usize;
+    let (prev_y, prev_m) = shift_month(view_year, view_month, -1);
+    let prev_days = days_in_month(prev_y, prev_m);
+    let cur_days = days_in_month(view_year, view_month);
+    let (next_y, next_m) = shift_month(view_year, view_month, 1);
+
+    for (idx, slot) in out.iter_mut().enumerate() {
+        if idx < lead {
+            let day = prev_days - (lead - 1 - idx) as u32;
+            *slot = CalendarCellData {
+                date: CalendarDate {
+                    year: prev_y,
+                    month: prev_m,
+                    day,
+                },
+                in_view_month: false,
+            };
+        } else if idx < lead + cur_days as usize {
+            let day = (idx - lead + 1) as u32;
+            *slot = CalendarCellData {
+                date: CalendarDate {
+                    year: view_year,
+                    month: view_month,
+                    day,
+                },
+                in_view_month: true,
+            };
+        } else {
+            let day = (idx - lead - cur_days as usize + 1) as u32;
+            *slot = CalendarCellData {
+                date: CalendarDate {
+                    year: next_y,
+                    month: next_m,
+                    day,
+                },
+                in_view_month: false,
+            };
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_grid_is_always_42_cells_and_handles_leap_years_and_rollovers() {
+        // 2026-11-01 is Sunday, 2026-11-30 is Monday
+        assert_eq!(weekday_sun0(2026, 11, 1), 0);
+        assert_eq!(weekday_sun0(2026, 11, 30), 1);
+
+        // Leap year February 2024 has 29 days, 2024-02-29 is Thursday (4)
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2026, 2), 28);
+        assert_eq!(weekday_sun0(2024, 2, 29), 4);
+
+        // Month shifting wraps cleanly across year boundaries
+        assert_eq!(shift_month(2026, 1, -1), (2025, 12));
+        assert_eq!(shift_month(2026, 12, 1), (2027, 1));
+
+        // 42-cell grid for November 2026 starts on Nov 1 (Sun) and fills Dec 1..12
+        let nov = build_calendar_cells(2026, 11);
+        assert_eq!(nov[0].date, CalendarDate { year: 2026, month: 11, day: 1 });
+        assert!(nov[0].in_view_month);
+        assert_eq!(nov[29].date, CalendarDate { year: 2026, month: 11, day: 30 });
+        assert!(nov[29].in_view_month);
+        assert_eq!(nov[30].date, CalendarDate { year: 2026, month: 12, day: 1 });
+        assert!(!nov[30].in_view_month);
+        assert_eq!(nov[41].date, CalendarDate { year: 2026, month: 12, day: 12 });
+
+        // Grid for December 2026 starts with leading Nov 29 (Sun), Nov 30 (Mon), then Dec 1 (Tue)
+        let dec = build_calendar_cells(2026, 12);
+        assert_eq!(dec[0].date, CalendarDate { year: 2026, month: 11, day: 29 });
+        assert!(!dec[0].in_view_month);
+        assert_eq!(dec[2].date, CalendarDate { year: 2026, month: 12, day: 1 });
+        assert!(dec[2].in_view_month);
+    }
 }

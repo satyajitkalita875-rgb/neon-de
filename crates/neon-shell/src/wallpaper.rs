@@ -22,7 +22,10 @@ use tracing::info;
 use crate::{
     context_menu::ContextMenuOverlay,
     desktop_apps::{load_app_icon, parse_desktop_file},
-    file_ops::{desktop_dir, icon_for_path, open_path},
+    file_ops::{
+        FINDER_TAG_COLORS, desktop_dir, file_tags_store_path, get_file_tags, icon_for_path,
+        open_path,
+    },
     ipc_bridge::IpcCommandSender,
 };
 
@@ -293,6 +296,7 @@ pub struct WallpaperLayer {
     current_path: Rc<RefCell<Option<PathBuf>>>,
     show_icons: Rc<Cell<bool>>,
     sort_by: Rc<RefCell<String>>,
+    last_icon_theme: Rc<RefCell<String>>,
     last_dir_sig: Rc<Cell<u64>>,
     selected_tile: Rc<RefCell<Option<Button>>>,
     context_menu: ContextMenuOverlay,
@@ -381,6 +385,7 @@ impl WallpaperLayer {
             current_path: Rc::new(RefCell::new(None)),
             show_icons: Rc::new(Cell::new(true)),
             sort_by: Rc::new(RefCell::new("name".to_string())),
+            last_icon_theme: Rc::new(RefCell::new(String::new())),
             last_dir_sig: Rc::new(Cell::new(0)),
             selected_tile,
             context_menu,
@@ -404,6 +409,15 @@ impl WallpaperLayer {
         }
 
         let prev_show = self.show_icons.get();
+        let eff_icon_theme = neon_system::portals::resolve_effective_icon_theme(
+            appearance.icon_theme.as_deref(),
+            is_light,
+        );
+        let icon_theme_changed = *self.last_icon_theme.borrow() != eff_icon_theme;
+        if icon_theme_changed {
+            *self.last_icon_theme.borrow_mut() = eff_icon_theme;
+            crate::desktop_apps::clear_icon_cache();
+        }
         let sort_changed = *self.sort_by.borrow() != appearance.desktop_sort_by;
         if sort_changed {
             *self.sort_by.borrow_mut() = appearance.desktop_sort_by.clone();
@@ -418,7 +432,7 @@ impl WallpaperLayer {
         }
         if appearance.show_desktop_icons {
             let sig = desktop_dir_signature(&desktop_dir());
-            if sort_changed || sig != self.last_dir_sig.get() {
+            if sort_changed || icon_theme_changed || sig != self.last_dir_sig.get() {
                 self.refresh_icons();
             }
         }
@@ -574,7 +588,33 @@ impl WallpaperLayer {
             lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
             lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             lbl.set_justify(gtk4::Justification::Center);
-            vbox.append(&lbl);
+
+            let file_tags = get_file_tags(&item.path);
+            if file_tags.is_empty() {
+                vbox.append(&lbl);
+            } else {
+                let lbl_row = GtkBox::new(Orientation::Horizontal, 4);
+                lbl_row.set_halign(Align::Center);
+                lbl_row.set_valign(Align::Center);
+                let dots_box = GtkBox::new(Orientation::Horizontal, 2);
+                dots_box.set_valign(Align::Center);
+                for tag_name in file_tags.iter().take(3) {
+                    if let Some((_, cls, _)) = FINDER_TAG_COLORS
+                        .iter()
+                        .find(|(n, _, _)| n.eq_ignore_ascii_case(tag_name))
+                    {
+                        let dot = GtkBox::new(Orientation::Horizontal, 0);
+                        dot.add_css_class("neon-desktop-tag-dot");
+                        dot.add_css_class(cls);
+                        dot.set_size_request(7, 7);
+                        dot.set_valign(Align::Center);
+                        dots_box.append(&dot);
+                    }
+                }
+                lbl_row.append(&dots_box);
+                lbl_row.append(&lbl);
+                vbox.append(&lbl_row);
+            }
 
             tile.set_child(Some(&vbox));
 
@@ -675,6 +715,15 @@ fn desktop_dir_signature(dir: &Path) -> u64 {
             hash = hash.wrapping_mul(0x100000001b3);
         }
         for b in sz.to_le_bytes().into_iter().chain(mt.to_le_bytes()) {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    if let Ok(tag_meta) = fs::metadata(file_tags_store_path())
+        && let Ok(mod_t) = tag_meta.modified()
+        && let Ok(dur) = mod_t.duration_since(UNIX_EPOCH)
+    {
+        for b in dur.as_nanos().to_le_bytes() {
             hash ^= u64::from(b);
             hash = hash.wrapping_mul(0x100000001b3);
         }

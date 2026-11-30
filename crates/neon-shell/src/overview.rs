@@ -136,6 +136,7 @@ pub struct Overview {
     dots_box: GtkBox,
     all_apps: Rc<RefCell<Vec<DesktopApp>>>,
     last_apps_sig: Cell<u64>,
+    last_icon_theme: RefCell<String>,
     current_page: Rc<Cell<usize>>,
     page_count: Rc<Cell<usize>>,
     dot_buttons: Rc<RefCell<Vec<Button>>>,
@@ -270,6 +271,7 @@ impl Overview {
             dots_box,
             all_apps: apps,
             last_apps_sig: Cell::new(compute_apps_dir_signature()),
+            last_icon_theme: RefCell::new(String::new()),
             current_page: Rc::new(Cell::new(0)),
             page_count: Rc::new(Cell::new(1)),
             dot_buttons: Rc::new(RefCell::new(Vec::new())),
@@ -594,7 +596,10 @@ impl Overview {
             }
 
             let speed = self.speed_scale.get().clamp(0.5, 2.5);
-            let close_ms = ((290.0 / speed).round() as u64).clamp(110, 620);
+            // Match `.neon-launchpad-overlay` fade-out (`200ms / speed`) tightly so the
+            // overview layer unmaps and lowers the elevated bar immediately upon fade completion
+            // with zero unblurred dead-air gap.
+            let close_ms = ((205.0 / speed).round() as u64).clamp(90, 480);
 
             let win = self.window.clone();
             let gen_cell = Rc::clone(&self.anim_gen);
@@ -622,6 +627,19 @@ impl Overview {
         self.speed_scale
             .set(snapshot.effects.speed_scale.clamp(0.5, 2.5));
         self.update_appearance(&snapshot.appearance);
+        let light = snapshot.appearance.theme == "neon_light" || snapshot.appearance.theme == "light";
+        let eff_icon_theme = neon_system::portals::resolve_effective_icon_theme(
+            snapshot.appearance.icon_theme.as_deref(),
+            light,
+        );
+        if *self.last_icon_theme.borrow() != eff_icon_theme {
+            let had_prev = !self.last_icon_theme.borrow().is_empty();
+            *self.last_icon_theme.borrow_mut() = eff_icon_theme;
+            if had_prev {
+                crate::desktop_apps::clear_icon_cache();
+                self.rebuild_launchpad();
+            }
+        }
         if !snapshot.overview_open {
             self.suppress_reopen_until.set(None);
         }

@@ -224,6 +224,7 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
         show_desktop_icons,
         desktop_sort_by,
         desktop_auto_arrange,
+        icon_theme,
         ..
     } = req
     else {
@@ -245,7 +246,8 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
         || show_quick_settings.is_some()
         || show_desktop_icons.is_some()
         || desktop_sort_by.is_some()
-        || desktop_auto_arrange.is_some();
+        || desktop_auto_arrange.is_some()
+        || icon_theme.is_some();
     if !has_new_field {
         return;
     }
@@ -317,6 +319,11 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
     if let Some(v) = desktop_auto_arrange {
         cfg.desktop.desktop_auto_arrange = *v;
     }
+    if let Some(it) = icon_theme
+        && !it.trim().is_empty()
+    {
+        cfg.appearance.icon_theme = it.trim().to_string();
+    }
     let _ = neon_config::save_atomic(&cfg_path, &cfg);
 }
 
@@ -356,6 +363,9 @@ pub fn overlay_legacy_appearance(
     }
     if appearance.protocol_rev < 9 {
         appearance.dock_magnification_scale = cfg.dock.magnification_scale.clamp(1.10, 1.80);
+    }
+    if appearance.protocol_rev < 11 {
+        appearance.icon_theme = Some(cfg.appearance.icon_theme.clone());
     }
 }
 

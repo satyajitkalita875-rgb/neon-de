@@ -1113,9 +1113,26 @@ pub fn load_app_icon(icon_spec: Option<&str>, app_hint: &str, pixel_size: i32) -
     let icon_theme = Display::default().map(|d| IconTheme::for_display(&d));
 
     if let Some(raw) = icon_spec.map(str::trim).filter(|s| !s.is_empty()) {
-        // 1. Absolute filesystem path (e.g. Chrome PWA / DaVinci Resolve / AppImage / pixmaps)
+        // 1. Absolute filesystem path (e.g. Chrome PWA / DaVinci Resolve / AppImage / pixmaps).
+        //    When a generic pixmap/hicolor path has a matching icon in the user's active icon
+        //    theme (e.g. switching between Papirus, WhiteSur, Adwaita, Breeze), prefer the themed
+        //    variant so system icon theme changes apply consistently across all desktop apps.
         let as_path = Path::new(raw);
         if as_path.is_absolute() && as_path.exists() {
+            let is_generic_shared_icon = raw.starts_with("/usr/share/pixmaps/")
+                || raw.starts_with("/usr/share/icons/hicolor/");
+            if is_generic_shared_icon
+                && let Some(ref theme) = icon_theme
+                && let Some(stem) = as_path.file_stem().and_then(|s| s.to_str())
+            {
+                let lower = stem.to_lowercase();
+                if theme.has_icon(stem) {
+                    return load_theme_icon_normalized(theme, stem, pixel_size);
+                }
+                if lower != stem && theme.has_icon(&lower) {
+                    return load_theme_icon_normalized(theme, &lower, pixel_size);
+                }
+            }
             return load_normalized_image_from_path(as_path, pixel_size, None);
         }
 

@@ -495,7 +495,8 @@ fn populate_toolkit_card(
             if let Some(name) = list.get(d.selected() as usize) {
                 ctrl_c.config.borrow_mut().appearance.icon_theme = name.clone();
                 apply_toolkit_appearance(None, Some(name), None, None);
-                ctrl_c.persist_and_sync(None, &format!("Icon theme: {name}"));
+                let req = build_appearance_request(&ctrl_c.config.borrow());
+                ctrl_c.persist_and_sync(Some(req), &format!("Icon theme: {name}"));
             }
         });
     }
@@ -738,8 +739,22 @@ fn discover_installed_themes() -> InstalledThemes {
             if p.join("cursors").is_dir() && !cursors.iter().any(|x| x == name) {
                 cursors.push(name.to_string());
             }
+            // Include any theme with `index.theme` and at least one non-cursor icon directory
+            // (covering `apps/`, `scalable/`, `48x48/`, numeric dirs like `48/` in Numix-Circle,
+            // and dual icon+cursor themes like `Adwaita` / `Yaru` / `bloom`), while excluding
+            // cursor-only packs that only contain `cursors/`.
+            let has_icon_dirs = std::fs::read_dir(&p).ok().is_some_and(|rd| {
+                rd.flatten().any(|sub| {
+                    let sub_path = sub.path();
+                    sub_path.is_dir()
+                        && sub_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| !matches!(n, "cursors" | "cursors_scalable"))
+                })
+            });
             if p.join("index.theme").is_file()
-                && !p.join("cursors").is_dir()
+                && has_icon_dirs
                 && !icons.iter().any(|x| x == name)
             {
                 icons.push(name.to_string());

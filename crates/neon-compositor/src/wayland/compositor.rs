@@ -260,8 +260,38 @@ impl CompositorHandler for NeonState {
                 }
             };
 
-            if arranged_changed && self.work_area() != prev_work_area {
-                self.relayout_non_floating_windows();
+            if arranged_changed {
+                if self.work_area() != prev_work_area {
+                    self.relayout_non_floating_windows();
+                }
+                // Refresh pointer focus once a layer surface maps or changes geometry so a
+                // newly revealed Smart-Hide Dock / Top Bar immediately receives `wl_pointer::enter`
+                // under an already-parked cursor without requiring extra mouse movement.
+                self.loop_handle.insert_idle(|state| {
+                    if state.is_locked() {
+                        return;
+                    }
+                    if let Some(pointer) = state.seat.get_pointer()
+                        && !pointer.is_grabbed()
+                    {
+                        let pos = state.pointer_location;
+                        let under = state.surface_under(pos);
+                        let cur_id = pointer.current_focus().and_then(|f| f.wl_surface_id());
+                        let under_id = under.as_ref().and_then(|(f, _)| f.wl_surface_id());
+                        if cur_id != under_id {
+                            pointer.motion(
+                                state,
+                                under,
+                                &smithay::input::pointer::MotionEvent {
+                                    location: pos,
+                                    serial: SERIAL_COUNTER.next_serial(),
+                                    time: state.clock.now().as_millis(),
+                                },
+                            );
+                            pointer.frame(state);
+                        }
+                    }
+                });
             }
             if let Some(layer_wl) = exclusive_surface
                 && let Some(keyboard) = self.seat.get_keyboard()

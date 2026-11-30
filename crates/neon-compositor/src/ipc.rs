@@ -657,6 +657,132 @@ fn handle_ipc_request(
                 }
             }
         }
+        IpcRequest::MoveResizeWindow {
+            window_id,
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let id = WindowId(window_id);
+            if state.move_resize_window_by_id(id, x, y, width, height) {
+                IpcResult::Ok {
+                    payload: IpcPayload::Windows {
+                        windows: build_windows(state),
+                    },
+                }
+            } else {
+                IpcResult::Err {
+                    code: "window_not_found".into(),
+                    message: format!("Window {window_id} does not exist"),
+                }
+            }
+        }
+        IpcRequest::GetPointer => {
+            let pos = state.pointer_location;
+            let focused_window_id = state.wm.focused_id().map(|id| id.0);
+            let window_under_id = state
+                .window_under(pos)
+                .and_then(|(w, _)| crate::window::window_id(&w))
+                .map(|id| id.0);
+            IpcResult::Ok {
+                payload: IpcPayload::Pointer {
+                    x: pos.x,
+                    y: pos.y,
+                    focused_window_id,
+                    window_under_id,
+                },
+            }
+        }
+        IpcRequest::InjectPointerMove { x, y } => {
+            if state.is_locked() {
+                return IpcResult::Err {
+                    code: "session_locked".into(),
+                    message: "Cannot inject pointer input while session is locked".into(),
+                };
+            }
+            let (nx, ny) = crate::input::inject_pointer_move(state, x, y);
+            let focused_window_id = state.wm.focused_id().map(|id| id.0);
+            let window_under_id = state
+                .window_under(state.pointer_location)
+                .and_then(|(w, _)| crate::window::window_id(&w))
+                .map(|id| id.0);
+            IpcResult::Ok {
+                payload: IpcPayload::Pointer {
+                    x: nx,
+                    y: ny,
+                    focused_window_id,
+                    window_under_id,
+                },
+            }
+        }
+        IpcRequest::InjectPointerButton {
+            x,
+            y,
+            button,
+            pressed,
+        } => {
+            if state.is_locked() {
+                return IpcResult::Err {
+                    code: "session_locked".into(),
+                    message: "Cannot inject pointer button while session is locked".into(),
+                };
+            }
+            let (nx, ny) = crate::input::inject_pointer_button(state, x, y, button, pressed);
+            let focused_window_id = state.wm.focused_id().map(|id| id.0);
+            let window_under_id = state
+                .window_under(state.pointer_location)
+                .and_then(|(w, _)| crate::window::window_id(&w))
+                .map(|id| id.0);
+            IpcResult::Ok {
+                payload: IpcPayload::Pointer {
+                    x: nx,
+                    y: ny,
+                    focused_window_id,
+                    window_under_id,
+                },
+            }
+        }
+        IpcRequest::InjectPointerScroll { x, y, dx, dy } => {
+            if state.is_locked() {
+                return IpcResult::Err {
+                    code: "session_locked".into(),
+                    message: "Cannot inject pointer scroll while session is locked".into(),
+                };
+            }
+            let (nx, ny) = crate::input::inject_pointer_scroll(state, x, y, dx, dy);
+            let focused_window_id = state.wm.focused_id().map(|id| id.0);
+            let window_under_id = state
+                .window_under(state.pointer_location)
+                .and_then(|(w, _)| crate::window::window_id(&w))
+                .map(|id| id.0);
+            IpcResult::Ok {
+                payload: IpcPayload::Pointer {
+                    x: nx,
+                    y: ny,
+                    focused_window_id,
+                    window_under_id,
+                },
+            }
+        }
+        IpcRequest::InjectKey { keycode, pressed } => {
+            if state.is_locked() {
+                return IpcResult::Err {
+                    code: "session_locked".into(),
+                    message: "Cannot inject keyboard input while session is locked".into(),
+                };
+            }
+            if !(8..=776).contains(&keycode) {
+                return IpcResult::Err {
+                    code: "invalid_keycode".into(),
+                    message: format!("XKB keycode {keycode} is out of valid range (8..=776)"),
+                };
+            }
+            crate::input::inject_key(state, keycode, pressed);
+            IpcResult::Ok {
+                payload: IpcPayload::Ack,
+            }
+        }
         IpcRequest::MoveWindowToOutput {
             window_id,
             output_name,
@@ -1022,6 +1148,7 @@ fn handle_ipc_request(
             wallpaper,
             reduce_blur,
             blur_strength,
+            icon_theme,
             cursor_theme,
             cursor_size,
         } => {
@@ -1155,13 +1282,34 @@ fn handle_ipc_request(
                     state.config.appearance.reduce_blur = !on;
                 }
             }
+            if let Some(it) = icon_theme
+                && !it.trim().is_empty()
+            {
+                state.config.appearance.icon_theme = it.trim().to_string();
+            }
+            let mut cursor_changed = false;
             if let Some(ct) = cursor_theme
                 && !ct.trim().is_empty()
             {
-                state.config.appearance.cursor_theme = ct;
+                let trimmed = ct.trim().to_string();
+                if state.config.appearance.cursor_theme != trimmed {
+                    cursor_changed = true;
+                    state.config.appearance.cursor_theme = trimmed;
+                }
             }
             if let Some(cs) = cursor_size {
-                state.config.appearance.cursor_size = cs.clamp(16, 48);
+                let clamped = cs.clamp(16, 48);
+                if state.config.appearance.cursor_size != clamped {
+                    cursor_changed = true;
+                    state.config.appearance.cursor_size = clamped;
+                }
+            }
+            if cursor_changed {
+                // Switch away from any stale client-provided cursor wl_surface immediately so the
+                // newly selected XCursor theme/size renders live on the very next compositor frame.
+                state.cursor_status = smithay::input::pointer::CursorImageStatus::Named(
+                    smithay::input::pointer::CursorIcon::Default,
+                );
             }
             state.config.validate_and_clamp();
             if state.backend_name != "headless" {
@@ -1449,6 +1597,7 @@ fn build_appearance(state: &NeonState) -> AppearanceInfo {
         wallpaper: state.config.appearance.wallpaper_path.clone(),
         reduce_blur: state.config.appearance.reduce_blur,
         blur_strength: state.effects.config.blur_strength,
+        icon_theme: Some(state.config.appearance.icon_theme.clone()),
         cursor_theme: Some(state.config.appearance.cursor_theme.clone()),
         cursor_size: Some(state.config.appearance.cursor_size),
     }

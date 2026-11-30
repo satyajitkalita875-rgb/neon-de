@@ -47,7 +47,21 @@ pub fn render_elements_to_dmabuf(
     clear: Color32F,
     dmabuf: &mut Dmabuf,
 ) -> Result<(), String> {
-    let mut tracker = OutputDamageTracker::from_output(output);
+    // An offscreen DMA-BUF FBO uses a top-left origin; nested `winit` outputs carry
+    // `Transform::Flipped180` solely to compensate for the window swapchain's Y-inversion.
+    let mode_size = output
+        .current_mode()
+        .map(|m| m.size)
+        .ok_or_else(|| "Output has no active mode".to_string())?;
+    let capture_transform = match output.current_transform() {
+        Transform::Flipped180 => Transform::Normal,
+        other => other,
+    };
+    let mut tracker = OutputDamageTracker::new(
+        mode_size,
+        Scale::from(output.current_scale().fractional_scale()),
+        capture_transform,
+    );
     let mut target = renderer
         .bind(dmabuf)
         .map_err(|e| format!("DMA-BUF screencopy framebuffer bind failed: {e:?}"))?;
@@ -402,7 +416,21 @@ where
         .as_mut()
         .ok_or_else(|| "Offscreen capture buffer missing".to_string())?;
 
-    let mut tracker = OutputDamageTracker::from_output(output);
+    // An offscreen DMA-BUF FBO uses a top-left origin; nested `winit` outputs carry
+    // `Transform::Flipped180` solely to compensate for the window swapchain's Y-inversion.
+    let mode_size = output
+        .current_mode()
+        .map(|m| m.size)
+        .ok_or_else(|| "Output has no active mode".to_string())?;
+    let capture_transform = match output.current_transform() {
+        Transform::Flipped180 => Transform::Normal,
+        other => other,
+    };
+    let mut tracker = OutputDamageTracker::new(
+        mode_size,
+        Scale::from(output.current_scale().fractional_scale()),
+        capture_transform,
+    );
     let mapping = {
         let mut target = renderer
             .bind(offscreen)

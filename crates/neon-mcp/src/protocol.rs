@@ -169,7 +169,7 @@ fn handle_initialize(id: Value, params: &Value) -> JsonRpcResponse {
                 "name": SERVER_NAME,
                 "version": SERVER_VERSION
             },
-            "instructions": "NEON DE desktop control server. Inspect and manage windows, up to 10 workspaces, screenshots, theme/blur/effects, monitors, brightness, audio, Wi-Fi, Bluetooth, media playback, notifications, and installed XDG applications safely via authenticated NEON DE IPC and native Linux D-Bus/PipeWire APIs."
+            "instructions": "NEON DE full desktop & application control server. See the screen via take_screenshot (returns inline PNG + path) or read_screen_text (OCR with exact clickable word/line coordinates); control any application or shell UI directly via mouse_move, mouse_click, mouse_button, mouse_drag, mouse_scroll, type_text, press_key, get_clipboard, set_clipboard, and wait; launch and manage apps, windows, up to 10 workspaces, monitors, appearance/effects, notifications, and Linux hardware safely via authenticated NEON DE IPC and D-Bus/PipeWire APIs."
         }),
     )
 }
@@ -183,19 +183,26 @@ fn handle_tool_call(id: Value, params: &Value, bridge: &NeonBridge) -> JsonRpcRe
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    match tools::dispatch_tool(name, &args, bridge) {
-        Ok(value) => {
-            let pretty = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+    match tools::dispatch_tool_output(name, &args, bridge) {
+        Ok(output) => {
+            let pretty = serde_json::to_string_pretty(&output.structured)
+                .unwrap_or_else(|_| output.structured.to_string());
+            let mut content = vec![json!({
+                "type": "text",
+                "text": pretty
+            })];
+            if let Some(png_b64) = output.image_png_base64 {
+                content.push(json!({
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": png_b64
+                }));
+            }
             JsonRpcResponse::ok(
                 id,
                 json!({
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": pretty
-                        }
-                    ],
-                    "structuredContent": value,
+                    "content": content,
+                    "structuredContent": output.structured,
                     "isError": false
                 }),
             )

@@ -65,6 +65,11 @@ pub fn neon_portal_config_template() -> &'static str {
 /// 2. `gsettings org.gnome.desktop.interface gtk-theme` & `icon-theme`
 /// 3. `~/.config/gtk-3.0/settings.ini` and `~/.config/gtk-4.0/settings.ini`
 pub fn sync_system_color_scheme(is_light: bool) {
+    sync_system_color_scheme_with_icon(is_light, None);
+}
+
+/// Propagates Light/Dark mode live while respecting the user's configured `icon_theme`.
+pub fn sync_system_color_scheme_with_icon(is_light: bool, configured_icon_theme: Option<&str>) {
     // Avoid mutating the host session when running in isolated headless/nested tests without D-Bus.
     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
         return;
@@ -86,7 +91,7 @@ pub fn sync_system_color_scheme(is_light: bool) {
             .status();
     }
 
-    let icon_theme = resolve_icon_theme_for_mode(is_light);
+    let icon_theme = Some(resolve_effective_icon_theme(configured_icon_theme, is_light));
     if let Some(ref icon) = icon_theme {
         let _ = Command::new("gsettings")
             .args(["set", "org.gnome.desktop.interface", "icon-theme", icon])
@@ -105,6 +110,329 @@ pub fn sync_system_color_scheme(is_light: bool) {
         }
     }
     sync_system_font_antialiasing();
+}
+
+/// Resolves the concrete XDG icon theme name from a user's configured `icon_theme` and theme mode.
+///
+/// Honors explicit user choices verbatim (e.g. `Papirus`, `Papirus-Dark`, `Adwaita`, `breeze`,
+/// `WhiteSur-dark`, `WhiteSur-light`), only selecting the matching `-light`/`-dark` sibling when
+/// the base `WhiteSur` family (or empty default) is configured.
+pub fn resolve_effective_icon_theme(configured: Option<&str>, is_light: bool) -> String {
+    let raw = configured.map(str::trim).unwrap_or("");
+    if !raw.is_empty() && !raw.eq_ignore_ascii_case("WhiteSur") {
+        return raw.to_string();
+    }
+    if let Some(auto_ws) = resolve_icon_theme_for_mode(is_light) {
+        return auto_ws;
+    }
+    if !raw.is_empty() {
+        raw.to_string()
+    } else {
+        "Adwaita".to_string()
+    }
+}
+
+/// Propagates a user-selected icon theme live to `gsettings` and GTK 3 / GTK 4 `settings.ini`.
+pub fn sync_system_icon_theme(icon_theme: &str) {
+    let icon = icon_theme.trim();
+    if icon.is_empty() || std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        return;
+    }
+    let _ = Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "icon-theme", icon])
+        .status();
+    if let Some(config_home) = xdg_config_home() {
+        for sub in ["gtk-3.0/settings.ini", "gtk-4.0/settings.ini"] {
+            let path = config_home.join(sub);
+            let _ = update_gtk_ini_pairs(&path, &[("gtk-icon-theme-name", icon)]);
+        }
+    }
+}
+
+/// Propagates a user-selected XCursor theme and pixel size live across `gsettings`, GTK 3 / GTK 4
+/// `settings.ini`, and `~/.icons/default/index.theme` + `~/.local/share/icons/default/index.theme`
+/// so GTK, Qt, Electron/Chromium, Firefox, and XWayland applications stay synchronized.
+pub fn sync_system_cursor_theme(cursor_theme: &str, cursor_size: u32) {
+    let theme = cursor_theme.trim();
+    if theme.is_empty() || std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        return;
+    }
+    let size = cursor_size.clamp(16, 48);
+    let size_str = size.to_string();
+    let _ = Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "cursor-theme", theme])
+        .status();
+    let _ = Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "cursor-size", &size_str])
+        .status();
+
+    if let Some(config_home) = xdg_config_home() {
+        for sub in ["gtk-3.0/settings.ini", "gtk-4.0/settings.ini"] {
+            let path = config_home.join(sub);
+            let _ = update_gtk_ini_pairs(
+                &path,
+                &[
+                    ("gtk-cursor-theme-name", theme),
+                    ("gtk-cursor-theme-size", &size_str),
+                ],
+            );
+        }
+    }
+
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let index_body = format!(
+            "[Icon Theme]\nName=Default\nComment=NEON DE Default Cursor Theme\nInherits={theme}\n"
+        );
+        for rel in [".icons/default/index.theme", ".local/share/icons/default/index.theme"] {
+            let path = home.join(rel);
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&path, &index_body);
+        }
+    }
+
+    // Keep D-Bus & systemd user activation environment updated so newly spawned Wayland/portal
+    // applications inherit the active XCursor theme and size immediately without relogin.
+    let _ = Command::new("dbus-update-activation-environment")
+        .args([
+            "--systemd",
+            &format!("XCURSOR_THEME={theme}"),
+            &format!("XCURSOR_SIZE={size_str}"),
+        ])
+        .status();
+
+    // Update XWayland Xresources (`Xcursor.theme` / `Xcursor.size`) when an X11 display is active.
+    if std::env::var_os("DISPLAY").is_some()
+        && let Ok(mut child) = Command::new("xrdb")
+            .arg("-merge")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = write!(stdin, "Xcursor.theme: {theme}\nXcursor.size: {size_str}\n");
+        }
+        let _ = child.wait();
+    }
+}
+
+const NEON_GTK_MENU_MARKER_START: &str = "/* === NEON DE: Cohesive macOS Right-Click Context Menus";
+
+/// Synchronizes cohesive macOS frosted right-click context menu CSS into GTK 3 & GTK 4 user
+/// stylesheets (`~/.config/gtk-3.0/gtk.css` and `~/.config/gtk-4.0/gtk.css`) so third-party GTK
+/// apps (Nautilus, Files, Text Editor, etc.) match NEON DE's light/dark accent menu aesthetic.
+pub fn sync_gtk_context_menu_css(is_light: bool, accent_hex: &str) {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        return;
+    }
+    let Some(config_home) = xdg_config_home() else {
+        return;
+    };
+    for (sub, is_gtk4) in [("gtk-3.0/gtk.css", false), ("gtk-4.0/gtk.css", true)] {
+        let path = config_home.join(sub);
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let updated = update_gtk_context_menu_css_text(&existing, is_light, accent_hex, is_gtk4);
+        if updated != existing {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&path, updated);
+        }
+    }
+}
+
+/// Pure-string helper that updates the NEON DE macOS context menu CSS block inside `gtk.css`
+/// while preserving any user rules (such as traffic-light window controls) above it.
+pub fn update_gtk_context_menu_css_text(
+    existing: &str,
+    is_light: bool,
+    accent_hex: &str,
+    is_gtk4: bool,
+) -> String {
+    let accent = if accent_hex.starts_with('#') && accent_hex.len() == 7 {
+        accent_hex
+    } else {
+        "#0A84FF"
+    };
+
+    // Strip any previously managed NEON DE context menu block at or after the marker.
+    let mut prefix = if let Some(idx) = existing.find(NEON_GTK_MENU_MARKER_START) {
+        existing[..idx].trim_end().to_string()
+    } else {
+        existing.trim_end().to_string()
+    };
+
+    // Remove legacy dark-only Quickshell popover color overrides that force dark popovers in Light mode.
+    if prefix.contains("Auto-generated by matugen for Quickshell") {
+        let kept: Vec<&str> = prefix
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.starts_with("@define-color popover_bg_color")
+                    && !t.starts_with("@define-color popover_fg_color")
+            })
+            .collect();
+        prefix = kept.join("\n").trim_end().to_string();
+    }
+
+    let (menu_bg, menu_fg, menu_border, menu_sep, menu_shadow, inner_hl) = if is_light {
+        (
+            "rgba(246, 246, 248, 0.90)",
+            "#14161B",
+            "rgba(0, 0, 0, 0.12)",
+            "rgba(0, 0, 0, 0.10)",
+            "0 10px 26px rgba(0, 0, 0, 0.20), 0 2px 6px rgba(0, 0, 0, 0.09)",
+            "rgba(255, 255, 255, 0.78)",
+        )
+    } else {
+        (
+            "rgba(38, 39, 44, 0.90)",
+            "#F4F6FA",
+            "rgba(255, 255, 255, 0.16)",
+            "rgba(255, 255, 255, 0.12)",
+            "0 12px 30px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.26)",
+            "rgba(255, 255, 255, 0.14)",
+        )
+    };
+
+    let block = if is_gtk4 {
+        format!(
+            r#"/* === NEON DE: Cohesive macOS Right-Click Context Menus (GTK4 / Libadwaita) === */
+popover.menu > contents {{
+    background-color: {menu_bg};
+    color: {menu_fg};
+    border-radius: 10px;
+    padding: 5px;
+    border: 1px solid {menu_border};
+    box-shadow: {menu_shadow}, inset 0 1px 0 {inner_hl};
+}}
+
+popover.menu modelbutton {{
+    border-radius: 5px;
+    min-height: 22px;
+    padding: 2px 10px;
+    font-size: 13px;
+    font-weight: 450;
+    color: {menu_fg};
+    background-color: transparent;
+}}
+
+popover.menu modelbutton:hover,
+popover.menu modelbutton:selected {{
+    background-color: {accent};
+    color: #FFFFFF;
+}}
+
+popover.menu separator {{
+    min-height: 1px;
+    margin: 4px 10px;
+    background-color: {menu_sep};
+}}"#
+        )
+    } else {
+        format!(
+            r#"/* === NEON DE: Cohesive macOS Right-Click Context Menus (GTK3) === */
+menu,
+.context-menu {{
+    background-color: {menu_bg};
+    color: {menu_fg};
+    border-radius: 10px;
+    padding: 5px;
+    border: 1px solid {menu_border};
+    box-shadow: {menu_shadow}, inset 0 1px 0 {inner_hl};
+}}
+
+menu menuitem,
+.context-menu menuitem {{
+    border-radius: 5px;
+    min-height: 22px;
+    padding: 3px 10px;
+    font-size: 13px;
+    color: {menu_fg};
+}}
+
+menu menuitem:hover,
+.context-menu menuitem:hover {{
+    background-color: {accent};
+    color: #FFFFFF;
+}}
+
+menu separator,
+.context-menu separator {{
+    min-height: 1px;
+    margin: 4px 10px;
+    background-color: {menu_sep};
+}}"#
+        )
+    };
+
+    if prefix.is_empty() {
+        format!("{block}\n")
+    } else {
+        format!("{prefix}\n\n{block}\n")
+    }
+}
+
+/// Updates arbitrary `key=value` pairs inside `[Settings]` of a GTK `settings.ini` file cleanly.
+pub fn update_gtk_ini_pairs_text(existing: &str, pairs: &[(&str, &str)]) -> String {
+    let mut written = vec![false; pairs.len()];
+    let mut out: Vec<String> = Vec::new();
+    let mut in_settings = false;
+    let mut saw_settings_header = false;
+
+    for raw_line in existing.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_settings {
+                for (idx, (k, v)) in pairs.iter().enumerate() {
+                    if !written[idx] {
+                        out.push(format!("{k}={v}"));
+                        written[idx] = true;
+                    }
+                }
+            }
+            in_settings = trimmed == "[Settings]";
+            if in_settings {
+                saw_settings_header = true;
+            }
+            out.push(raw_line.to_string());
+            continue;
+        }
+        if in_settings
+            && let Some((k, _)) = trimmed.split_once('=')
+            && let Some(idx) = pairs.iter().position(|(pk, _)| *pk == k.trim())
+        {
+            out.push(format!("{}={}", pairs[idx].0, pairs[idx].1));
+            written[idx] = true;
+            continue;
+        }
+        out.push(raw_line.to_string());
+    }
+
+    if !saw_settings_header {
+        out.push("[Settings]".to_string());
+    }
+    for (idx, (k, v)) in pairs.iter().enumerate() {
+        if !written[idx] {
+            out.push(format!("{k}={v}"));
+        }
+    }
+
+    let mut result = out.join("\n");
+    result.push('\n');
+    result
+}
+
+fn update_gtk_ini_pairs(path: &Path, pairs: &[(&str, &str)]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    let updated = update_gtk_ini_pairs_text(&existing, pairs);
+    fs::write(path, updated)
 }
 
 /// Ensures crisp system-wide font anti-aliasing across GTK3, GTK4, libadwaita, and portal-aware apps
@@ -557,5 +885,57 @@ mod tests {
         let gtk3 = update_gtk_font_aa_ini_text(input, false);
         assert!(gtk3.contains("gtk-xft-rgba=rgb\n"));
         assert!(!gtk3.contains("gtk-font-rendering="));
+    }
+
+    #[test]
+    fn effective_icon_theme_preserves_explicit_choices_and_adapts_whitesur_family() {
+        assert_eq!(resolve_effective_icon_theme(Some("Papirus"), true), "Papirus");
+        assert_eq!(resolve_effective_icon_theme(Some("Papirus-Dark"), true), "Papirus-Dark");
+        assert_eq!(resolve_effective_icon_theme(Some("Adwaita"), false), "Adwaita");
+        assert_eq!(resolve_effective_icon_theme(Some("WhiteSur-dark"), true), "WhiteSur-dark");
+        let auto_light = resolve_effective_icon_theme(Some("WhiteSur"), true);
+        let auto_dark = resolve_effective_icon_theme(Some("WhiteSur"), false);
+        assert!(!auto_light.is_empty());
+        assert!(!auto_dark.is_empty());
+    }
+
+    #[test]
+    fn gtk_ini_pairs_updates_cursor_and_icon_keys_without_dropping_existing_settings() {
+        let input = "[Settings]\ngtk-theme-name=Adwaita\ngtk-cursor-theme-name=macOS\ngtk-cursor-theme-size=20\n";
+        let updated = update_gtk_ini_pairs_text(
+            input,
+            &[
+                ("gtk-cursor-theme-name", "Bibata-Modern-Ice"),
+                ("gtk-cursor-theme-size", "24"),
+                ("gtk-icon-theme-name", "Papirus"),
+            ],
+        );
+        assert!(updated.contains("gtk-theme-name=Adwaita\n"));
+        assert!(updated.contains("gtk-cursor-theme-name=Bibata-Modern-Ice\n"));
+        assert!(updated.contains("gtk-cursor-theme-size=24\n"));
+        assert!(updated.contains("gtk-icon-theme-name=Papirus\n"));
+        assert!(!updated.contains("gtk-cursor-theme-name=macOS"));
+    }
+
+    #[test]
+    fn gtk_context_menu_css_updates_light_dark_and_preserves_traffic_lights() {
+        let existing = "/* Auto-generated by matugen for Quickshell */\n\
+                        @define-color popover_bg_color #272a2e;\n\
+                        @define-color popover_fg_color #e0e2e8;\n\
+                        windowcontrols > button.close { background-color: #FF5F57; }\n\n\
+                        /* === NEON DE: Cohesive macOS Right-Click Context Menus (GTK4 / Libadwaita) === */\n\
+                        popover.menu > contents { border-radius: 12px; }\n";
+        let light = update_gtk_context_menu_css_text(existing, true, "#0A84FF", true);
+        assert!(light.contains("windowcontrols > button.close"));
+        assert!(!light.contains("@define-color popover_bg_color"));
+        assert!(light.contains("border-radius: 10px;"));
+        assert!(light.contains("min-height: 22px;"));
+        assert!(light.contains("background-color: rgba(246, 246, 248, 0.90);"));
+        assert!(light.contains("background-color: #0A84FF;"));
+
+        let dark = update_gtk_context_menu_css_text(&light, false, "#AF52DE", false);
+        assert!(dark.contains("background-color: rgba(38, 39, 44, 0.90);"));
+        assert!(dark.contains("background-color: #AF52DE;"));
+        assert!(dark.contains("menu menuitem:hover"));
     }
 }

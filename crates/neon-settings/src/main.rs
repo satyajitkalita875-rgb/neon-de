@@ -321,6 +321,17 @@ fn main() {
             .unwrap_or_else(|| "appearance".to_string());
 
         let theme = SettingsTheme::install(cfg.appearance.theme, &cfg.appearance.accent_color);
+        if let Some(s) = gtk4::Settings::default() {
+            let is_light = cfg.appearance.theme == neon_config::ThemeMode::NeonLight;
+            let eff_icon = neon_system::portals::resolve_effective_icon_theme(
+                Some(&cfg.appearance.icon_theme),
+                is_light,
+            );
+            s.set_gtk_icon_theme_name(Some(&eff_icon));
+            if let Some(display) = gtk4::gdk::Display::default() {
+                gtk4::IconTheme::for_display(&display).set_theme_name(Some(&eff_icon));
+            }
+        }
         apply_system_cursor(&cfg.appearance.cursor_theme, cfg.appearance.cursor_size);
         apply_window_button_layout(cfg.windows.button_layout);
 
