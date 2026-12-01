@@ -1,20 +1,161 @@
-//! BlueZ Bluetooth D-Bus integration (`org.bluez`).
+//! BlueZ Bluetooth D-Bus integration (`org.bluez`) with native Linux `/dev/rfkill`
+//! unblocking and scoped `org.bluez.Agent1` pairing support.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
-use tracing::debug;
+use tracing::{debug, info, warn};
 use zbus::{
     blocking::{Connection, Proxy},
-    zvariant::{OwnedObjectPath, OwnedValue, Value},
+    interface,
+    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
 
 const BLUEZ_DEST: &str = "org.bluez";
 const OBJ_MANAGER_IFACE: &str = "org.freedesktop.DBus.ObjectManager";
 const ADAPTER_IFACE: &str = "org.bluez.Adapter1";
 const DEVICE_IFACE: &str = "org.bluez.Device1";
+const AGENT_MGR_IFACE: &str = "org.bluez.AgentManager1";
+
+/// Linux `<linux/rfkill.h>` constants for native `/dev/rfkill` radio control.
+const RFKILL_TYPE_BLUETOOTH: u8 = 2;
+const RFKILL_OP_CHANGE_ALL: u8 = 3;
 
 type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
+
+/// Encodes an 8-byte Linux kernel `struct rfkill_event` (`idx`, `type`, `op`, `soft`, `hard`).
+pub(crate) fn rfkill_event_bytes(rfkill_type: u8, op: u8, soft: bool) -> [u8; 8] {
+    [0, 0, 0, 0, rfkill_type, op, u8::from(soft), 0]
+}
+
+/// Inspects sysfs (`sysfs_dir`, normally `/sys/class/rfkill`) for Bluetooth kill-switch state.
+/// Returns `(any_soft_blocked, any_hard_blocked)`.
+pub(crate) fn query_bluetooth_rfkill_state(sysfs_dir: &Path) -> (bool, bool) {
+    let Ok(entries) = fs::read_dir(sysfs_dir) else {
+        return (false, false);
+    };
+    let mut soft_blocked = false;
+    let mut hard_blocked = false;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(kind) = fs::read_to_string(dir.join("type")) else {
+            continue;
+        };
+        if !kind.trim().eq_ignore_ascii_case("bluetooth") {
+            continue;
+        }
+        if fs::read_to_string(dir.join("soft"))
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false)
+        {
+            soft_blocked = true;
+        }
+        if fs::read_to_string(dir.join("hard"))
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false)
+        {
+            hard_blocked = true;
+        }
+    }
+    (soft_blocked, hard_blocked)
+}
+
+/// Unblocks any soft-blocked Bluetooth rfkill switches natively via `/dev/rfkill` (using the
+/// logged-in session's `uaccess` ACL — zero `sudo` or external `rfkill` binary required).
+pub fn unblock_bluetooth_rfkill() -> Result<(), String> {
+    let sysfs = Path::new("/sys/class/rfkill");
+    let (soft, hard) = query_bluetooth_rfkill_state(sysfs);
+    if hard {
+        return Err(
+            "Bluetooth is disabled by a hardware kill switch or Airplane Mode key".to_string(),
+        );
+    }
+    if !soft {
+        return Ok(());
+    }
+
+    let event = rfkill_event_bytes(RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE_ALL, false);
+    let mut dev = OpenOptions::new()
+        .write(true)
+        .open("/dev/rfkill")
+        .map_err(|e| format!("failed to open /dev/rfkill to unblock Bluetooth: {e}"))?;
+    dev.write_all(&event)
+        .map_err(|e| format!("failed to write Bluetooth unblock event to /dev/rfkill: {e}"))?;
+    drop(dev);
+    info!("Unblocked soft-blocked Bluetooth rfkill switch(es) via /dev/rfkill");
+
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < deadline {
+        let (still_soft, now_hard) = query_bluetooth_rfkill_state(sysfs);
+        if now_hard {
+            return Err("Bluetooth is blocked by a hardware switch".to_string());
+        }
+        if !still_soft {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(35));
+    }
+    Ok(())
+}
+
+/// Lightweight BlueZ `org.bluez.Agent1` implementation auto-accepting Just Works / SSP pairing
+/// requests for headphones, speakers, mice, and keyboards when invoked by `pair_device`.
+struct NeonBluetoothAgent;
+
+#[interface(name = "org.bluez.Agent1")]
+impl NeonBluetoothAgent {
+    fn release(&self) {}
+
+    fn request_pin_code(&self, _device: OwnedObjectPath) -> zbus::fdo::Result<String> {
+        Ok("0000".to_string())
+    }
+
+    fn display_pin_code(&self, _device: OwnedObjectPath, _pincode: String) -> zbus::fdo::Result<()> {
+        Ok(())
+    }
+
+    fn request_passkey(&self, _device: OwnedObjectPath) -> zbus::fdo::Result<u32> {
+        Ok(0)
+    }
+
+    fn display_passkey(
+        &self,
+        _device: OwnedObjectPath,
+        _passkey: u32,
+        _entered: u16,
+    ) -> zbus::fdo::Result<()> {
+        Ok(())
+    }
+
+    fn request_confirmation(
+        &self,
+        _device: OwnedObjectPath,
+        _passkey: u32,
+    ) -> zbus::fdo::Result<()> {
+        Ok(())
+    }
+
+    fn request_authorization(&self, _device: OwnedObjectPath) -> zbus::fdo::Result<()> {
+        Ok(())
+    }
+
+    fn authorize_service(
+        &self,
+        _device: OwnedObjectPath,
+        _uuid: String,
+    ) -> zbus::fdo::Result<()> {
+        Ok(())
+    }
+
+    fn cancel(&self) {}
+}
 
 /// A paired or connected Bluetooth device discovered from BlueZ.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,8 +267,13 @@ pub(crate) fn query_bluetooth_with_connection(conn: &Connection) -> BluetoothSta
     status
 }
 
-/// Powers the primary BlueZ Bluetooth adapter on or off.
+/// Powers the primary BlueZ Bluetooth adapter on or off, automatically unblocking soft-blocked
+/// Bluetooth rfkill switches before powering on.
 pub fn set_bluetooth_powered(powered: bool) -> Result<(), String> {
+    if powered {
+        unblock_bluetooth_rfkill()?;
+    }
+
     let conn = Connection::system().map_err(|e| format!("system D-Bus unavailable: {e}"))?;
     let current = query_bluetooth_with_connection(&conn);
     let adapter_path = current
@@ -135,15 +281,56 @@ pub fn set_bluetooth_powered(powered: bool) -> Result<(), String> {
         .ok_or_else(|| "no Bluetooth adapter detected".to_string())?;
     let adapter = Proxy::new(&conn, BLUEZ_DEST, adapter_path.as_str(), ADAPTER_IFACE)
         .map_err(|e| format!("BlueZ adapter proxy failed: {e}"))?;
-    adapter
-        .set_property("Powered", Value::Bool(powered))
-        .map_err(|e| format!("failed to set Bluetooth Powered={powered}: {e}"))?;
+
+    if powered {
+        // Wait briefly if BlueZ hasn't yet finished leaving `off-blocked` after rfkill unblock.
+        let wait_deadline = Instant::now() + Duration::from_millis(750);
+        while Instant::now() < wait_deadline {
+            let pstate = adapter
+                .get_property::<String>("PowerState")
+                .unwrap_or_default();
+            if pstate != "off-blocked" {
+                break;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+
+        let mut last_err = None;
+        for attempt in 0..4 {
+            match adapter.set_property("Powered", Value::Bool(true)) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => {
+                    warn!(attempt, %e, "Retrying BlueZ Powered=true after rfkill unblock");
+                    last_err = Some(e);
+                    thread::sleep(Duration::from_millis(140));
+                }
+            }
+        }
+        if let Some(e) = last_err {
+            return Err(format!("failed to set Bluetooth Powered=true: {e}"));
+        }
+    } else {
+        adapter
+            .set_property("Powered", Value::Bool(false))
+            .map_err(|e| format!("failed to set Bluetooth Powered=false: {e}"))?;
+    }
+
     debug!(adapter_path, powered, "Updated BlueZ adapter power state");
     Ok(())
 }
 
 /// Connects or disconnects a paired Bluetooth device by D-Bus object path.
+/// Automatically unblocks & powers on the Bluetooth adapter when connecting.
 pub fn set_device_connected(object_path: &str, connect: bool) -> Result<(), String> {
+    if connect {
+        let status = query_bluetooth_status();
+        if status.available && !status.powered {
+            set_bluetooth_powered(true)?;
+        }
+    }
     let conn = Connection::system().map_err(|e| format!("system D-Bus unavailable: {e}"))?;
     let device = Proxy::new(&conn, BLUEZ_DEST, object_path, DEVICE_IFACE)
         .map_err(|e| format!("BlueZ device proxy failed: {e}"))?;
@@ -211,6 +398,12 @@ pub fn list_all_bluetooth_devices() -> Vec<BluetoothDevice> {
 
 /// Starts or stops BlueZ nearby device discovery on the primary adapter.
 pub fn set_bluetooth_discovery(enable: bool) -> Result<(), String> {
+    if enable {
+        let status = query_bluetooth_status();
+        if status.available && !status.powered {
+            set_bluetooth_powered(true)?;
+        }
+    }
     let conn = Connection::system().map_err(|e| format!("system D-Bus unavailable: {e}"))?;
     let current = query_bluetooth_with_connection(&conn);
     let adapter_path = current
@@ -223,21 +416,71 @@ pub fn set_bluetooth_discovery(enable: bool) -> Result<(), String> {
     } else {
         "StopDiscovery"
     };
-    adapter
-        .call::<_, _, ()>(method, &())
-        .map_err(|e| format!("BlueZ {method} failed: {e}"))?;
+    if let Err(e) = adapter.call::<_, _, ()>(method, &()) {
+        let msg = e.to_string();
+        if (enable && msg.contains("InProgress"))
+            || (!enable && (msg.contains("No discovery started") || msg.contains("Failed")))
+        {
+            return Ok(());
+        }
+        return Err(format!("BlueZ {method} failed: {e}"));
+    }
     Ok(())
 }
 
-/// Pairs a discovered Bluetooth device via BlueZ D-Bus.
+/// Pairs a discovered Bluetooth device via BlueZ D-Bus using a temporary `NoInputNoOutput`
+/// `org.bluez.Agent1` and marks the device `Trusted = true` for automatic reconnection.
 pub fn pair_device(object_path: &str) -> Result<(), String> {
-    let conn = Connection::system().map_err(|e| format!("system D-Bus unavailable: {e}"))?;
+    let status = query_bluetooth_status();
+    if status.available && !status.powered {
+        set_bluetooth_powered(true)?;
+    }
+
+    let agent_path_str = format!("/org/neonde/BluetoothAgent_{}", std::process::id());
+    let conn = zbus::blocking::connection::Builder::system()
+        .map_err(|e| format!("system D-Bus builder failed: {e}"))?
+        .serve_at(agent_path_str.as_str(), NeonBluetoothAgent)
+        .map_err(|e| format!("failed to export BlueZ Agent1: {e}"))?
+        .build()
+        .map_err(|e| format!("system D-Bus unavailable: {e}"))?;
+
+    let agent_mgr = Proxy::new(&conn, BLUEZ_DEST, "/org/bluez", AGENT_MGR_IFACE).ok();
+    let registered_agent = if let Some(ref mgr) = agent_mgr
+        && let Ok(op) = ObjectPath::try_from(agent_path_str.as_str())
+    {
+        if mgr
+            .call::<_, _, ()>("RegisterAgent", &(op.clone(), "NoInputNoOutput"))
+            .is_ok()
+        {
+            let _ = mgr.call::<_, _, ()>("RequestDefaultAgent", &(op,));
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
     let device = Proxy::new(&conn, BLUEZ_DEST, object_path, DEVICE_IFACE)
         .map_err(|e| format!("BlueZ device proxy failed: {e}"))?;
-    device
-        .call::<_, _, ()>("Pair", &())
-        .map_err(|e| format!("BlueZ Pair failed: {e}"))?;
-    Ok(())
+    let pair_res = match device.call::<_, _, ()>("Pair", &()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.to_string().contains("AlreadyExists") => Ok(()),
+        Err(e) => Err(format!("BlueZ Pair failed: {e}")),
+    };
+
+    if pair_res.is_ok() {
+        let _ = device.set_property("Trusted", Value::Bool(true));
+    }
+
+    if registered_agent
+        && let Some(ref mgr) = agent_mgr
+        && let Ok(op) = ObjectPath::try_from(agent_path_str.as_str())
+    {
+        let _ = mgr.call::<_, _, ()>("UnregisterAgent", &(op,));
+    }
+
+    pair_res
 }
 
 /// Removes a paired Bluetooth device from the primary BlueZ adapter.
@@ -255,4 +498,50 @@ pub fn remove_device(object_path: &str) -> Result<(), String> {
         .call::<_, _, ()>("RemoveDevice", &(dev_path,))
         .map_err(|e| format!("BlueZ RemoveDevice failed: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfkill_event_encodes_linux_bluetooth_unblock_abi() {
+        assert_eq!(
+            rfkill_event_bytes(RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE_ALL, false),
+            [0, 0, 0, 0, 2, 3, 0, 0]
+        );
+        assert_eq!(
+            rfkill_event_bytes(RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE_ALL, true),
+            [0, 0, 0, 0, 2, 3, 1, 0]
+        );
+    }
+
+    #[test]
+    fn sysfs_rfkill_parser_detects_soft_and_hard_bluetooth_blocks_only() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Wi-Fi blocked must be ignored when checking Bluetooth.
+        let wlan = dir.path().join("rfkill0");
+        fs::create_dir_all(&wlan).unwrap();
+        fs::write(wlan.join("type"), "wlan\n").unwrap();
+        fs::write(wlan.join("soft"), "1\n").unwrap();
+        fs::write(wlan.join("hard"), "1\n").unwrap();
+        assert_eq!(query_bluetooth_rfkill_state(dir.path()), (false, false));
+
+        // Soft-blocked Bluetooth switch detected.
+        let bt0 = dir.path().join("rfkill1");
+        fs::create_dir_all(&bt0).unwrap();
+        fs::write(bt0.join("type"), "bluetooth\n").unwrap();
+        fs::write(bt0.join("soft"), "1\n").unwrap();
+        fs::write(bt0.join("hard"), "0\n").unwrap();
+        assert_eq!(query_bluetooth_rfkill_state(dir.path()), (true, false));
+
+        // Hard-blocked secondary Bluetooth switch detected.
+        let bt1 = dir.path().join("rfkill2");
+        fs::create_dir_all(&bt1).unwrap();
+        fs::write(bt1.join("type"), "bluetooth\n").unwrap();
+        fs::write(bt1.join("soft"), "0\n").unwrap();
+        fs::write(bt1.join("hard"), "1\n").unwrap();
+        assert_eq!(query_bluetooth_rfkill_state(dir.path()), (true, true));
+    }
 }

@@ -70,7 +70,10 @@ fn render_bluetooth(root: &GtkBox, ctrl: Rc<SettingsController>, snap: BtSnapsho
                         });
                         ctrl_done.rebuild_page("bluetooth");
                     }
-                    Err(e) => ctrl_done.set_status_err(&format!("Bluetooth failed: {e}")),
+                    Err(e) => {
+                        ctrl_done.set_status_err(&format!("Bluetooth failed: {e}"));
+                        ctrl_done.rebuild_page("bluetooth");
+                    }
                 },
             );
             glib::Propagation::Proceed
@@ -232,10 +235,14 @@ fn render_bluetooth(root: &GtkBox, ctrl: Rc<SettingsController>, snap: BtSnapsho
                     let p = path.clone();
                     ctrl_c.set_status_info("Pairing…");
                     run_async(
-                        move || bluetooth::pair_device(&p),
+                        move || {
+                            bluetooth::pair_device(&p)?;
+                            let _ = bluetooth::set_device_connected(&p, true);
+                            Ok::<(), String>(())
+                        },
                         move |res| match res {
                             Ok(()) => {
-                                ctrl_done.set_status_ok("Paired");
+                                ctrl_done.set_status_ok("Paired & connected");
                                 ctrl_done.rebuild_page("bluetooth");
                             }
                             Err(e) => ctrl_done.set_status_err(&format!("Pairing failed: {e}")),

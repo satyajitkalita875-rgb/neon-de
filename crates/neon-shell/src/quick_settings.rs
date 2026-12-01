@@ -928,8 +928,9 @@ impl QuickSettingsPanel {
                     p.bt_powered_state.set(active);
                     p.sys_tx.send(SystemAction::SetBluetoothPowered(active));
                     if active {
+                        p.bt_page_status.set_text("Turning Bluetooth on…");
                         let p2 = p.clone();
-                        glib::timeout_add_local_once(Duration::from_millis(650), move || {
+                        glib::timeout_add_local_once(Duration::from_millis(900), move || {
                             if p2.active_page.get() == ActivePage::Bluetooth {
                                 p2.load_bluetooth_devices(false);
                             }
@@ -1514,7 +1515,10 @@ impl QuickSettingsPanel {
                 }
                 match res {
                     Ok(()) => self.bt_page_status.set_text(&format!("Updated {name}")),
-                    Err(_) => self.bt_page_status.set_text("Connection failed"),
+                    Err(err) => {
+                        let brief: String = err.chars().take(48).collect();
+                        self.bt_page_status.set_text(&brief);
+                    }
                 }
                 self.sys_tx.send(SystemAction::RefreshNow);
                 self.load_bluetooth_devices(false);
