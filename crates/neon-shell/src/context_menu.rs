@@ -206,6 +206,7 @@ pub struct ContextMenuOverlay {
     submenu_window: ApplicationWindow,
     submenu_card: GtkBox,
     nav: Rc<RefCell<MenuNavState>>,
+    is_android: Rc<Cell<bool>>,
     anim_gen: Rc<Cell<u64>>,
     last_snapshot: Rc<RefCell<Option<DesktopSnapshot>>>,
     last_sys_snapshot: Rc<RefCell<SystemSnapshot>>,
@@ -313,6 +314,7 @@ impl ContextMenuOverlay {
             submenu_window,
             submenu_card,
             nav: Rc::new(RefCell::new(MenuNavState::default())),
+            is_android: Rc::new(Cell::new(false)),
             anim_gen: Rc::new(Cell::new(0)),
             last_snapshot: Rc::new(RefCell::new(None)),
             last_sys_snapshot: Rc::new(RefCell::new(SystemSnapshot::default())),
@@ -396,6 +398,29 @@ impl ContextMenuOverlay {
     /// Registers a hook to open Quick Settings from Panel menus.
     pub fn set_on_open_quick_settings<F: Fn() + 'static>(&self, cb: F) {
         *self.on_open_quick_settings.borrow_mut() = Some(Box::new(cb));
+    }
+
+    /// Switches live between macOS Liquid Glass context menus (`is_android == false`)
+    /// and Android Material 3 Expressive tonal menu cards (`is_android == true`).
+    pub fn set_ui_style(&self, is_android: bool) {
+        if self.is_android.get() == is_android {
+            return;
+        }
+        self.is_android.set(is_android);
+        let apply = |w: &gtk4::Widget| {
+            if is_android {
+                w.add_css_class("ui-android");
+            } else {
+                w.remove_css_class("ui-android");
+            }
+        };
+        apply(self.backdrop_window.upcast_ref());
+        apply(self.menu_window.upcast_ref());
+        apply(self.menu_card.upcast_ref());
+        apply(self.submenu_window.upcast_ref());
+        apply(self.submenu_card.upcast_ref());
+        self.menu_window.queue_draw();
+        self.submenu_window.queue_draw();
     }
 
     pub fn update_snapshot(&self, snapshot: &DesktopSnapshot) {
@@ -3324,7 +3349,11 @@ pub fn launch_settings_page(page: Option<&str>) {
     if let Some(p) = page {
         cmd.arg("--page").arg(p);
     }
-    let _ = cmd.spawn();
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 #[allow(dead_code)]

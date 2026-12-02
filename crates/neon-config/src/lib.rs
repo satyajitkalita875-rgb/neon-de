@@ -156,10 +156,25 @@ pub enum TouchpadClickMethod {
     ButtonAreas,
 }
 
+fn default_ui_style() -> String {
+    "macos".into()
+}
+
+/// Normalizes a desktop UI style identifier into either `"android"` or `"macos"`.
+pub fn normalize_ui_style(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "android" | "material" | "material_you" | "material-you" => "android",
+        _ => "macos",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
     pub theme: ThemeMode,
+    /// Desktop UI style (`"macos"` or `"android"`).
+    #[serde(default = "default_ui_style")]
+    pub ui_style: String,
     /// Hex RGB accent color (`#RRGGBB`, default NEON Cyan `#38BDF8`).
     pub accent_color: String,
     pub font_family: String,
@@ -181,6 +196,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::NeonDark,
+            ui_style: default_ui_style(),
             accent_color: "#38BDF8".into(),
             font_family: "Inter".into(),
             font_size: 11,
@@ -615,6 +631,14 @@ impl Default for ShortcutBindingConfig {
 /// Built-in default NEON DE keyboard shortcuts matching `neon-compositor/src/input.rs`.
 pub fn default_shortcuts() -> Vec<ShortcutBindingConfig> {
     vec![
+        ShortcutBindingConfig {
+            id: "spotlight".into(),
+            category: "System".into(),
+            label: "Open Spotlight Search".into(),
+            accelerator: "Alt+Space".into(),
+            command: None,
+            custom: false,
+        },
         ShortcutBindingConfig {
             id: "overview".into(),
             category: "System".into(),
@@ -1101,6 +1125,7 @@ impl NeonConfig {
     pub fn validate_and_clamp(&mut self) {
         self.schema_version = CURRENT_SCHEMA_VERSION;
 
+        self.appearance.ui_style = normalize_ui_style(&self.appearance.ui_style).into();
         if !is_valid_hex_color(&self.appearance.accent_color) {
             warn!(
                 invalid = %self.appearance.accent_color,
@@ -1532,5 +1557,32 @@ height = 12
 "#;
         let clamped_lo = NeonConfig::from_toml_str(dock_h_low).unwrap();
         assert_eq!(clamped_lo.dock.height, 36);
+    }
+
+    #[test]
+    fn ui_style_normalizes_defaults_and_roundtrips() {
+        assert_eq!(normalize_ui_style("android"), "android");
+        assert_eq!(normalize_ui_style("  MATERIAL  "), "android");
+        assert_eq!(normalize_ui_style("material_you"), "android");
+        assert_eq!(normalize_ui_style("material-you"), "android");
+        assert_eq!(normalize_ui_style("macos"), "macos");
+        assert_eq!(normalize_ui_style("unknown"), "macos");
+        assert_eq!(normalize_ui_style(""), "macos");
+
+        let legacy_toml = r##"
+schema_version = 4
+[appearance]
+accent_color = "#38BDF8"
+"##;
+        let legacy = NeonConfig::from_toml_str(legacy_toml).unwrap();
+        assert_eq!(legacy.appearance.ui_style, "macos");
+
+        let android_toml = r#"
+schema_version = 4
+[appearance]
+ui_style = "material_you"
+"#;
+        let android = NeonConfig::from_toml_str(android_toml).unwrap();
+        assert_eq!(android.appearance.ui_style, "android");
     }
 }

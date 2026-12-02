@@ -5,6 +5,9 @@
 use gtk4::{CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION, gdk::Display, prelude::*};
 use neon_ipc::{AppearanceInfo, EffectsInfo};
 
+#[path = "android_style.rs"]
+mod android_style;
+
 /// Holds the active `CssProvider` so theme and motion updates apply instantaneously with zero restart.
 pub struct ShellThemeController {
     provider: CssProvider,
@@ -525,113 +528,163 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
             if high_contrast {
                 "#FFFFFF"
             } else if reduce_blur {
-                "rgba(247, 249, 253, 0.96)"
+                "rgba(248, 250, 255, 0.96)"
             } else {
-                "rgba(246, 249, 255, 0.78)"
+                "rgba(248, 250, 255, 0.84)"
             },
-            if high_contrast {
-                "none"
-            } else {
-                "linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.0) 42%)"
-            },
+            "none",
             if high_contrast { "#F1F5F9" } else { "rgba(15, 23, 42, 0.045)" },
             if high_contrast { "#E2E8F0" } else { "rgba(15, 23, 42, 0.06)" },
             "rgba(15, 23, 42, 0.11)",
             "#FFFFFF",
-            if high_contrast { "rgba(232, 238, 248, 0.90)" } else { "rgba(218, 226, 240, 0.42)" },
+            if high_contrast { "rgba(15, 23, 42, 0.56)" } else { "rgba(15, 23, 42, 0.28)" },
         )
     } else {
         (
             if high_contrast {
                 "#0B1120"
             } else if reduce_blur {
-                "rgba(18, 20, 27, 0.95)"
+                "rgba(18, 20, 27, 0.96)"
             } else {
-                "rgba(18, 21, 30, 0.74)"
+                "rgba(20, 23, 33, 0.78)"
             },
-            if high_contrast {
-                "none"
-            } else {
-                "linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.0) 42%)"
-            },
+            "none",
             if high_contrast { "#111827" } else { "rgba(255, 255, 255, 0.048)" },
             if high_contrast { "#1E293B" } else { "rgba(255, 255, 255, 0.075)" },
             "rgba(255, 255, 255, 0.13)",
             "#FFFFFF",
-            if high_contrast { "rgba(6, 9, 16, 0.90)" } else { "rgba(7, 10, 18, 0.44)" },
+            if high_contrast { "rgba(4, 7, 14, 0.78)" } else { "rgba(4, 7, 14, 0.52)" },
         )
     };
 
-    // Derive sleek, restrained accent gradients from the user's live accent color (minimal shadow)
+    let (
+        pm_card_bg,
+        pm_card_border,
+        pm_card_shadow,
+        pm_tile_bg,
+        pm_tile_hover_bg,
+        pm_tile_border,
+        pm_well_bg,
+        pm_danger_well_bg,
+        pm_danger_fg,
+        pm_danger_hover_bg,
+        pm_cancel_bg,
+        pm_cancel_hover_bg,
+    ) = if is_light {
+        (
+            if high_contrast {
+                "#FFFFFF"
+            } else {
+                "rgba(250, 251, 255, 0.94)"
+            },
+            if high_contrast {
+                "#0F172A"
+            } else {
+                "rgba(15, 23, 42, 0.12)"
+            },
+            "0 24px 60px rgba(15, 23, 42, 0.20), 0 4px 14px rgba(15, 23, 42, 0.08)",
+            "rgba(15, 23, 42, 0.032)",
+            "rgba(15, 23, 42, 0.068)",
+            "rgba(15, 23, 42, 0.08)",
+            "rgba(15, 23, 42, 0.075)",
+            "rgba(220, 38, 38, 0.11)",
+            "#DC2626",
+            "rgba(220, 38, 38, 0.085)",
+            "rgba(15, 23, 42, 0.07)",
+            "rgba(15, 23, 42, 0.12)",
+        )
+    } else {
+        (
+            if high_contrast {
+                "#0B1120"
+            } else {
+                "rgba(22, 26, 36, 0.92)"
+            },
+            if high_contrast {
+                "#F8FAFC"
+            } else {
+                "rgba(255, 255, 255, 0.13)"
+            },
+            "0 28px 68px rgba(0, 0, 0, 0.50), 0 4px 16px rgba(0, 0, 0, 0.28)",
+            "rgba(255, 255, 255, 0.04)",
+            "rgba(255, 255, 255, 0.095)",
+            "rgba(255, 255, 255, 0.085)",
+            "rgba(255, 255, 255, 0.095)",
+            "rgba(239, 68, 68, 0.18)",
+            "#F87171",
+            "rgba(239, 68, 68, 0.13)",
+            "rgba(255, 255, 255, 0.10)",
+            "rgba(255, 255, 255, 0.16)",
+        )
+    };
+
+    // Derive clean, hue-accurate solid accent tones from the user's live accent color.
+    // Avoiding diagonal navy-mixed gradients + translucent white borders/inset bars eliminates
+    // muddy accent shifts and GTK4 rounded-rect edge aliasing across active pills & circles.
     let accent_rgb = parse_hex_rgb(accent);
-    let accent_hi = mix_rgb(accent_rgb, (255, 255, 255), 0.15);
     let accent_mid = format!("#{:02x}{:02x}{:02x}", accent_rgb.0, accent_rgb.1, accent_rgb.2);
-    let accent_lo = mix_rgb(accent_rgb, (6, 12, 24), 0.16);
-    let accent_h_hi = mix_rgb(accent_rgb, (255, 255, 255), 0.24);
-    let accent_h_mid = mix_rgb(accent_rgb, (255, 255, 255), 0.08);
-    let accent_h_lo = mix_rgb(accent_rgb, (6, 12, 24), 0.08);
-    let qs_active_grad = format!(
-        "linear-gradient(135deg, {accent_hi} 0%, {accent_mid} 58%, {accent_lo} 100%)"
-    );
-    let qs_active_hover_grad = format!(
-        "linear-gradient(135deg, {accent_h_hi} 0%, {accent_h_mid} 58%, {accent_h_lo} 100%)"
+    let accent_lum = (0.2126 * f32::from(accent_rgb.0)
+        + 0.7152 * f32::from(accent_rgb.1)
+        + 0.0722 * f32::from(accent_rgb.2))
+        / 255.0;
+    let accent_hover = if accent_lum > 0.62 {
+        mix_rgb(accent_rgb, (0, 0, 0), 0.10)
+    } else {
+        mix_rgb(accent_rgb, (255, 255, 255), 0.10)
+    };
+    let qs_active_shadow = format!(
+        "0 2px 6px rgba({}, {}, {}, 0.24)",
+        accent_rgb.0, accent_rgb.1, accent_rgb.2
     );
     let qs_active_item_bg = format!(
         "rgba({}, {}, {}, 0.18)",
         accent_rgb.0, accent_rgb.1, accent_rgb.2
     );
-    let accent_lum = (0.2126 * f32::from(accent_rgb.0)
-        + 0.7152 * f32::from(accent_rgb.1)
-        + 0.0722 * f32::from(accent_rgb.2))
-        / 255.0;
     let qs_active_fg = if accent_lum > 0.78 {
         "#090E1A"
     } else {
         qs_pill_active_fg
     };
     let (
-        qs_glass_pill_grad,
-        qs_glass_card_grad,
-        qs_glass_circle_grad,
-        qs_glass_circle_hover_grad,
+        qs_glass_pill_bg,
+        qs_glass_card_bg,
+        qs_glass_circle_bg,
+        qs_glass_circle_hover_bg,
         qs_glass_border,
         qs_glass_border_strong,
         qs_tile_icon_bg,
         qs_pill_shadow,
         qs_card_shadow,
         qs_circle_shadow,
-        qs_panel_inset,
         shot_shutter_ring,
         shot_shutter_ring_hover,
     ) = if is_light {
         (
-            "linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.68) 100%)",
-            "linear-gradient(180deg, rgba(255, 255, 255, 0.76) 0%, rgba(255, 255, 255, 0.58) 100%)",
-            "linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.68) 100%)",
-            "linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.80) 100%)",
-            "rgba(15, 23, 42, 0.09)",
+            "rgba(255, 255, 255, 0.80)",
+            "rgba(255, 255, 255, 0.72)",
+            "rgba(255, 255, 255, 0.82)",
+            "rgba(255, 255, 255, 0.95)",
+            "rgba(15, 23, 42, 0.085)",
             "rgba(15, 23, 42, 0.13)",
             "rgba(15, 23, 42, 0.07)",
-            "0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85)",
-            "0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85)",
-            "0 1px 3px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85)",
-            "inset 0 1px 0 rgba(255, 255, 255, 0.85)",
+            "0 1px 2px rgba(15, 23, 42, 0.04)",
+            "0 1px 2px rgba(15, 23, 42, 0.04)",
+            "0 1px 3px rgba(15, 23, 42, 0.05)",
             "rgba(15, 23, 42, 0.34)",
             "rgba(15, 23, 42, 0.58)",
         )
     } else {
         (
-            "linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.05) 100%)",
-            "linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.035) 100%)",
-            "linear-gradient(180deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.055) 100%)",
-            "linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.095) 100%)",
+            "rgba(255, 255, 255, 0.075)",
+            "rgba(255, 255, 255, 0.055)",
+            "rgba(255, 255, 255, 0.085)",
+            "rgba(255, 255, 255, 0.145)",
             "rgba(255, 255, 255, 0.09)",
             "rgba(255, 255, 255, 0.13)",
             "rgba(255, 255, 255, 0.10)",
-            "0 1px 2px rgba(0, 0, 0, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.09)",
-            "0 1px 2px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.07)",
-            "0 1px 3px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.10)",
-            "inset 0 1px 0 rgba(255, 255, 255, 0.12)",
+            "0 1px 2px rgba(0, 0, 0, 0.10)",
+            "0 1px 2px rgba(0, 0, 0, 0.10)",
+            "0 1px 3px rgba(0, 0, 0, 0.12)",
             "rgba(255, 255, 255, 0.82)",
             "#FFFFFF",
         )
@@ -640,7 +693,7 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
         toast_bg,
         toast_shadow,
         notif_badge_bg,
-        notif_crit_grad,
+        notif_crit_bg,
         notif_crit_border,
         notif_crit_fg,
         notif_crit_badge_bg,
@@ -650,15 +703,15 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
             if high_contrast {
                 "#FFFFFF"
             } else {
-                "rgba(249, 251, 255, 0.93)"
+                "rgba(249, 251, 255, 0.94)"
             },
-            "0 6px 18px rgba(15, 23, 42, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.94)",
+            "0 6px 18px rgba(15, 23, 42, 0.11)",
             if high_contrast {
                 "#E2E8F0"
             } else {
                 "rgba(15, 23, 42, 0.055)"
             },
-            "linear-gradient(135deg, rgba(239, 68, 68, 0.10) 0%, rgba(239, 68, 68, 0.02) 60%)",
+            "rgba(239, 68, 68, 0.08)",
             "rgba(220, 38, 38, 0.34)",
             "#DC2626",
             "rgba(239, 68, 68, 0.12)",
@@ -673,13 +726,13 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
             } else {
                 "rgba(20, 24, 34, 0.89)"
             },
-            "0 6px 18px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.13)",
+            "0 6px 18px rgba(0, 0, 0, 0.24)",
             if high_contrast {
                 "#1E293B"
             } else {
                 "rgba(255, 255, 255, 0.075)"
             },
-            "linear-gradient(135deg, rgba(239, 68, 68, 0.16) 0%, rgba(239, 68, 68, 0.03) 60%)",
+            "rgba(239, 68, 68, 0.14)",
             "rgba(248, 113, 113, 0.42)",
             "#FCA5A5",
             "rgba(239, 68, 68, 0.20)",
@@ -1744,6 +1797,7 @@ scale.neon-cc-slider > trough > slider:active {{
     border-radius: 999px;
     min-width: 14px;
     min-height: 14px;
+    padding: 0;
     margin: -4.5px 0;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
     transition: transform {d_fast_sp}ms {m3_fast_sp};
@@ -2705,7 +2759,8 @@ button.neon-ws-vec-circle-btn {{
 }}
 
 .neon-toast-card.critical {{
-    background-image: {notif_crit_grad};
+    background-image: none;
+    background-color: {notif_crit_bg};
     border-color: {notif_crit_border};
 }}
 
@@ -2720,11 +2775,12 @@ button.neon-ws-vec-circle-btn {{
 
 /* Shared Liquid Glass squircle icon badge for toasts & Notification Center items */
 .neon-notif-icon-badge {{
+    background-image: none;
     background-color: {notif_badge_bg};
     border: 1px solid {qs_glass_border};
     border-radius: 11px;
     color: {fg_primary};
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    box-shadow: none;
 }}
 
 .neon-notif-icon-badge.critical {{
@@ -2821,8 +2877,8 @@ button.neon-notif-body-btn:hover {{
 }}
 
 button.neon-notif-action-btn {{
-    background-image: {qs_glass_pill_grad};
-    background-color: transparent;
+    background-image: none;
+    background-color: {qs_glass_pill_bg};
     border: 1px solid {qs_glass_border};
     box-shadow: {qs_pill_shadow};
     border-radius: 999px;
@@ -2838,38 +2894,40 @@ button.neon-notif-action-btn {{
 }}
 
 button.neon-notif-action-btn:hover {{
-    background-image: {qs_glass_circle_hover_grad};
+    background-image: none;
+    background-color: {qs_glass_circle_hover_bg};
     border-color: {qs_glass_border_strong};
     color: {fg_primary};
 }}
 
 button.neon-notif-action-btn.primary {{
     background-color: {accent_mid};
-    background-image: {qs_active_grad};
-    border-color: rgba(255, 255, 255, 0.22);
+    background-image: none;
+    border-color: transparent;
     color: {qs_active_fg};
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12),
-                inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    box-shadow: {qs_active_shadow};
 }}
 
 button.neon-notif-action-btn.primary:hover {{
-    background-image: {qs_active_hover_grad};
-    border-color: rgba(255, 255, 255, 0.30);
+    background-color: {accent_hover};
+    background-image: none;
+    border-color: transparent;
     color: {qs_active_fg};
 }}
 
 .critical button.neon-notif-action-btn.primary {{
-    background-image: linear-gradient(135deg, #f87171 0%, #ef4444 100%);
+    background-image: none;
     background-color: #EF4444;
-    border-color: rgba(254, 202, 202, 0.36);
+    border-color: transparent;
     color: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(239, 68, 68, 0.28);
 }}
 
 .critical button.neon-notif-action-btn.primary:hover,
 .critical button.neon-notif-action-btn:hover {{
-    background-image: linear-gradient(135deg, #fca5a5 0%, #dc2626 100%);
+    background-image: none;
     background-color: #DC2626;
-    border-color: rgba(254, 202, 202, 0.45);
+    border-color: transparent;
     color: #FFFFFF;
 }}
 
@@ -2885,7 +2943,7 @@ button.neon-notif-action-btn:active {{
     border: 1px solid {qs_glass_border_strong};
     border-radius: 22px;
     padding: 11px;
-    box-shadow: {qs_panel_inset};
+    box-shadow: none;
     color: {fg_primary};
 }}
 
@@ -2894,8 +2952,8 @@ button.neon-notif-action-btn:active {{
 }}
 
 .neon-qs-status-pill {{
-    background-color: transparent;
-    background-image: {qs_glass_pill_grad};
+    background-color: {qs_glass_pill_bg};
+    background-image: none;
     border: 1px solid {qs_glass_border};
     border-radius: 999px;
     padding: 3px 10px;
@@ -2904,20 +2962,22 @@ button.neon-notif-action-btn:active {{
 }}
 
 button.neon-qs-header-power-btn {{
-    background-color: transparent;
-    background-image: {qs_glass_pill_grad};
+    background-color: {qs_glass_pill_bg};
+    background-image: none;
     border: 1px solid {qs_glass_border};
     box-shadow: {qs_pill_shadow};
     border-radius: 999px;
     padding: 3px 10px;
     min-height: 24px;
     color: {fg_primary};
-    transition: border-color {d_fast_fx}ms {m3_fast_fx},
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
                 transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
 button.neon-qs-header-power-btn:hover {{
-    background-image: {qs_glass_circle_hover_grad};
+    background-image: none;
+    background-color: {qs_glass_circle_hover_bg};
     border-color: {qs_glass_border_strong};
 }}
 
@@ -2931,45 +2991,73 @@ button.neon-qs-header-power-btn:active {{
     color: {fg_primary};
 }}
 
-/* Compact 2x1 Split Connectivity Tiles */
+/* Compact 2x1 Split Connectivity Tiles (with M3 Expressive Shape Morph on Dropdown Open) */
 .neon-qs-split-pill {{
-    background-color: transparent;
-    background-image: {qs_glass_card_grad};
+    background-color: {qs_glass_card_bg};
+    background-image: none;
     border: 1px solid {qs_glass_border};
     border-radius: 14px;
     min-height: 44px;
     box-shadow: {qs_pill_shadow};
     color: {fg_primary};
-    transition: border-color {d_def_fx}ms {m3_def_fx};
+    transition: background-color {d_def_fx}ms {m3_def_fx},
+                border-color {d_def_fx}ms {m3_def_fx},
+                border-radius {d_fast_sp}ms {m3_fast_sp},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+.neon-qs-split-pill.dropdown-open {{
+    border-radius: 20px;
+    border-color: alpha({accent}, 0.55);
 }}
 
 .neon-qs-split-pill.active {{
     background-color: {accent_mid};
-    background-image: {qs_active_grad};
-    border: 1px solid rgba(255, 255, 255, 0.22);
+    background-image: none;
+    border: 1px solid transparent;
     border-radius: 14px;
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.12),
-                inset 0 1px 0 rgba(255, 255, 255, 0.26);
+    box-shadow: {qs_active_shadow};
     color: {qs_active_fg};
 }}
 
+.neon-qs-split-pill.active.dropdown-open {{
+    border-radius: 20px;
+    border-color: transparent;
+}}
+
 .neon-qs-split-pill.active:hover {{
-    background-image: {qs_active_hover_grad};
+    background-color: {accent_hover};
+    background-image: none;
 }}
 
-.neon-qs-tile-icon-circle {{
-    background-color: {qs_tile_icon_bg};
-    border: 1px solid {qs_glass_border};
-    border-radius: 999px;
-    min-width: 28px;
-    min-height: 28px;
+/* 4x Supersampled Composite Circular Badges (fill + border + optically centered icon) */
+.neon-qs-ss-circle {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
     box-shadow: none;
+    padding: 0;
+    margin: 0;
 }}
 
-.neon-qs-split-pill.active .neon-qs-tile-icon-circle {{
-    background-color: rgba(255, 255, 255, 0.20);
-    border: 1px solid rgba(255, 255, 255, 0.28);
-    box-shadow: none;
+.neon-qs-tile-icon-circle .neon-qs-circle-fill {{
+    color: {qs_tile_icon_bg};
+}}
+
+.neon-qs-tile-icon-circle .neon-qs-circle-border {{
+    color: transparent;
+}}
+
+.neon-qs-tile-icon-circle .neon-qs-circle-glyph {{
+    color: {fg_primary};
+}}
+
+.neon-qs-split-pill.active .neon-qs-tile-icon-circle .neon-qs-circle-fill {{
+    color: rgba(255, 255, 255, 0.22);
+}}
+
+.neon-qs-split-pill.active .neon-qs-tile-icon-circle .neon-qs-circle-glyph {{
+    color: {qs_active_fg};
 }}
 
 .neon-qs-split-pill.active .neon-qs-pill-title,
@@ -2989,6 +3077,10 @@ button.neon-qs-split-main {{
     padding: 4px 4px 4px 8px;
     color: {fg_primary};
     transition: background-color {d_fast_fx}ms {m3_fast_fx}, transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+.neon-qs-split-pill.dropdown-open button.neon-qs-split-main {{
+    border-radius: 20px 0 0 20px;
 }}
 
 button.neon-qs-split-main:hover {{
@@ -3011,23 +3103,31 @@ button.neon-qs-split-arrow {{
     border: none;
     box-shadow: none;
     border-radius: 0 14px 14px 0;
-    min-width: 24px;
-    padding: 0 5px;
+    min-width: 26px;
+    padding: 0 6px;
     color: {fg_primary};
-    transition: background-color {d_fast_fx}ms {m3_fast_fx}, transform {d_fast_sp}ms {m3_fast_sp};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-radius {d_fast_sp}ms {m3_fast_sp},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+.neon-qs-split-pill.dropdown-open button.neon-qs-split-arrow {{
+    border-radius: 0 20px 20px 0;
+    background-color: rgba(255, 255, 255, 0.14);
 }}
 
 button.neon-qs-split-arrow:hover {{
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 255, 255, 0.14);
 }}
 
 button.neon-qs-split-arrow:active {{
-    transform: scale(0.92);
+    transform: scale(0.91);
 }}
 
+/* Material 3 Expressive Fast-Spatial Spring Chevron Flip (0deg <-> 180deg) */
 .neon-qs-chevron {{
     transform: rotate(0deg);
-    transition: transform {d_fast_fx}ms {m3_fast_fx};
+    transition: transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
 .neon-qs-chevron.expanded {{
@@ -3047,28 +3147,324 @@ button.neon-qs-split-arrow:active {{
     opacity: 0.88;
 }}
 
+/* ===================== INLINE M3 EXPRESSIVE DROPDOWN DRAWER ===================== */
+
+.neon-qs-dd-drawer {{
+    background-color: {qs_glass_card_bg};
+    background-image: none;
+    border: 1px solid {qs_glass_border_strong};
+    border-radius: 20px;
+    padding: 9px 9px 8px 9px;
+    margin-top: 2px;
+    box-shadow: {qs_card_shadow};
+    opacity: 1;
+    transform: translateY(0px) scale(1.0);
+    transition: transform {d_def_sp}ms {m3_def_sp},
+                opacity {d_def_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+.neon-qs-dd-drawer.dd-entering {{
+    opacity: 0;
+    transform: translateY(-10px) scale(0.95);
+    transition: none;
+}}
+
+.neon-qs-dd-drawer.dd-morph {{
+    transform: scale(0.985);
+    transition: none;
+}}
+
+.neon-qs-dd-header {{
+    padding: 1px 2px 6px 2px;
+}}
+
+.neon-qs-dd-head-badge .neon-qs-circle-fill {{
+    color: {qs_active_item_bg};
+}}
+
+.neon-qs-dd-head-badge .neon-qs-circle-border {{
+    color: alpha({accent}, 0.32);
+}}
+
+.neon-qs-dd-head-badge .neon-qs-circle-glyph {{
+    color: {fg_primary};
+}}
+
+.neon-qs-dd-title {{
+    font-size: 12.5px;
+    font-weight: 700;
+    color: {fg_primary};
+}}
+
+.neon-qs-dd-status {{
+    font-size: 10px;
+    font-weight: 500;
+    color: {fg_muted};
+    opacity: 0.86;
+}}
+
+button.neon-qs-dd-icon-btn {{
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 999px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin: 0;
+    color: {fg_primary};
+    transition: transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-qs-dd-icon-btn .neon-qs-dd-icon-btn-bg .neon-qs-circle-fill {{
+    color: {qs_pill_bg};
+}}
+
+button.neon-qs-dd-icon-btn .neon-qs-dd-icon-btn-bg .neon-qs-circle-border {{
+    color: {qs_glass_border};
+}}
+
+button.neon-qs-dd-icon-btn:hover .neon-qs-dd-icon-btn-bg .neon-qs-circle-fill {{
+    color: {qs_pill_hover};
+}}
+
+button.neon-qs-dd-icon-btn:hover .neon-qs-dd-icon-btn-bg .neon-qs-circle-border {{
+    color: {qs_glass_border_strong};
+}}
+
+button.neon-qs-dd-icon-btn:active {{
+    transform: scale(0.90);
+}}
+
+.neon-qs-spin-icon {{
+    transform: rotate(0deg);
+    transition: transform {d_def_sp}ms {m3_def_sp};
+}}
+
+.neon-qs-spin-icon.spinning {{
+    transform: rotate(360deg);
+}}
+
+.neon-qs-dd-list-wrap {{
+    background-color: {qs_inner_bg};
+    border: 1px solid {qs_glass_border};
+    border-radius: 14px;
+    padding: 4px;
+    box-shadow: none;
+}}
+
+.neon-qs-dd-scroller {{
+    background-color: transparent;
+}}
+
+.neon-qs-dd-scroller scrollbar {{
+    background-color: transparent;
+    border: none;
+}}
+
+.neon-qs-dd-scroller scrollbar slider {{
+    background-color: {qs_pill_hover};
+    border-radius: 999px;
+    min-width: 4px;
+    min-height: 24px;
+    margin: 2px;
+}}
+
+switch.neon-qs-dd-switch {{
+    background-image: none;
+    background-color: {qs_pill_bg};
+    border: 1px solid {qs_glass_border};
+    box-shadow: none;
+    border-radius: 999px;
+    min-width: 36px;
+    min-height: 20px;
+    padding: 0;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+switch.neon-qs-dd-switch:checked {{
+    background-image: none;
+    background-color: {accent_mid};
+    border-color: transparent;
+}}
+
+switch.neon-qs-dd-switch slider {{
+    background-image: none;
+    background-color: #FFFFFF;
+    border: none;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.20);
+    border-radius: 999px;
+    min-width: 14px;
+    min-height: 14px;
+    padding: 0;
+    margin: 2px;
+    transition: transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+/* M3 Expressive Dropdown Row (staggered spring cascade + shape morph on active/connected) */
+button.neon-qs-dd-item {{
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: 12px;
+    padding: 6px 8px;
+    color: {fg_primary};
+    opacity: 1;
+    transform: translateY(0px) scale(1.0);
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                border-radius {d_fast_sp}ms {m3_fast_sp},
+                transform {d_def_sp}ms {m3_def_sp},
+                opacity {d_def_fx}ms {m3_fast_fx};
+}}
+
+button.neon-qs-dd-item.dd-row-enter {{
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+    transition: none;
+}}
+
+button.neon-qs-dd-item.dd-stagger-0 {{ transition-delay: 0ms; }}
+button.neon-qs-dd-item.dd-stagger-1 {{ transition-delay: 26ms; }}
+button.neon-qs-dd-item.dd-stagger-2 {{ transition-delay: 52ms; }}
+button.neon-qs-dd-item.dd-stagger-3 {{ transition-delay: 78ms; }}
+button.neon-qs-dd-item.dd-stagger-4 {{ transition-delay: 104ms; }}
+button.neon-qs-dd-item.dd-stagger-5 {{ transition-delay: 130ms; }}
+
+button.neon-qs-dd-item:hover {{
+    background-color: {qs_pill_hover};
+    transition-delay: 0ms;
+}}
+
+button.neon-qs-dd-item:active {{
+    background-color: {qs_pill_bg};
+    transform: scale(0.965);
+    transition: transform {d_fast_sp}ms {m3_fast_sp}, background-color {d_fast_fx}ms {m3_fast_fx};
+    transition-delay: 0ms;
+}}
+
+button.neon-qs-dd-item.connected {{
+    background-color: alpha({accent}, 0.14);
+    border-color: alpha({accent}, 0.28);
+    border-radius: 16px;
+}}
+
+.neon-qs-dd-icon-circle .neon-qs-circle-fill {{
+    color: {qs_pill_bg};
+}}
+
+.neon-qs-dd-icon-circle .neon-qs-circle-border {{
+    color: transparent;
+}}
+
+.neon-qs-dd-icon-circle .neon-qs-circle-glyph {{
+    color: {fg_primary};
+}}
+
+.neon-qs-dd-icon-circle.connected .neon-qs-circle-fill {{
+    color: {accent_mid};
+}}
+
+.neon-qs-dd-icon-circle.connected .neon-qs-circle-glyph {{
+    color: {qs_active_fg};
+}}
+
+.neon-qs-dd-name {{
+    font-size: 12px;
+    font-weight: 600;
+    color: {fg_primary};
+}}
+
+.neon-qs-dd-sub {{
+    font-size: 10px;
+    font-weight: 500;
+    color: {fg_muted};
+    opacity: 0.84;
+}}
+
+.neon-qs-dd-sub.connected {{
+    color: {accent};
+    font-weight: 600;
+    opacity: 1.0;
+}}
+
+.neon-qs-dd-check {{
+    color: {accent};
+}}
+
+.neon-qs-pw-bar {{
+    padding: 2px 0 4px 0;
+}}
+
+.neon-qs-pw-entry {{
+    background-image: none;
+    background-color: {qs_pill_bg};
+    color: {fg_primary};
+    border: 1px solid {qs_glass_border};
+    border-radius: 12px;
+    padding: 4px 10px;
+    min-height: 30px;
+    font-size: 12px;
+    box-shadow: none;
+    transition: border-color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+.neon-qs-pw-entry:focus-within {{
+    border-color: {accent};
+}}
+
+button.neon-qs-pw-connect-btn {{
+    background-image: none;
+    background-color: {accent_mid};
+    color: {qs_active_fg};
+    border: 1px solid transparent;
+    border-radius: 12px;
+    padding: 0 12px;
+    min-height: 30px;
+    font-size: 11.5px;
+    font-weight: 600;
+    box-shadow: none;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-qs-pw-connect-btn:hover {{
+    background-image: none;
+    background-color: {accent_hover};
+}}
+
+button.neon-qs-pw-connect-btn:active {{
+    transform: scale(0.95);
+}}
+
 /* Unified Recessed Sliders Card (Display, Sound Output & Mic Input Sliders) */
 .neon-qs-inner-card {{
-    background-color: transparent;
-    background-image: {qs_glass_card_grad};
+    background-color: {qs_glass_card_bg};
+    background-image: none;
     border: 1px solid {qs_glass_border};
     border-radius: 16px;
     padding: 9px 12px 10px 12px;
     box-shadow: {qs_card_shadow};
 }}
 
-/* Inline Output / Input Audio Device Selector Pill & Dropdown List */
+/* Inline Output / Input Audio Device Selector Pill & M3 Expressive Dropdown List */
 button.neon-qs-device-btn {{
     background-image: none;
     background-color: {qs_pill_bg};
     border: 1px solid {qs_glass_border};
     box-shadow: none;
     border-radius: 999px;
-    padding: 1px 8px;
-    min-height: 20px;
+    padding: 1px 9px;
+    min-height: 21px;
     color: {fg_primary};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-color {d_fast_fx}ms {m3_fast_fx};
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                border-radius {d_fast_sp}ms {m3_fast_sp},
+                transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
 button.neon-qs-device-btn:hover {{
@@ -3076,38 +3472,106 @@ button.neon-qs-device-btn:hover {{
     border-color: {qs_glass_border_strong};
 }}
 
+button.neon-qs-device-btn:active {{
+    transform: scale(0.95);
+}}
+
+button.neon-qs-device-btn.dropdown-open {{
+    background-color: {qs_active_item_bg};
+    border-color: alpha({accent}, 0.45);
+    border-radius: 8px;
+}}
+
 .neon-qs-device-btn-lbl {{
     font-size: 10px;
-    font-weight: 500;
+    font-weight: 600;
     color: {fg_primary};
-    opacity: 0.88;
+    opacity: 0.90;
 }}
 
 .neon-qs-device-list {{
     background-color: {qs_inner_bg};
     border: 1px solid {qs_glass_border};
-    border-radius: 12px;
+    border-radius: 14px;
     padding: 4px;
-    margin-top: 4px;
+    margin-top: 6px;
+    opacity: 1;
+    transform: translateY(0px) scale(1.0);
+    transition: transform {d_def_sp}ms {m3_def_sp},
+                opacity {d_def_fx}ms {m3_fast_fx};
+}}
+
+.neon-qs-device-list.dd-entering {{
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+    transition: none;
 }}
 
 button.neon-qs-device-item {{
     background-image: none;
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
     box-shadow: none;
-    border-radius: 8px;
-    padding: 5px 8px;
+    border-radius: 10px;
+    padding: 6px 9px;
     color: {fg_primary};
-    transition: background-color {d_fast_fx}ms {m3_fast_fx};
+    opacity: 1;
+    transform: translateY(0px) scale(1.0);
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                border-radius {d_fast_sp}ms {m3_fast_sp},
+                transform {d_def_sp}ms {m3_def_sp},
+                opacity {d_def_fx}ms {m3_fast_fx};
 }}
+
+button.neon-qs-device-item.dd-row-enter {{
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+    transition: none;
+}}
+
+button.neon-qs-device-item.dd-stagger-0 {{ transition-delay: 0ms; }}
+button.neon-qs-device-item.dd-stagger-1 {{ transition-delay: 26ms; }}
+button.neon-qs-device-item.dd-stagger-2 {{ transition-delay: 52ms; }}
+button.neon-qs-device-item.dd-stagger-3 {{ transition-delay: 78ms; }}
+button.neon-qs-device-item.dd-stagger-4 {{ transition-delay: 104ms; }}
+button.neon-qs-device-item.dd-stagger-5 {{ transition-delay: 130ms; }}
 
 button.neon-qs-device-item:hover {{
     background-color: {qs_pill_hover};
+    transition-delay: 0ms;
+}}
+
+button.neon-qs-device-item:active {{
+    transform: scale(0.965);
+    transition: transform {d_fast_sp}ms {m3_fast_sp};
+    transition-delay: 0ms;
 }}
 
 button.neon-qs-device-item.active {{
     background-color: {qs_active_item_bg};
+    border-color: alpha({accent}, 0.26);
+    border-radius: 14px;
+}}
+
+.neon-qs-device-icon-circle .neon-qs-circle-fill {{
+    color: {qs_pill_bg};
+}}
+
+.neon-qs-device-icon-circle .neon-qs-circle-border {{
+    color: transparent;
+}}
+
+.neon-qs-device-icon-circle .neon-qs-circle-glyph {{
+    color: {fg_primary};
+}}
+
+button.neon-qs-device-item.active .neon-qs-device-icon-circle .neon-qs-circle-fill {{
+    color: {accent_mid};
+}}
+
+button.neon-qs-device-item.active .neon-qs-device-icon-circle .neon-qs-circle-glyph {{
+    color: {qs_active_fg};
 }}
 
 .neon-qs-device-item-lbl {{
@@ -3123,22 +3587,36 @@ button.neon-qs-device-item.active {{
 
 button.neon-qs-circle-btn {{
     background-color: transparent;
-    background-image: {qs_glass_circle_grad};
-    border: 1px solid {qs_glass_border};
-    box-shadow: {qs_circle_shadow};
+    background-image: none;
+    border: none;
+    box-shadow: none;
     border-radius: 999px;
     min-width: 44px;
     min-height: 44px;
     padding: 0;
     margin: 0;
     color: {fg_primary};
-    transition: border-color {d_def_fx}ms {m3_def_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
+    transition: transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
-button.neon-qs-circle-btn:hover {{
-    background-image: {qs_glass_circle_hover_grad};
-    border-color: {qs_glass_border_strong};
+button.neon-qs-circle-btn .neon-qs-circle-badge .neon-qs-circle-fill {{
+    color: {qs_glass_circle_bg};
+}}
+
+button.neon-qs-circle-btn .neon-qs-circle-badge .neon-qs-circle-border {{
+    color: {qs_glass_border};
+}}
+
+button.neon-qs-circle-btn .neon-qs-circle-badge .neon-qs-circle-glyph {{
+    color: {fg_primary};
+}}
+
+button.neon-qs-circle-btn:hover .neon-qs-circle-badge .neon-qs-circle-fill {{
+    color: {qs_glass_circle_hover_bg};
+}}
+
+button.neon-qs-circle-btn:hover .neon-qs-circle-badge .neon-qs-circle-border {{
+    color: {qs_glass_border_strong};
 }}
 
 button.neon-qs-circle-btn:active {{
@@ -3146,20 +3624,27 @@ button.neon-qs-circle-btn:active {{
 }}
 
 button.neon-qs-circle-btn.active {{
-    background-color: {accent_mid};
-    background-image: {qs_active_grad};
-    border: 1px solid rgba(255, 255, 255, 0.24);
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.12),
-                inset 0 1px 0 rgba(255, 255, 255, 0.30);
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
     color: {qs_active_fg};
 }}
 
-button.neon-qs-circle-btn.active:hover {{
-    background-image: {qs_active_hover_grad};
+button.neon-qs-circle-btn.active .neon-qs-circle-badge .neon-qs-circle-fill {{
+    color: {accent_mid};
 }}
 
-button.neon-qs-circle-btn.active .neon-qs-circle-icon {{
+button.neon-qs-circle-btn.active .neon-qs-circle-badge .neon-qs-circle-border {{
+    color: transparent;
+}}
+
+button.neon-qs-circle-btn.active .neon-qs-circle-badge .neon-qs-circle-glyph {{
     color: {qs_active_fg};
+}}
+
+button.neon-qs-circle-btn.active:hover .neon-qs-circle-badge .neon-qs-circle-fill {{
+    color: {accent_hover};
 }}
 
 .neon-qs-circle-lbl {{
@@ -3205,231 +3690,120 @@ button.neon-qs-seg-btn:active {{
 
 button.neon-qs-seg-btn.active {{
     background-color: {accent_mid};
-    background-image: {qs_active_grad};
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14),
-                inset 0 1px 0 rgba(255, 255, 255, 0.26);
-    color: {qs_active_fg};
-    font-weight: 700;
-    border-radius: 999px;
-}}
-
-/* Refined In-Place Wi-Fi & Bluetooth Drop-Down Sub-Menus */
-.neon-qs-sub-header {{
-    padding: 1px 1px 2px 1px;
-}}
-
-button.neon-qs-back-btn,
-button.neon-qs-sub-icon-btn {{
     background-image: none;
-    background-color: {qs_pill_bg};
-    border: 1px solid {qs_glass_border};
-    box-shadow: none;
-    border-radius: 999px;
-    min-width: 30px;
-    min-height: 30px;
-    padding: 0;
-    margin: 0;
-    color: {fg_primary};
-    transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-color {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
-}}
-
-button.neon-qs-back-btn:hover,
-button.neon-qs-sub-icon-btn:hover {{
-    background-color: {qs_pill_hover};
-    border-color: {qs_glass_border_strong};
-}}
-
-button.neon-qs-back-btn:active,
-button.neon-qs-sub-icon-btn:active {{
-    transform: scale(0.93);
-}}
-
-.neon-qs-subpage-title {{
-    font-size: 13.5px;
-    font-weight: 700;
-    color: {fg_primary};
-}}
-
-.neon-qs-subpage-status {{
-    font-size: 10.5px;
-    font-weight: 500;
-    color: {fg_muted};
-    opacity: 0.84;
-}}
-
-.neon-qs-subpage-card {{
-    background-color: {qs_inner_bg};
-    border: 1px solid {qs_glass_border};
-    border-radius: 16px;
-    padding: 5px;
-    min-height: 224px;
-    box-shadow: none;
-}}
-
-switch.neon-qs-sub-switch {{
-    background-image: none;
-    background-color: {qs_pill_bg};
-    border: 1px solid {qs_glass_border};
-    box-shadow: none;
-    border-radius: 999px;
-    min-width: 38px;
-    min-height: 22px;
-    padding: 0;
-}}
-
-switch.neon-qs-sub-switch:checked {{
-    background-image: none;
-    background-color: {accent};
-    border-color: alpha({accent}, 0.85);
-}}
-
-switch.neon-qs-sub-switch slider {{
-    background-image: none;
-    background-color: #FFFFFF;
-    border: none;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.20);
-    border-radius: 999px;
-    min-width: 16px;
-    min-height: 16px;
-    margin: 2px;
-}}
-
-button.neon-qs-dd-item {{
-    background-image: none;
-    background-color: transparent;
     border: 1px solid transparent;
-    box-shadow: none;
-    border-radius: 11px;
-    padding: 6px 8px;
-    color: {fg_primary};
-    transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-color {d_fast_fx}ms {m3_fast_fx};
-}}
-
-button.neon-qs-dd-item:hover {{
-    background-color: {qs_pill_hover};
-}}
-
-button.neon-qs-dd-item:active {{
-    background-color: {qs_pill_bg};
-}}
-
-button.neon-qs-dd-item.connected {{
-    background-color: alpha({accent}, 0.14);
-    border-color: alpha({accent}, 0.28);
-    border-radius: 11px;
-}}
-
-.neon-qs-dd-icon-circle {{
-    background-color: {qs_pill_bg};
-    border: 1px solid {qs_glass_border};
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10);
+    color: {qs_active_fg};
+    font-weight: 700;
     border-radius: 999px;
-    min-width: 28px;
-    min-height: 28px;
-    color: {fg_primary};
 }}
 
-.neon-qs-dd-icon-circle.connected {{
-    background-color: {accent_mid};
-    background-image: {qs_active_grad};
-    border-color: rgba(255, 255, 255, 0.22);
-    color: {qs_active_fg};
-}}
-
-.neon-qs-dd-name {{
-    font-size: 12px;
-    font-weight: 600;
-    color: {fg_primary};
-}}
-
-.neon-qs-dd-sub {{
-    font-size: 10px;
-    font-weight: 500;
-    color: {fg_muted};
-    opacity: 0.82;
-}}
-
-.neon-qs-dd-sub.connected {{
-    color: {accent};
-    font-weight: 600;
-    opacity: 1.0;
-}}
-
-.neon-qs-dd-check {{
-    color: {accent};
-}}
-
-.neon-qs-pw-entry {{
-    background-image: none;
-    background-color: {qs_pill_bg};
-    color: {fg_primary};
-    border: 1px solid {qs_glass_border};
-    border-radius: 11px;
-    padding: 4px 10px;
-    min-height: 30px;
-    font-size: 12px;
-    box-shadow: none;
-    transition: border-color 180ms ease;
-}}
-
-.neon-qs-pw-entry:focus-within {{
-    border-color: {accent};
-}}
-
-button.neon-qs-pw-connect-btn {{
-    background-image: {qs_active_grad};
-    background-color: {accent_mid};
-    color: {qs_active_fg};
-    border: 1px solid rgba(255, 255, 255, 0.20);
-    border-radius: 11px;
-    padding: 0 12px;
-    min-height: 30px;
-    font-size: 11.5px;
-    font-weight: 600;
-    box-shadow: none;
-    transition: opacity {d_fast_fx}ms {m3_fast_fx};
-}}
-
-button.neon-qs-pw-connect-btn:hover {{
-    background-image: {qs_active_hover_grad};
-}}
-
-/* ===================== FULLSCREEN POWER MENU (MATERIAL 3 EXPRESSIVE CHOREOGRAPHY) ===================== */
+/* ===================== FULLSCREEN POWER MENU (COHESIVE LIQUID GLASS DIALOG) ===================== */
 
 .neon-power-menu-backdrop {{
     background-color: {pm_scrim_bg};
 }}
 
 .neon-power-menu-card {{
-    background-color: transparent;
+    background-color: {pm_card_bg};
     background-image: none;
+    border: 1px solid {pm_card_border};
+    border-radius: 26px;
+    box-shadow: {pm_card_shadow};
+    padding: 22px 26px 20px 26px;
+    color: {fg_primary};
+    opacity: 1;
+    transform: translateY(0px) scale(1.0);
+    transition: transform {d_def_sp}ms {m3_def_sp},
+                opacity {d_def_fx}ms {m3_fast_fx};
+}}
+
+.neon-power-menu-card.pm-closed {{
+    opacity: 0;
+    transform: translateY(14px) scale(0.95);
+    transition: none;
+}}
+
+.neon-power-menu-card.pm-open {{
+    opacity: 1;
+    transform: translateY(0px) scale(1.0);
+}}
+
+.neon-power-menu-card.pm-closing {{
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+    transition: transform {d_slow_fx}ms {m3_slow_fx},
+                opacity {d_fast_fx}ms {m3_fast_fx};
+}}
+
+.neon-power-menu-card button {{
+    outline: none;
+}}
+
+.neon-power-menu-card button:focus-visible {{
+    outline: 2px solid alpha({accent}, 0.70);
+    outline-offset: 2px;
+}}
+
+.neon-pm-header {{
+    padding: 0 2px;
+}}
+
+.neon-pm-title {{
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+    color: {fg_primary};
+}}
+
+.neon-pm-subtitle {{
+    font-size: 12px;
+    font-weight: 500;
+    color: {fg_muted};
+}}
+
+button.neon-pm-close-btn {{
+    background-image: none;
+    background-color: {pm_well_bg};
     border: none;
     box-shadow: none;
-    padding: 16px;
+    border-radius: 999px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin: 0;
+    color: {fg_muted};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-pm-close-btn:hover {{
+    background-color: {pm_cancel_hover_bg};
     color: {fg_primary};
+}}
+
+button.neon-pm-close-btn:active {{
+    transform: scale(0.92);
 }}
 
 button.neon-pm-action-btn {{
     background-image: none;
-    background-color: transparent;
-    border: none;
+    background-color: {pm_tile_bg};
+    border: 1px solid {pm_tile_border};
     box-shadow: none;
     border-radius: 18px;
-    padding: 14px 12px;
-    color: #FFFFFF;
-    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+    padding: 14px 10px 12px 10px;
+    color: {fg_primary};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
                 transform {d_fast_sp}ms {m3_fast_sp},
-                opacity {d_def_fx}ms {m3_fast_fx},
-                color {d_fast_fx}ms {m3_fast_fx};
+                opacity {d_def_fx}ms {m3_fast_fx};
 }}
 
 .neon-power-menu-card.pm-closed button.neon-pm-action-btn {{
     opacity: 0;
-    transform: translateY(28px) scale(0.84);
+    transform: translateY(14px) scale(0.92);
     transition: none;
 }}
 
@@ -3439,7 +3813,7 @@ button.neon-pm-action-btn {{
     transition: transform {d_def_sp}ms {m3_def_sp},
                 opacity {d_def_fx}ms {m3_fast_fx},
                 background-color {d_fast_fx}ms {m3_fast_fx},
-                color {d_fast_fx}ms {m3_fast_fx};
+                border-color {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-power-menu-card.pm-open button.neon-pm-action-btn.pm-btn-0 {{ transition-delay: 0ms; }}
@@ -3448,58 +3822,152 @@ button.neon-pm-action-btn {{
 .neon-power-menu-card.pm-open button.neon-pm-action-btn.pm-btn-3 {{ transition-delay: {d_pm_3}ms; }}
 .neon-power-menu-card.pm-open button.neon-pm-action-btn.pm-btn-4 {{ transition-delay: {d_pm_4}ms; }}
 
-.neon-power-menu-card.pm-closing button.neon-pm-action-btn {{
-    opacity: 0;
-    transform: translateY(20px) scale(0.88);
-    transition: transform {d_slow_fx}ms {m3_slow_fx},
-                opacity {d_fast_fx}ms {m3_fast_fx};
-}}
-
 .neon-power-menu-card.pm-open button.neon-pm-action-btn:hover {{
-    background-color: rgba(255, 255, 255, 0.16);
-    transform: translateY(-4px) scale(1.12);
+    background-color: {pm_tile_hover_bg};
+    border-color: {pm_card_border};
+    transform: translateY(-2px);
     transition: transform {d_fast_sp}ms {m3_fast_sp},
                 background-color {d_fast_fx}ms {m3_fast_fx},
-                color {d_fast_fx}ms {m3_fast_fx};
+                border-color {d_fast_fx}ms {m3_fast_fx};
     transition-delay: 0ms;
 }}
 
 .neon-power-menu-card.pm-open button.neon-pm-action-btn.danger:hover {{
-    background-color: alpha(#EF4444, 0.30);
-    color: #FCA5A5;
+    background-color: {pm_danger_hover_bg};
+    border-color: alpha(#DC2626, 0.28);
 }}
 
 .neon-power-menu-card.pm-open button.neon-pm-action-btn:active {{
-    transform: scale(0.92);
+    transform: scale(0.96);
     transition-delay: 0ms;
 }}
 
+.neon-pm-icon-well {{
+    background-image: none;
+    background-color: {pm_well_bg};
+    border: none;
+    box-shadow: none;
+    border-radius: 999px;
+    color: {fg_primary};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-pm-action-btn.danger .neon-pm-icon-well {{
+    background-color: {pm_danger_well_bg};
+    color: {pm_danger_fg};
+}}
+
+.neon-power-menu-card.pm-open button.neon-pm-action-btn:hover .neon-pm-icon-well {{
+    background-color: {accent_mid};
+    color: {qs_active_fg};
+}}
+
+.neon-power-menu-card.pm-open button.neon-pm-action-btn.danger:hover .neon-pm-icon-well {{
+    background-color: #DC2626;
+    color: #FFFFFF;
+}}
+
 .neon-pm-action-lbl {{
+    font-size: 12.5px;
+    font-weight: 600;
+    color: {fg_primary};
+}}
+
+.neon-pm-hint {{
+    font-size: 11.5px;
+    font-weight: 500;
+    color: {fg_muted};
+}}
+
+/* Confirmation Page (Integrated inside the same Liquid Glass Card) */
+.neon-pm-confirm-page {{
+    padding: 10px 16px 6px 16px;
+}}
+
+.neon-pm-confirm-badge {{
+    background-image: none;
+    background-color: {qs_active_item_bg};
+    border: none;
+    box-shadow: none;
+    border-radius: 999px;
+    color: {accent_mid};
+}}
+
+.neon-pm-confirm-badge.danger {{
+    background-color: {pm_danger_well_bg};
+    color: {pm_danger_fg};
+}}
+
+.neon-pm-confirm-title {{
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.25px;
+    color: {fg_primary};
+}}
+
+.neon-pm-confirm-sub {{
+    font-size: 12.5px;
+    font-weight: 450;
+    color: {fg_muted};
+}}
+
+.neon-pm-confirm-actions {{
+    margin-top: 8px;
+}}
+
+button.neon-pm-cancel-btn {{
+    background-image: none;
+    background-color: {pm_cancel_bg};
+    border: 1px solid {pm_tile_border};
+    box-shadow: none;
+    border-radius: 999px;
+    padding: 0 20px;
     font-size: 13px;
     font-weight: 600;
-    color: #FFFFFF;
-    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+    color: {fg_primary};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
-.neon-power-menu-card .neon-cc-sub {{
-    color: rgba(255, 255, 255, 0.72);
-    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.50);
+button.neon-pm-cancel-btn:hover {{
+    background-color: {pm_cancel_hover_bg};
 }}
 
-.neon-power-menu-confirm {{
-    background-color: rgba(15, 20, 32, 0.55);
-    border: 1px solid rgba(255, 255, 255, 0.22);
+button.neon-pm-cancel-btn:active {{
+    transform: scale(0.96);
+}}
+
+button.neon-pm-confirm-btn {{
+    background-image: none;
+    background-color: {accent_mid};
+    border: none;
+    box-shadow: {qs_active_shadow};
     border-radius: 999px;
-    padding: 8px 16px;
-    opacity: 1;
-    transform: translateY(0px) scale(1.0);
-    transition: transform {d_fast_sp}ms {m3_fast_sp}, opacity {d_fast_fx}ms {m3_fast_fx};
+    padding: 0 20px;
+    font-size: 13px;
+    font-weight: 600;
+    color: {qs_active_fg};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
-.neon-power-menu-confirm.pm-confirm-enter {{
-    opacity: 0;
-    transform: translateY(10px) scale(0.90);
-    transition: none;
+button.neon-pm-confirm-btn:hover {{
+    background-color: {accent_hover};
+}}
+
+button.neon-pm-confirm-btn.danger {{
+    background-color: #DC2626;
+    color: #FFFFFF;
+    box-shadow: 0 2px 8px rgba(220, 38, 38, 0.28);
+}}
+
+button.neon-pm-confirm-btn.danger:hover {{
+    background-color: #B91C1C;
+}}
+
+button.neon-pm-confirm-btn:active {{
+    transform: scale(0.96);
 }}
 
 /* ===================== REFINED SCREENSHOT & SCREEN RECORD UI ===================== */
@@ -3518,7 +3986,7 @@ button.neon-pm-action-btn {{
     border: 1px solid {qs_glass_border_strong};
     border-radius: 26px;
     padding: 12px 16px 11px 16px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.20), {qs_panel_inset};
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.20);
     color: {fg_primary};
     opacity: 1;
     transform: translateY(0px) scale(1.0);
@@ -3609,9 +4077,9 @@ button.neon-shot-toggle-btn:hover {{
 
 button.neon-shot-toggle-btn.active,
 button.neon-shot-toggle-btn.active:hover {{
-    background-image: linear-gradient(135deg, #f87171 0%, #ef4444 100%);
+    background-image: none;
     background-color: #EF4444;
-    border-color: rgba(254, 202, 202, 0.36);
+    border-color: transparent;
     color: #FFFFFF;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
 }}
@@ -4281,7 +4749,7 @@ button.neon-polkit-btn.primary:disabled {{
     border: 1px solid {qs_glass_border_strong};
     border-radius: 24px;
     padding: 14px;
-    box-shadow: {qs_panel_inset};
+    box-shadow: none;
     color: {fg_primary};
 }}
 
@@ -4313,8 +4781,8 @@ button.neon-polkit-btn.primary:disabled {{
 }}
 
 button.neon-nc-dnd-btn {{
-    background-color: transparent;
-    background-image: {qs_glass_pill_grad};
+    background-color: {qs_glass_pill_bg};
+    background-image: none;
     border: 1px solid {qs_glass_border};
     box-shadow: {qs_pill_shadow};
     border-radius: 999px;
@@ -4329,7 +4797,8 @@ button.neon-nc-dnd-btn {{
 }}
 
 button.neon-nc-dnd-btn:hover {{
-    background-image: {qs_glass_circle_hover_grad};
+    background-image: none;
+    background-color: {qs_glass_circle_hover_bg};
     border-color: {qs_glass_border_strong};
 }}
 
@@ -4339,15 +4808,15 @@ button.neon-nc-dnd-btn:active {{
 
 button.neon-nc-dnd-btn.active {{
     background-color: {accent_mid};
-    background-image: {qs_active_grad};
-    border-color: rgba(255, 255, 255, 0.24);
+    background-image: none;
+    border-color: transparent;
     color: {qs_active_fg};
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.12),
-                inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    box-shadow: {qs_active_shadow};
 }}
 
 button.neon-nc-dnd-btn.active:hover {{
-    background-image: {qs_active_hover_grad};
+    background-color: {accent_hover};
+    background-image: none;
 }}
 
 .neon-nc-dnd-lbl {{
@@ -4368,12 +4837,12 @@ button.neon-nc-dnd-btn.active:hover {{
 
 .neon-nc-count-pill {{
     background-color: {accent_mid};
-    background-image: {qs_active_grad};
-    border: 1px solid rgba(255, 255, 255, 0.20);
+    background-image: none;
+    border: none;
     border-radius: 999px;
     min-width: 18px;
     min-height: 18px;
-    padding: 0 5px;
+    padding: 0 6px;
     font-size: 11px;
     font-weight: 700;
     font-feature-settings: "tnum";
@@ -4381,8 +4850,8 @@ button.neon-nc-dnd-btn.active:hover {{
 }}
 
 button.neon-nc-clear-btn {{
-    background-color: transparent;
-    background-image: {qs_glass_pill_grad};
+    background-color: {qs_glass_pill_bg};
+    background-image: none;
     border: 1px solid {qs_glass_border};
     box-shadow: {qs_pill_shadow};
     border-radius: 999px;
@@ -4413,8 +4882,8 @@ button.neon-nc-clear-btn:active {{
 
 /* Custom Anti-Aliased Liquid Glass Mini Calendar (Fixed 7×6 Grid) */
 .neon-nc-calendar-card {{
-    background-color: transparent;
-    background-image: {qs_glass_card_grad};
+    background-color: {qs_glass_card_bg};
+    background-image: none;
     border: 1px solid {qs_glass_border};
     border-radius: 16px;
     padding: 10px 10px 9px 10px;
@@ -4536,12 +5005,11 @@ button.neon-nc-cal-day.today .neon-nc-cal-day-lbl {{
 button.neon-nc-cal-day.selected,
 button.neon-nc-cal-day.selected:hover {{
     background-color: {accent_mid};
-    background-image: {qs_active_grad};
-    border-color: rgba(255, 255, 255, 0.24);
+    background-image: none;
+    border-color: transparent;
     color: {qs_active_fg};
     opacity: 1;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14),
-                inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    box-shadow: {qs_active_shadow};
 }}
 
 button.neon-nc-cal-day.selected .neon-nc-cal-day-lbl {{
@@ -4576,8 +5044,8 @@ button.neon-nc-cal-day.selected .neon-nc-cal-day-lbl {{
 }}
 
 .neon-nc-item {{
-    background-color: transparent;
-    background-image: {qs_glass_card_grad};
+    background-color: {qs_glass_card_bg};
+    background-image: none;
     border: 1px solid {qs_glass_border};
     border-radius: 16px;
     padding: 10px 11px;
@@ -4596,7 +5064,8 @@ button.neon-nc-cal-day.selected .neon-nc-cal-day-lbl {{
 }}
 
 .neon-nc-item.critical {{
-    background-image: {notif_crit_grad};
+    background-image: none;
+    background-color: {notif_crit_bg};
     border-color: {notif_crit_border};
 }}
 
@@ -4610,8 +5079,8 @@ button.neon-nc-cal-day.selected .neon-nc-cal-day-lbl {{
 }}
 
 .neon-nc-empty-badge {{
-    background-color: transparent;
-    background-image: {qs_glass_circle_grad};
+    background-color: {qs_glass_circle_bg};
+    background-image: none;
     border: 1px solid {qs_glass_border};
     border-radius: 999px;
     box-shadow: {qs_circle_shadow};
@@ -6363,6 +6832,477 @@ button.neon-dock-preview-close:hover {{
     color: {fg_muted};
 }}
 "#
+    ) + &build_spotlight_css(is_light, accent, d_fast_fx, d_fast_sp, m3_fast_fx, m3_def_sp)
+        + &if neon_config::normalize_ui_style(&appearance.ui_style) == "android" {
+            android_style::build_android_css(
+                appearance,
+                &android_style::AndroidMotionTokens {
+                    m3_fast_sp,
+                    m3_def_sp,
+                    m3_fast_fx,
+                    m3_def_fx,
+                    m3_slow_fx,
+                    d_fast_sp,
+                    d_def_sp,
+                    d_fast_fx,
+                    d_def_fx,
+                    d_slow_fx,
+                    d_dock_sp,
+                    d_dock_fx,
+                },
+            )
+        } else {
+            String::new()
+        }
+}
+
+fn build_spotlight_css(
+    light: bool,
+    accent: &str,
+    d_fast_fx: u32,
+    d_fast_sp: u32,
+    m3_fast_fx: &str,
+    m3_def_sp: &str,
+) -> String {
+    let (
+        backdrop_bg,
+        card_bg,
+        card_border,
+        card_shadow,
+        fg,
+        muted,
+        subtle,
+        sep,
+        chip_bg,
+        chip_hover,
+        row_hover,
+        meta_bg,
+        code_bg,
+        btn_bg,
+        btn_hover,
+        btn_border,
+        scroll_thumb,
+    ) = if light {
+        (
+            "rgba(10, 12, 18, 0.14)",
+            "rgba(248, 248, 251, 0.95)",
+            "rgba(0, 0, 0, 0.14)",
+            "0 26px 72px rgba(0, 0, 0, 0.24), 0 6px 20px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
+            "#1D1D1F",
+            "#6E6E73",
+            "rgba(0, 0, 0, 0.42)",
+            "rgba(0, 0, 0, 0.08)",
+            "rgba(0, 0, 0, 0.055)",
+            "rgba(0, 0, 0, 0.10)",
+            "rgba(0, 0, 0, 0.055)",
+            "rgba(0, 0, 0, 0.038)",
+            "rgba(0, 0, 0, 0.045)",
+            "#FFFFFF",
+            "#EFEFF3",
+            "rgba(0, 0, 0, 0.14)",
+            "rgba(0, 0, 0, 0.22)",
+        )
+    } else {
+        (
+            "rgba(4, 5, 10, 0.28)",
+            "rgba(28, 29, 35, 0.94)",
+            "rgba(255, 255, 255, 0.15)",
+            "0 28px 80px rgba(0, 0, 0, 0.62), 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
+            "#F5F5F7",
+            "#9898A2",
+            "rgba(245, 245, 247, 0.48)",
+            "rgba(255, 255, 255, 0.085)",
+            "rgba(255, 255, 255, 0.065)",
+            "rgba(255, 255, 255, 0.12)",
+            "rgba(255, 255, 255, 0.065)",
+            "rgba(255, 255, 255, 0.048)",
+            "rgba(0, 0, 0, 0.28)",
+            "rgba(255, 255, 255, 0.08)",
+            "rgba(255, 255, 255, 0.14)",
+            "rgba(255, 255, 255, 0.12)",
+            "rgba(255, 255, 255, 0.22)",
+        )
+    };
+
+    format!(
+        r#"
+/* ===================== NEON SPOTLIGHT (macOS Tahoe Liquid Glass) ===================== */
+
+window.neon-spotlight-window {{
+    background-color: transparent;
+    background-image: none;
+}}
+
+.neon-spotlight-backdrop {{
+    background-color: {backdrop_bg};
+}}
+
+.neon-spotlight-card {{
+    background-color: {card_bg};
+    color: {fg};
+    border: 1px solid {card_border};
+    border-radius: 18px;
+    box-shadow: {card_shadow};
+    transition: opacity {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_def_sp};
+}}
+
+.neon-spotlight-card.sl-closed {{
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+}}
+
+.neon-spotlight-card.sl-open {{
+    opacity: 1;
+    transform: translateY(0px) scale(1.0);
+}}
+
+.neon-spotlight-card.sl-closing {{
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+}}
+
+.neon-spotlight-header {{
+    padding: 14px 18px 10px 18px;
+}}
+
+entry.neon-spotlight-entry {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    color: {fg};
+    font-size: 19px;
+    font-weight: 450;
+    caret-color: {accent};
+    min-height: 30px;
+    padding: 0;
+}}
+
+entry.neon-spotlight-entry > text > placeholder {{
+    color: {subtle};
+    font-weight: 400;
+}}
+
+button.neon-spotlight-clear-btn {{
+    background-image: none;
+    background-color: {chip_bg};
+    color: {muted};
+    border: none;
+    box-shadow: none;
+    border-radius: 999px;
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx}, color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-spotlight-clear-btn:hover {{
+    background-color: {chip_hover};
+    color: {fg};
+}}
+
+.neon-spotlight-badge {{
+    background-color: {chip_bg};
+    color: {muted};
+    border: 1px solid {sep};
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 10.5px;
+    font-weight: 600;
+}}
+
+.neon-spotlight-filters {{
+    padding: 0 16px 10px 16px;
+}}
+
+button.neon-spotlight-chip {{
+    background-image: none;
+    background-color: {chip_bg};
+    color: {muted};
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: 999px;
+    padding: 3px 11px;
+    min-height: 22px;
+    font-size: 11.5px;
+    font-weight: 600;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx}, color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-spotlight-chip:hover:not(.active) {{
+    background-color: {chip_hover};
+    color: {fg};
+}}
+
+button.neon-spotlight-chip.active {{
+    background-color: {accent};
+    color: #FFFFFF;
+}}
+
+separator.neon-spotlight-sep {{
+    background-color: {sep};
+    min-height: 1px;
+}}
+
+separator.neon-spotlight-vsep {{
+    background-color: {sep};
+    min-width: 1px;
+}}
+
+.neon-spotlight-results {{
+    padding: 8px 10px 10px 10px;
+}}
+
+.neon-spotlight-section {{
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.45px;
+    color: {muted};
+    padding: 10px 10px 3px 10px;
+}}
+
+.neon-spotlight-section.first {{
+    padding-top: 2px;
+}}
+
+button.neon-spotlight-row {{
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 9px;
+    padding: 6px 10px;
+    margin: 1px 0;
+    min-height: 36px;
+    transition: background-color 90ms ease-out;
+}}
+
+button.neon-spotlight-row:hover:not(.selected) {{
+    background-color: {row_hover};
+}}
+
+button.neon-spotlight-row.selected {{
+    background-color: {accent};
+}}
+
+.neon-spotlight-row-title {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {fg};
+}}
+
+.neon-spotlight-row-sub {{
+    font-size: 11px;
+    font-weight: 450;
+    color: {muted};
+}}
+
+.neon-spotlight-row-enter {{
+    font-size: 12px;
+    font-weight: 700;
+    color: transparent;
+    padding-left: 4px;
+}}
+
+button.neon-spotlight-row.selected .neon-spotlight-row-title {{
+    color: #FFFFFF;
+}}
+
+button.neon-spotlight-row.selected .neon-spotlight-row-sub {{
+    color: rgba(255, 255, 255, 0.84);
+}}
+
+button.neon-spotlight-row.selected .neon-spotlight-row-enter {{
+    color: rgba(255, 255, 255, 0.92);
+}}
+
+/* Colorful macOS rounded icon badges */
+.neon-spotlight-badge-box {{
+    border-radius: 7px;
+    color: #FFFFFF;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 1px 3px rgba(0, 0, 0, 0.22);
+}}
+
+.neon-spotlight-badge-box image {{
+    color: #FFFFFF;
+}}
+
+.sl-badge-blue   {{ background-color: #0A84FF; }}
+.sl-badge-indigo {{ background-color: #5E5CE6; }}
+.sl-badge-violet {{ background-color: {accent}; }}
+.sl-badge-sky    {{ background-color: #32ADE6; }}
+.sl-badge-teal   {{ background-color: #30B0C7; }}
+.sl-badge-pink   {{ background-color: #FF2D55; }}
+.sl-badge-green  {{ background-color: #30D158; }}
+.sl-badge-orange {{ background-color: #FF9F0A; }}
+.sl-badge-gray   {{ background-color: #636366; }}
+.sl-badge-slate  {{ background-color: #555760; }}
+
+/* Quick Look Preview Pane */
+.neon-spotlight-preview {{
+    padding: 16px 18px;
+}}
+
+.neon-spotlight-preview-title {{
+    font-size: 15.5px;
+    font-weight: 700;
+    color: {fg};
+    margin-top: 2px;
+}}
+
+.neon-spotlight-preview-sub {{
+    font-size: 12px;
+    font-weight: 500;
+    color: {muted};
+}}
+
+.neon-spotlight-preview-desc {{
+    font-size: 12px;
+    color: {muted};
+    line-height: 1.4;
+}}
+
+.neon-spotlight-meta-card {{
+    background-color: {meta_bg};
+    border: 1px solid {sep};
+    border-radius: 10px;
+    padding: 9px 11px;
+}}
+
+.neon-spotlight-meta-key {{
+    font-size: 11px;
+    font-weight: 600;
+    color: {muted};
+}}
+
+.neon-spotlight-meta-val {{
+    font-size: 11.5px;
+    font-weight: 500;
+    color: {fg};
+}}
+
+.neon-spotlight-folder-item {{
+    font-size: 11.5px;
+    color: {fg};
+    padding: 1px 0;
+}}
+
+.neon-spotlight-img-preview {{
+    border-radius: 10px;
+    border: 1px solid {sep};
+    background-color: {code_bg};
+}}
+
+.neon-spotlight-code-preview {{
+    background-color: {code_bg};
+    border: 1px solid {sep};
+    border-radius: 10px;
+    padding: 10px;
+    font-family: "JetBrains Mono", "Fira Code", "Ubuntu Mono", monospace;
+    font-size: 10.5px;
+    color: {fg};
+}}
+
+.neon-spotlight-calc-hero {{
+    background-color: {meta_bg};
+    border: 1px solid {sep};
+    border-radius: 14px;
+    padding: 26px 16px;
+    margin-top: 12px;
+}}
+
+.neon-spotlight-calc-expr {{
+    font-size: 13px;
+    font-weight: 500;
+    color: {muted};
+}}
+
+.neon-spotlight-calc-value {{
+    font-size: 32px;
+    font-weight: 700;
+    color: {fg};
+}}
+
+button.neon-spotlight-primary-btn {{
+    background-image: none;
+    background-color: {accent};
+    color: #FFFFFF;
+    border: none;
+    border-radius: 8px;
+    padding: 6px 12px;
+    min-height: 30px;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+    transition: opacity 110ms ease-out;
+}}
+
+button.neon-spotlight-primary-btn:hover {{
+    opacity: 0.90;
+}}
+
+button.neon-spotlight-secondary-btn {{
+    background-image: none;
+    background-color: {btn_bg};
+    color: {fg};
+    border: 1px solid {btn_border};
+    border-radius: 8px;
+    padding: 6px 11px;
+    min-height: 30px;
+    font-size: 12px;
+    font-weight: 500;
+    box-shadow: none;
+    transition: background-color 110ms ease-out;
+}}
+
+button.neon-spotlight-secondary-btn:hover {{
+    background-color: {btn_hover};
+}}
+
+.neon-spotlight-empty-icon {{
+    color: {muted};
+    opacity: 0.55;
+}}
+
+.neon-spotlight-empty-title {{
+    font-size: 14px;
+    font-weight: 600;
+    color: {fg};
+}}
+
+.neon-spotlight-empty-sub {{
+    font-size: 11.5px;
+    color: {muted};
+}}
+
+.neon-spotlight-footer {{
+    padding: 7px 16px;
+}}
+
+.neon-spotlight-hints {{
+    font-size: 11px;
+    font-weight: 500;
+    color: {muted};
+}}
+
+.neon-spotlight-toast {{
+    background-color: {accent};
+    color: #FFFFFF;
+    border-radius: 999px;
+    padding: 1px 9px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+.neon-spotlight-scroll scrollbar > range > trough > slider,
+.neon-spotlight-preview-scroll scrollbar > range > trough > slider {{
+    background-color: {scroll_thumb};
+    border-radius: 999px;
+    min-width: 5px;
+}}
+"#
     )
 }
 
@@ -6387,4 +7327,65 @@ fn mix_rgb((r, g, b): (u8, u8, u8), (tr, tg, tb): (u8, u8, u8), t: f32) -> Strin
             .clamp(0.0, 255.0) as u8
     };
     format!("#{:02x}{:02x}{:02x}", blend(r, tr), blend(g, tg), blend(b, tb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_shell_css_keeps_macos_intact_and_adds_distinct_android_styles() {
+        let effects = EffectsInfo::default();
+
+        let mut mac_dark = AppearanceInfo::default();
+        mac_dark.ui_style = "macos".to_string();
+        mac_dark.theme = "neon_dark".to_string();
+
+        let mut mac_light = mac_dark.clone();
+        mac_light.theme = "neon_light".to_string();
+
+        let mut and_dark = mac_dark.clone();
+        and_dark.ui_style = "android".to_string();
+
+        let mut and_light = mac_light.clone();
+        and_light.ui_style = "android".to_string();
+
+        let mut and_alias = mac_dark.clone();
+        and_alias.ui_style = "material_you".to_string();
+
+        let css_mac_dark = build_shell_css(&mac_dark, &effects);
+        let css_mac_light = build_shell_css(&mac_light, &effects);
+        let css_and_dark = build_shell_css(&and_dark, &effects);
+        let css_and_light = build_shell_css(&and_light, &effects);
+        let css_and_alias = build_shell_css(&and_alias, &effects);
+
+        // macOS mode must remain untouched with zero Android M3 overrides
+        assert!(!css_mac_dark.contains("ANDROID 16 / MATERIAL 3 EXPRESSIVE"));
+        assert!(!css_mac_light.contains("ANDROID 16 / MATERIAL 3 EXPRESSIVE"));
+        assert!(css_mac_dark.contains(".neon-top-panel"));
+        assert!(css_mac_dark.contains(".neon-qs-panel-card"));
+
+        // Android mode emits the full Material 3 Expressive design system for Light & Dark
+        assert!(css_and_dark.contains("ANDROID 16 / MATERIAL 3 EXPRESSIVE"));
+        assert!(css_and_light.contains("ANDROID 16 / MATERIAL 3 EXPRESSIVE"));
+        assert_eq!(css_and_dark, css_and_alias);
+
+        // Dark and Light Android styles must be genuinely distinct
+        assert_ne!(css_and_dark, css_and_light);
+        assert_ne!(css_mac_dark, css_and_dark);
+        assert_ne!(css_mac_light, css_and_light);
+
+        // Balanced braces check across all generated stylesheets
+        for (label, css) in [
+            ("macos dark", &css_mac_dark),
+            ("macos light", &css_mac_light),
+            ("android dark", &css_and_dark),
+            ("android light", &css_and_light),
+        ] {
+            let opens = css.matches('{').count();
+            let closes = css.matches('}').count();
+            assert_eq!(opens, closes, "unbalanced braces in {label} CSS");
+            assert!(!css.contains("!important"), "GTK4 rejects !important in {label} CSS");
+        }
+    }
 }

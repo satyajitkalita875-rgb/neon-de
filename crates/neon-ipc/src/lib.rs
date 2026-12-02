@@ -226,7 +226,8 @@ impl Default for EffectsInfo {
 /// to gracefully overlay newly added shell preferences from XDG config until next login.
 /// Monotonic capability revision for `AppearanceInfo` / compositor IPC features.
 /// `rev >= 10` guarantees native compositor input injection & exact window move/resize IPC.
-pub const APPEARANCE_PROTOCOL_REV: u32 = 11;
+/// `rev >= 12` guarantees live `ui_style` ("macos" | "android") persistence & broadcast.
+pub const APPEARANCE_PROTOCOL_REV: u32 = 12;
 
 /// Screen-space Liquid Glass region reported by `neon-shell` for `neon-dynamic-island`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -285,12 +286,18 @@ fn default_desktop_sort_by() -> String {
     "name".into()
 }
 
+fn default_ui_style() -> String {
+    "macos".into()
+}
+
 /// Snapshot of live appearance, dock, desktop, and panel shell settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceInfo {
     #[serde(default)]
     pub protocol_rev: u32,
     pub theme: String,
+    #[serde(default = "default_ui_style")]
+    pub ui_style: String,
     pub accent_color: String,
     pub dock_transparency: f32,
     #[serde(default)]
@@ -356,6 +363,7 @@ impl Default for AppearanceInfo {
         Self {
             protocol_rev: APPEARANCE_PROTOCOL_REV,
             theme: "neon_dark".into(),
+            ui_style: default_ui_style(),
             accent_color: "#38BDF8".into(),
             dock_transparency: 0.78,
             dock_auto_hide: false,
@@ -393,9 +401,12 @@ impl Default for AppearanceInfo {
 }
 
 /// Ergonomic partial patch builder for [`IpcRequest::UpdateAppearance`].
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppearanceUpdate {
     pub theme: Option<String>,
+    #[serde(default)]
+    pub ui_style: Option<String>,
     pub accent_color: Option<String>,
     pub dock_transparency: Option<f32>,
     pub dock_auto_hide: Option<bool>,
@@ -434,6 +445,7 @@ impl From<AppearanceUpdate> for IpcRequest {
     fn from(u: AppearanceUpdate) -> Self {
         Self::UpdateAppearance {
             theme: u.theme,
+            ui_style: u.ui_style,
             accent_color: u.accent_color,
             dock_transparency: u.dock_transparency,
             dock_auto_hide: u.dock_auto_hide,
@@ -678,6 +690,7 @@ pub enum IpcRequest {
     OpenScreenshotUi,
     ToggleClipboard,
     ToggleDynamicIsland,
+    ToggleSpotlight,
     AnimateOverlay {
         namespace: String,
         opening: bool,
@@ -736,6 +749,8 @@ pub enum IpcRequest {
     },
     UpdateAppearance {
         theme: Option<String>,
+        #[serde(default)]
+        ui_style: Option<String>,
         accent_color: Option<String>,
         dock_transparency: Option<f32>,
         #[serde(default)]
@@ -908,6 +923,7 @@ pub enum IpcEvent {
     ScreenshotUiRequested,
     ClipboardToggleRequested,
     DynamicIslandToggleRequested,
+    SpotlightToggleRequested,
     DragStateChanged {
         active: bool,
     },
@@ -1094,5 +1110,35 @@ mod tests {
         let name = p.file_name().unwrap().to_string_lossy();
         assert!(name.starts_with("ipc-"));
         assert!(!name.contains('/'));
+    }
+
+    #[test]
+    fn appearance_ui_style_defaults_on_legacy_json_and_roundtrips() {
+        let legacy_json = r##"{
+            "protocol_rev": 11,
+            "theme": "neon_dark",
+            "accent_color": "#38BDF8",
+            "dock_transparency": 0.78,
+            "panel_transparency": 0.76,
+            "panel_visible": true,
+            "show_clock": true,
+            "show_workspaces": true
+        }"##;
+        let parsed: AppearanceInfo = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.ui_style, "macos");
+        assert_eq!(parsed.protocol_rev, 11);
+
+        let req = IpcRequest::from(AppearanceUpdate {
+            ui_style: Some("android".into()),
+            ..Default::default()
+        });
+        let encoded = encode_frame(&req).unwrap();
+        let decoded: IpcRequest = serde_json::from_slice(&encoded).unwrap();
+        match decoded {
+            IpcRequest::UpdateAppearance { ui_style, .. } => {
+                assert_eq!(ui_style.as_deref(), Some("android"));
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
     }
 }

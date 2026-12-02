@@ -92,7 +92,7 @@ impl MiniCalendarWidget {
         prev_btn.set_halign(Align::Start);
         prev_btn.set_valign(Align::Center);
         prev_btn.set_tooltip_text(Some("Previous month"));
-        let prev_icon = QsVectorIcon::new(QsIconKind::ChevronLeft, 13);
+        let prev_icon = QsVectorIcon::new(QsIconKind::ChevronLeft, 14);
         prev_btn.set_child(Some(prev_icon.widget()));
 
         let month_btn = Button::new();
@@ -114,7 +114,7 @@ impl MiniCalendarWidget {
         next_btn.set_halign(Align::End);
         next_btn.set_valign(Align::Center);
         next_btn.set_tooltip_text(Some("Next month"));
-        let next_icon = QsVectorIcon::new(QsIconKind::ChevronRight, 13);
+        let next_icon = QsVectorIcon::new(QsIconKind::ChevronRight, 14);
         next_btn.set_child(Some(next_icon.widget()));
 
         header.append(&prev_btn);
@@ -283,11 +283,13 @@ impl MiniCalendarWidget {
 pub struct NotificationCenterPanel {
     backdrop_window: ApplicationWindow,
     window: ApplicationWindow,
+    card: GtkBox,
     ipc: IpcCommandSender,
     store: Arc<NotificationStore>,
     toast_overlay: NotificationOverlay,
     windows: Rc<RefCell<Vec<WindowInfo>>>,
     is_open: Rc<Cell<bool>>,
+    is_android: Rc<Cell<bool>>,
     anim_gen: Rc<Cell<u64>>,
     motion_enabled: Rc<Cell<bool>>,
     speed_scale: Rc<Cell<f64>>,
@@ -303,8 +305,11 @@ pub struct NotificationCenterPanel {
     dnd_label: Label,
     count_pill: Label,
     clear_btn: Button,
+    clear_lbl: Label,
     clear_icon: QsVectorIcon,
     empty_icon: QsVectorIcon,
+    empty_title: Label,
+    empty_sub: Label,
     calendar: MiniCalendarWidget,
     list_box: GtkBox,
     scroller: ScrolledWindow,
@@ -405,7 +410,7 @@ impl NotificationCenterPanel {
         let dnd_inner = GtkBox::new(Orientation::Horizontal, 6);
         dnd_inner.set_halign(Align::Center);
         dnd_inner.set_valign(Align::Center);
-        let dnd_icon = QsVectorIcon::new(QsIconKind::Bell, 14);
+        let dnd_icon = QsVectorIcon::new(QsIconKind::Bell, 15);
         let dnd_label = Label::new(Some("DND"));
         dnd_label.add_css_class("neon-nc-dnd-lbl");
         dnd_inner.append(dnd_icon.widget());
@@ -457,7 +462,7 @@ impl NotificationCenterPanel {
         let clear_inner = GtkBox::new(Orientation::Horizontal, 5);
         clear_inner.set_halign(Align::Center);
         clear_inner.set_valign(Align::Center);
-        let clear_icon = QsVectorIcon::new(QsIconKind::Trash, 12);
+        let clear_icon = QsVectorIcon::new(QsIconKind::Trash, 14);
         let clear_lbl = Label::new(Some("Clear All"));
         clear_lbl.add_css_class("neon-nc-clear-lbl");
         clear_inner.append(clear_icon.widget());
@@ -522,11 +527,13 @@ impl NotificationCenterPanel {
         let panel = Self {
             backdrop_window,
             window,
+            card,
             ipc,
             store,
             toast_overlay,
             windows,
             is_open: Rc::new(Cell::new(false)),
+            is_android: Rc::new(Cell::new(false)),
             anim_gen: Rc::new(Cell::new(0)),
             motion_enabled: Rc::new(Cell::new(true)),
             speed_scale: Rc::new(Cell::new(1.0)),
@@ -542,8 +549,11 @@ impl NotificationCenterPanel {
             dnd_label,
             count_pill,
             clear_btn,
+            clear_lbl,
             clear_icon,
             empty_icon,
+            empty_title,
+            empty_sub,
             calendar,
             list_box,
             scroller,
@@ -614,7 +624,71 @@ impl NotificationCenterPanel {
         self.speed_scale.set(effects.speed_scale.clamp(0.5, 2.5));
     }
 
-    /// Switches panel anchor between Top-Right (Classic Top Bar) and Bottom-Right (Combined Taskbar).
+    /// Switches live between macOS Liquid Glass Notification Center (`is_android == false`)
+    /// and Android Material 3 Expressive Notification Shade (`is_android == true`).
+    pub fn set_ui_style(&self, is_android: bool) {
+        if self.is_android.get() == is_android {
+            return;
+        }
+        self.is_android.set(is_android);
+
+        if is_android {
+            self.window.add_css_class("ui-android");
+            self.backdrop_window.add_css_class("ui-android");
+            self.card.add_css_class("ui-android");
+            self.clear_lbl.set_text("Clear all");
+            self.empty_title.set_text("No notifications");
+            self.empty_sub.set_text("You're all caught up");
+        } else {
+            self.window.remove_css_class("ui-android");
+            self.backdrop_window.remove_css_class("ui-android");
+            self.card.remove_css_class("ui-android");
+            self.clear_lbl.set_text("Clear All");
+            self.empty_title.set_text("All Caught Up");
+            self.empty_sub.set_text("No new notifications");
+        }
+
+        self.sync_window_anchors();
+        self.dnd_icon.widget().queue_draw();
+        self.clear_icon.widget().queue_draw();
+        self.empty_icon.widget().queue_draw();
+        self.calendar.queue_icon_redraw();
+        self.refresh_notifications();
+        self.window.queue_draw();
+    }
+
+    fn sync_window_anchors(&self) {
+        if !gtk4_layer_shell::is_supported() {
+            return;
+        }
+        let bottom = self.anchor_bottom.get();
+        let m = self.bottom_margin.get();
+        if bottom {
+            self.window.set_anchor(Edge::Top, false);
+            self.window.set_anchor(Edge::Bottom, true);
+            self.window.set_anchor(Edge::Left, false);
+            self.window.set_anchor(Edge::Right, true);
+            self.window.set_margin(Edge::Bottom, m);
+            self.window.set_margin(Edge::Right, 12);
+        } else if self.is_android.get() {
+            // Android Status Bar places the Clock on the far LEFT; open Notification Shade beneath it.
+            self.window.set_anchor(Edge::Bottom, false);
+            self.window.set_anchor(Edge::Top, true);
+            self.window.set_anchor(Edge::Right, false);
+            self.window.set_anchor(Edge::Left, true);
+            self.window.set_margin(Edge::Top, 38);
+            self.window.set_margin(Edge::Left, 12);
+        } else {
+            self.window.set_anchor(Edge::Bottom, false);
+            self.window.set_anchor(Edge::Top, true);
+            self.window.set_anchor(Edge::Left, false);
+            self.window.set_anchor(Edge::Right, true);
+            self.window.set_margin(Edge::Top, 38);
+            self.window.set_margin(Edge::Right, 12);
+        }
+    }
+
+    /// Switches panel anchor between Top (Classic Top Bar) and Bottom-Right (Combined Taskbar).
     pub fn set_anchor_bottom(&self, bottom: bool, bottom_margin: i32) {
         let m = bottom_margin.clamp(48, 160);
         if self.anchor_bottom.get() == bottom && (!bottom || self.bottom_margin.get() == m) {
@@ -622,19 +696,7 @@ impl NotificationCenterPanel {
         }
         self.anchor_bottom.set(bottom);
         self.bottom_margin.set(m);
-        if gtk4_layer_shell::is_supported() {
-            if bottom {
-                self.window.set_anchor(Edge::Top, false);
-                self.window.set_anchor(Edge::Bottom, true);
-                self.window.set_margin(Edge::Bottom, m);
-            } else {
-                self.window.set_anchor(Edge::Bottom, false);
-                self.window.set_anchor(Edge::Top, true);
-                self.window.set_margin(Edge::Top, 38);
-            }
-            self.window.set_anchor(Edge::Right, true);
-            self.window.set_margin(Edge::Right, 12);
-        }
+        self.sync_window_anchors();
     }
 
     pub fn toggle(&self) {
@@ -734,10 +796,12 @@ impl NotificationCenterPanel {
     /// Rebuilds the Notification Center list and DND badge from live [`NotificationStore`].
     pub fn refresh_notifications(&self) {
         let dnd = self.store.is_do_not_disturb();
+        let is_android = self.is_android.get();
         if dnd {
             self.dnd_btn.add_css_class("active");
             self.dnd_icon.set_kind(QsIconKind::BellOff);
-            self.dnd_label.set_text("DND On");
+            self.dnd_label
+                .set_text(if is_android { "DND on" } else { "DND On" });
         } else {
             self.dnd_btn.remove_css_class("active");
             self.dnd_icon.set_kind(QsIconKind::Bell);
@@ -807,6 +871,9 @@ impl NotificationCenterPanel {
                     nc_dis.refresh_notifications();
                 },
             );
+            if is_android {
+                row_card.add_css_class("ui-android");
+            }
             *card_slot.borrow_mut() = Some(row_card.clone());
             self.list_box.append(&row_card);
         }

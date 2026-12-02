@@ -143,6 +143,7 @@ struct LivePillPopup {
 }
 
 struct IslandState {
+    is_android: bool,
     combined_mode: bool,
     island_enabled: bool,
     locked: bool,
@@ -255,6 +256,7 @@ impl IslandState {
         let shelf_items = load_persisted_shelf_items();
         let shelf_selected_path = shelf_items.first().map(|i| i.path.clone());
         Self {
+            is_android: false,
             combined_mode: false,
             island_enabled: true,
             locked: false,
@@ -2085,7 +2087,21 @@ impl DynamicIsland {
                 if close_fade < 0.996 {
                     cr.push_group();
                 }
-                if st.prefs.appearance == NotchAppearance::LiquidGlass {
+                if st.is_android {
+                    draw_android_live_updates_pill(
+                        cr,
+                        f64::from(w),
+                        f64::from(SHELL_TOP_OFFSET),
+                        st.morph.w.value,
+                        st.morph.h.value,
+                        st.morph.br.value,
+                        st.morph.alpha.value.clamp(0.0, 1.0),
+                        st.accent,
+                        st.cur_palette,
+                        st.aura_kind,
+                        st.drag_hover || st.desktop_drag_active,
+                    );
+                } else if st.prefs.appearance == NotchAppearance::LiquidGlass {
                     let paint = LiquidGlassPaint {
                         wallpaper_crop: st.glass_wp_surface.as_ref(),
                         wallpaper_avg_lum: st.glass_wp_avg_lum,
@@ -2136,7 +2152,9 @@ impl DynamicIsland {
             island.dock_bg_canvas.set_draw_func(move |_, cr, w, h| {
                 let st = st_rc.borrow();
                 let appearance = st.prefs.appearance;
-                if appearance == NotchAppearance::LiquidGlass {
+                if st.is_android {
+                    draw_android_live_updates_dock_pill(cr, f64::from(w), f64::from(h), st.accent);
+                } else if appearance == NotchAppearance::LiquidGlass {
                     let wp_offset_x = ((f64::from(CANVAS_W) - f64::from(w)) * 0.5).round();
                     let wp_offset_y =
                         f64::from(st.shell_top_off_px + st.shell_cur_h_px + DOCK_GAP);
@@ -3191,7 +3209,7 @@ impl DynamicIsland {
                         let exp = st.hud_popup.as_ref().is_some_and(|h| Instant::now() >= h.until);
                         (st.media.playing, exp)
                     };
-                    if playing {
+                    if playing && di.expanded_clip.is_visible() {
                         di.refresh_media_time_labels();
                         di.media_progress_area.queue_draw();
                     }
@@ -3218,6 +3236,38 @@ impl DynamicIsland {
         island.refresh_timer_ui();
         island.refresh_home_live_ui();
         island
+    }
+
+    /// Switches live between Apple/macOS Dynamic Island (`is_android == false`) and
+    /// Android 16 Material 3 Expressive "Live Updates" tonal status pill (`is_android == true`).
+    pub fn set_ui_style(&self, is_android: bool) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.is_android == is_android {
+                return;
+            }
+            st.is_android = is_android;
+        }
+        let apply = |w: &gtk4::Widget| {
+            if is_android {
+                w.add_css_class("ui-android");
+            } else {
+                w.remove_css_class("ui-android");
+            }
+        };
+        apply(self.window.upcast_ref());
+        apply(self.backdrop_window.upcast_ref());
+        apply(self.stage.upcast_ref());
+        apply(self.shell_box.upcast_ref());
+        apply(self.dock_pill.upcast_ref());
+        if is_android {
+            self.sync_glass_regions_clear();
+        }
+        self.sync_appearance_layout();
+        self.bg_canvas.queue_draw();
+        self.dock_bg_canvas.queue_draw();
+        self.stage.queue_draw();
+        self.window.queue_draw();
     }
 
     pub fn set_on_stop_recording<F: Fn() + 'static>(&self, cb: F) {
@@ -3513,7 +3563,7 @@ impl DynamicIsland {
             let st = self.state.borrow();
             (
                 st.gpu_glass_supported,
-                st.prefs.appearance == NotchAppearance::LiquidGlass,
+                !st.is_android && st.prefs.appearance == NotchAppearance::LiquidGlass,
                 st.cur_palette,
                 st.neon_intensity,
                 st.shell_cur_h_px,
@@ -4232,8 +4282,8 @@ impl DynamicIsland {
         let (is_notch, is_liquid_glass, stealth, outgoing, w, h, br, alpha, target_exp) = {
             let st = self.state.borrow();
             (
-                st.prefs.appearance.is_top_flush_notch(),
-                st.prefs.appearance == NotchAppearance::LiquidGlass,
+                !st.is_android && st.prefs.appearance.is_top_flush_notch(),
+                !st.is_android && st.prefs.appearance == NotchAppearance::LiquidGlass,
                 st.is_stealth_sensor(),
                 st.outgoing_drag,
                 st.morph.w.value,
@@ -5940,11 +5990,26 @@ impl DynamicIsland {
         }
 
         let di = self.clone();
+        let last_wave_draw = Rc::new(Cell::new(
+            Instant::now()
+                .checked_sub(Duration::from_millis(100))
+                .unwrap_or_else(Instant::now),
+        ));
         self.window.add_tick_callback(move |_, _| {
             let motion_on = di.motion_enabled.get();
             let speed = di.speed_scale.get().clamp(0.5, 2.5);
 
-            let (w, h, alpha, target_expanded, redraw_waves, should_hide, keep_going) = {
+            let (
+                w,
+                h,
+                alpha,
+                target_expanded,
+                bg_dirty,
+                pal_moving,
+                media_anim,
+                should_hide,
+                keep_going,
+            ) = {
                 let mut st = di.state.borrow_mut();
                 let now = Instant::now();
                 let raw_dt = now.duration_since(st.morph.last_tick).as_secs_f64();
@@ -5989,6 +6054,10 @@ impl DynamicIsland {
                 }
 
                 let spring_active = w_act || h_act || br_act || er_act || a_act;
+                let bg_dirty = spring_active
+                    || pal_moving
+                    || int_moving
+                    || (!st.is_android && (media_anim || rec_anim));
                 let should_hide =
                     !spring_active && st.morph.hide_on_collapse && !st.morph.target_expanded;
                 let keep_going = !should_hide
@@ -6002,19 +6071,37 @@ impl DynamicIsland {
                     st.morph.h.value,
                     st.morph.alpha.value,
                     st.morph.target_expanded,
-                    media_anim || pal_moving,
+                    bg_dirty,
+                    pal_moving,
+                    media_anim,
                     should_hide,
                     keep_going,
                 )
             };
 
-            di.apply_morph_frame(w, h, alpha, target_expanded);
-            if redraw_waves {
-                di.pill_wave_area.queue_draw();
-                di.exp_wave_area.queue_draw();
-                di.media_progress_area.queue_draw();
-                di.pill_media_fallback.queue_draw();
-                di.exp_art_fallback.queue_draw();
+            if bg_dirty {
+                di.apply_morph_frame_opts(w, h, alpha, target_expanded, true);
+            }
+            if pal_moving || media_anim {
+                let now = Instant::now();
+                let due = pal_moving
+                    || now.duration_since(last_wave_draw.get()) >= Duration::from_millis(55);
+                if due {
+                    last_wave_draw.set(now);
+                    if di.compact_layer.is_visible() {
+                        di.pill_wave_area.queue_draw();
+                        if pal_moving {
+                            di.pill_media_fallback.queue_draw();
+                        }
+                    }
+                    if di.expanded_clip.is_visible() {
+                        di.exp_wave_area.queue_draw();
+                        di.media_progress_area.queue_draw();
+                        if pal_moving {
+                            di.exp_art_fallback.queue_draw();
+                        }
+                    }
+                }
             }
             if should_hide {
                 di.window.set_visible(false);
@@ -6029,6 +6116,17 @@ impl DynamicIsland {
     }
 
     fn apply_morph_frame(&self, w: f64, h: f64, alpha: f64, target_expanded: bool) {
+        self.apply_morph_frame_opts(w, h, alpha, target_expanded, true);
+    }
+
+    fn apply_morph_frame_opts(
+        &self,
+        w: f64,
+        h: f64,
+        alpha: f64,
+        target_expanded: bool,
+        redraw_bg: bool,
+    ) {
         // Snap width & height to EVEN integers so `(CANVAS_W - wi) / 2` is ALWAYS an exact integer pixel!
         let wi = (((w * 0.5).round() as i32) * 2).max(112);
         let hi = (((h * 0.5).round() as i32) * 2).max(30);
@@ -6038,7 +6136,7 @@ impl DynamicIsland {
 
         let (wants_stealth, stealth_settled, outgoing, show_dock_allowed, top_off, cur_br) = {
             let mut st = self.state.borrow_mut();
-            let top_off = if st.prefs.appearance.is_top_flush_notch() {
+            let top_off = if !st.is_android && st.prefs.appearance.is_top_flush_notch() {
                 0
             } else {
                 SHELL_TOP_OFFSET
@@ -6131,9 +6229,11 @@ impl DynamicIsland {
             self.shell_box.remove_css_class("expanded");
         }
 
-        self.bg_canvas.queue_draw();
-        if show_dock {
-            self.dock_bg_canvas.queue_draw();
+        if redraw_bg {
+            self.bg_canvas.queue_draw();
+            if show_dock {
+                self.dock_bg_canvas.queue_draw();
+            }
         }
         let close_fade = if wants_stealth {
             smoothstep((alpha / 0.55).clamp(0.0, 1.0))
@@ -7218,6 +7318,175 @@ fn calendar_day_info(day_offset: i32) -> (String, String, String) {
         return (dow, num, iso);
     }
     ("DAY".into(), "1".into(), "2026-01-01".into())
+}
+
+/// Draws an authentic Android 16 Material 3 Expressive "Live Updates" floating tonal status pill
+/// (no macOS concave notch ears — pure floating pill/squircle with dynamic tonal surface).
+#[allow(clippy::too_many_arguments)]
+fn draw_android_live_updates_pill(
+    cr: &cairo::Context,
+    canvas_w: f64,
+    top_offset: f64,
+    pill_w: f64,
+    pill_h: f64,
+    bottom_r: f64,
+    expanded_alpha: f64,
+    accent: Rgb,
+    palette: NeonPalette,
+    aura: IslandAuraKind,
+    drag_hover: bool,
+) {
+    let pw = pill_w.max(36.0);
+    let ph = pill_h.max(24.0);
+    let x = ((canvas_w - pw) * 0.5).round();
+    let y = top_offset.round();
+    let r = if expanded_alpha < 0.25 {
+        (ph * 0.5).min(bottom_r.max(18.0))
+    } else {
+        bottom_r.clamp(20.0, 28.0)
+    };
+
+    let tone = match aura {
+        IslandAuraKind::Idle => accent,
+        _ => palette.primary,
+    };
+    let tint_mix = if drag_hover {
+        0.28
+    } else if aura != IslandAuraKind::Idle {
+        0.22
+    } else {
+        0.16
+    };
+    let sr = 0.095 * (1.0 - tint_mix) + tone.r * tint_mix;
+    let sg = 0.092 * (1.0 - tint_mix) + tone.g * tint_mix;
+    let sb = 0.125 * (1.0 - tint_mix) + tone.b * tint_mix;
+
+    let _ = cr.save();
+    cr.set_antialias(cairo::Antialias::Best);
+
+    // Smooth 8-step soft Gaussian elevation shadow (zero hard double-rim artifact)
+    let exp_t = expanded_alpha.clamp(0.0, 1.0);
+    let shadow_scale = 0.45 + 0.55 * exp_t;
+    const ANDROID_SHADOW_STEPS: usize = 8;
+    for i in (1..=ANDROID_SHADOW_STEPS).rev() {
+        let t = (i as f64) / (ANDROID_SHADOW_STEPS as f64);
+        let spread = (0.8 + 16.0 * t * t) * shadow_scale;
+        let dy = (1.0 + 6.5 * t) * shadow_scale;
+        let gauss = (-2.6 * t * t).exp();
+        let alpha = 0.036 * gauss * shadow_scale;
+        if alpha > 0.001 {
+            crate::island_visuals::rounded_rect_path(
+                cr,
+                x - spread * 0.5,
+                y + dy - spread * 0.26,
+                pw + spread,
+                ph + spread * 0.65,
+                r + spread * 0.45,
+            );
+            cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+            let _ = cr.fill();
+        }
+    }
+
+    // Solid Material You deep tonal surface container fill (>10:1 contrast for white Live Updates glyphs in Light & Dark modes)
+    crate::island_visuals::rounded_rect_path(cr, x, y, pw, ph, r);
+    cr.set_source_rgba(sr.clamp(0.0, 1.0), sg.clamp(0.0, 1.0), sb.clamp(0.0, 1.0), 0.98);
+    let _ = cr.fill();
+
+    // Crisp M3 tonal outline variant ring
+    let border_alpha = if drag_hover {
+        0.82
+    } else if aura != IslandAuraKind::Idle {
+        0.54
+    } else {
+        0.34
+    };
+    let br = 0.35 + tone.r * 0.65;
+    let bg = 0.35 + tone.g * 0.65;
+    let bb = 0.38 + tone.b * 0.62;
+    crate::island_visuals::rounded_rect_path(
+        cr,
+        x + 0.6,
+        y + 0.6,
+        pw - 1.2,
+        ph - 1.2,
+        (r - 0.6).max(2.0),
+    );
+    cr.set_source_rgba(
+        br.clamp(0.0, 1.0),
+        bg.clamp(0.0, 1.0),
+        bb.clamp(0.0, 1.0),
+        border_alpha,
+    );
+    cr.set_line_width(1.2);
+    let _ = cr.stroke();
+
+    let _ = cr.restore();
+}
+
+/// Draws the matching Material 3 Expressive tonal pill backdrop for the expanded Live Updates switcher dock.
+fn draw_android_live_updates_dock_pill(
+    cr: &cairo::Context,
+    canvas_w: f64,
+    canvas_h: f64,
+    accent: Rgb,
+) {
+    let pad_x = 12.0;
+    let pad_top = 4.0;
+    let pad_bot = 14.0;
+    let w = (canvas_w - pad_x * 2.0).max(40.0).round();
+    let h = (canvas_h - pad_top - pad_bot).max(24.0).round();
+    let x = pad_x;
+    let y = pad_top;
+    let r = (h * 0.5).clamp(12.0, 20.0);
+
+    let sr = 0.105 * 0.82 + accent.r * 0.18;
+    let sg = 0.102 * 0.82 + accent.g * 0.18;
+    let sb = 0.135 * 0.82 + accent.b * 0.18;
+
+    let _ = cr.save();
+    cr.set_antialias(cairo::Antialias::Best);
+
+    // Matching soft 8-step Gaussian elevation shadow inside the canvas shadow margin
+    const DOCK_SHADOW_STEPS: usize = 8;
+    for i in (1..=DOCK_SHADOW_STEPS).rev() {
+        let t = (i as f64) / (DOCK_SHADOW_STEPS as f64);
+        let spread = 0.8 + 12.0 * t * t;
+        let dy = 0.8 + 5.0 * t;
+        let alpha = 0.028 * (-2.5 * t * t).exp();
+        crate::island_visuals::rounded_rect_path(
+            cr,
+            x - spread * 0.5,
+            y + dy - spread * 0.25,
+            w + spread,
+            h + spread * 0.65,
+            r + spread * 0.45,
+        );
+        cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+        let _ = cr.fill();
+    }
+
+    crate::island_visuals::rounded_rect_path(cr, x, y, w, h, r);
+    cr.set_source_rgba(sr.clamp(0.0, 1.0), sg.clamp(0.0, 1.0), sb.clamp(0.0, 1.0), 0.98);
+    let _ = cr.fill();
+
+    crate::island_visuals::rounded_rect_path(
+        cr,
+        x + 0.6,
+        y + 0.6,
+        (w - 1.2).max(2.0),
+        (h - 1.2).max(2.0),
+        (r - 0.6).max(6.0),
+    );
+    cr.set_source_rgba(
+        (0.35 + accent.r * 0.65).clamp(0.0, 1.0),
+        (0.35 + accent.g * 0.65).clamp(0.0, 1.0),
+        (0.38 + accent.b * 0.62).clamp(0.0, 1.0),
+        0.36,
+    );
+    cr.set_line_width(1.1);
+    let _ = cr.stroke();
+    let _ = cr.restore();
 }
 
 #[cfg(test)]

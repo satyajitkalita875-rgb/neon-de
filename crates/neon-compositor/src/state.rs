@@ -265,6 +265,8 @@ pub struct NeonState {
     pub pending_clipboard_toggle: bool,
     /// Signals `neon-shell` to open or close the Dynamic Island hub (`Super+N`).
     pub pending_island_toggle: bool,
+    /// Signals `neon-shell` to open or close NEON Spotlight Search (`Alt+Space` / `Super+S`).
+    pub pending_spotlight_toggle: bool,
     /// Active Wayland Drag-and-Drop icon surface (`wl_data_device.start_drag`), if any.
     pub dnd_icon: Option<WlSurface>,
     /// Signals `neon-shell` when a desktop Drag-and-Drop session begins or ends.
@@ -396,6 +398,7 @@ impl NeonState {
             pending_screenshot_ui: false,
             pending_clipboard_toggle: false,
             pending_island_toggle: false,
+            pending_spotlight_toggle: false,
             dnd_icon: None,
             pending_drag_state: None,
             pending_context_menu: None,

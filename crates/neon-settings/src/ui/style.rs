@@ -1,26 +1,166 @@
-//! Authentic macOS System Settings GTK4 CSS theme for `neon-settings`.
+//! Authentic macOS System Settings + Android Material 3 Expressive GTK4 CSS theme for `neon-settings`.
 //! Features vibrant macOS traffic lights, colorful 20x20 rounded sidebar icon badges,
-//! calm neutral graphite action buttons, compact grouped cards, and zero-redundancy CSS caching.
+//! calm neutral graphite action buttons, compact grouped cards, dynamic Material 3 Expressive
+//! tonal palettes when Android style is active, and zero-redundancy CSS caching.
 
 use std::cell::RefCell;
 
 use gtk4::{CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION, gdk, prelude::*};
 use neon_config::ThemeMode;
 
-/// Holds the active GTK4 CSS provider for live Light/Dark/Accent updates without redundant reloads.
+/// Normalizes a UI style string into `"android"` or `"macos"`.
+pub fn normalize_ui_style_local(raw: &str) -> &'static str {
+    neon_config::normalize_ui_style(raw)
+}
+
+/// Returns `true` when the given `ui_style` selects Android Material 3 Expressive mode.
+pub fn is_android_ui_style(raw: &str) -> bool {
+    normalize_ui_style_local(raw) == "android"
+}
+
+/// Dynamic Material 3 Expressive tonal palette derived from the active accent color.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct M3TonalPalette {
+    pub surface: String,
+    pub surface_container: String,
+    pub surface_container_high: String,
+    pub surface_container_highest: String,
+    pub card_bg: String,
+    pub primary: String,
+    pub on_primary: String,
+    pub primary_container: String,
+    pub on_primary_container: String,
+    pub secondary_container: String,
+    pub on_secondary_container: String,
+    pub on_surface: String,
+    pub on_surface_variant: String,
+    pub outline: String,
+    pub outline_variant: String,
+    pub error_container: String,
+    pub on_error_container: String,
+}
+
+impl M3TonalPalette {
+    /// Generates an authentic Material 3 Expressive tonal palette seeded from `accent_hex`
+    /// in either Light or Dark mode.
+    pub fn from_accent(accent_hex: &str, light: bool) -> Self {
+        let (r, g, b) = parse_hex_rgb(accent_hex).unwrap_or((10.0 / 255.0, 132.0 / 255.0, 1.0));
+        let (h, s, _l) = rgb_to_hsl(r, g, b);
+        let accent_sat = s.clamp(0.45, 0.92);
+        let neutral_sat = (accent_sat * 0.22).clamp(0.10, 0.22);
+
+        if light {
+            Self {
+                surface: hsl_to_hex(h, (neutral_sat * 1.15).min(0.28), 0.955),
+                surface_container: hsl_to_hex(h, (neutral_sat * 1.25).min(0.30), 0.915),
+                surface_container_high: hsl_to_hex(h, (neutral_sat * 1.20).min(0.28), 0.885),
+                surface_container_highest: hsl_to_hex(h, (neutral_sat * 1.15).min(0.26), 0.855),
+                card_bg: hsl_to_hex(h, (neutral_sat * 0.90).min(0.22), 0.992),
+                primary: hsl_to_hex(h, accent_sat.clamp(0.62, 0.86), 0.39),
+                on_primary: "#FFFFFF".to_string(),
+                primary_container: hsl_to_hex(h, (accent_sat * 0.88).clamp(0.55, 0.84), 0.87),
+                on_primary_container: hsl_to_hex(h, (accent_sat * 0.80).clamp(0.45, 0.78), 0.16),
+                secondary_container: hsl_to_hex(h, (accent_sat * 0.38).clamp(0.22, 0.36), 0.875),
+                on_secondary_container: hsl_to_hex(h, (accent_sat * 0.42).clamp(0.24, 0.40), 0.18),
+                on_surface: hsl_to_hex(h, (neutral_sat * 0.85).min(0.18), 0.12),
+                on_surface_variant: hsl_to_hex(h, (neutral_sat * 0.70).min(0.16), 0.34),
+                outline: hsl_to_hex(h, (neutral_sat * 0.75).min(0.18), 0.46),
+                outline_variant: hsl_to_hex(h, (neutral_sat * 0.95).min(0.22), 0.82),
+                error_container: "#FFDAD6".to_string(),
+                on_error_container: "#410002".to_string(),
+            }
+        } else {
+            Self {
+                surface: hsl_to_hex(h, neutral_sat, 0.088),
+                surface_container: hsl_to_hex(h, (neutral_sat * 1.12).min(0.24), 0.130),
+                surface_container_high: hsl_to_hex(h, (neutral_sat * 1.08).min(0.22), 0.175),
+                surface_container_highest: hsl_to_hex(h, neutral_sat, 0.230),
+                card_bg: hsl_to_hex(h, (neutral_sat * 1.08).min(0.22), 0.172),
+                primary: hsl_to_hex(h, accent_sat.clamp(0.68, 0.90), 0.74),
+                on_primary: hsl_to_hex(h, (accent_sat * 0.82).clamp(0.50, 0.78), 0.15),
+                primary_container: hsl_to_hex(h, (accent_sat * 0.68).clamp(0.42, 0.68), 0.28),
+                on_primary_container: hsl_to_hex(h, (accent_sat * 0.90).clamp(0.60, 0.92), 0.92),
+                secondary_container: hsl_to_hex(h, (accent_sat * 0.34).clamp(0.20, 0.34), 0.24),
+                on_secondary_container: hsl_to_hex(h, (accent_sat * 0.36).clamp(0.20, 0.38), 0.90),
+                on_surface: hsl_to_hex(h, (neutral_sat * 0.80).min(0.16), 0.925),
+                on_surface_variant: hsl_to_hex(h, (neutral_sat * 0.65).min(0.14), 0.73),
+                outline: hsl_to_hex(h, (neutral_sat * 0.70).min(0.16), 0.54),
+                outline_variant: hsl_to_hex(h, (neutral_sat * 0.90).min(0.20), 0.27),
+                error_container: "#7A1F1B".to_string(),
+                on_error_container: "#FFDAD6".to_string(),
+            }
+        }
+    }
+}
+
+pub fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
+    let s = hex.trim().strip_prefix('#')?;
+    if s.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some((f64::from(r) / 255.0, f64::from(g) / 255.0, f64::from(b) / 255.0))
+}
+
+fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d.abs() < 1e-6 {
+        return (210.0, 0.0, l);
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let mut h = if (max - r).abs() < 1e-6 {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() < 1e-6 {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h *= 60.0;
+    (h.rem_euclid(360.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hsl_to_hex(h: f64, s: f64, l: f64) -> String {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let hp = h.rem_euclid(360.0) / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r1, g1, b1) = match hp as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c * 0.5;
+    let r = ((r1 + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = ((g1 + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = ((b1 + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// Holds the active GTK4 CSS provider for live Light/Dark/Accent/UI Style updates without redundant reloads.
 pub struct SettingsTheme {
     provider: CssProvider,
-    last_state: RefCell<Option<(ThemeMode, String)>>,
+    last_state: RefCell<Option<(ThemeMode, String, bool)>>,
 }
 
 impl SettingsTheme {
-    pub fn install(theme: ThemeMode, accent: &str) -> Self {
+    pub fn install(theme: ThemeMode, accent: &str, ui_style: &str) -> Self {
         let provider = CssProvider::new();
         let instance = Self {
             provider,
             last_state: RefCell::new(None),
         };
-        instance.update(theme, accent);
+        instance.update(theme, accent, ui_style);
         if let Some(display) = gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -31,8 +171,9 @@ impl SettingsTheme {
         instance
     }
 
-    pub fn update(&self, theme: ThemeMode, accent: &str) {
-        let key = (theme, accent.to_string());
+    pub fn update(&self, theme: ThemeMode, accent: &str, ui_style: &str) {
+        let is_android = is_android_ui_style(ui_style);
+        let key = (theme, accent.to_string(), is_android);
         if self.last_state.borrow().as_ref() == Some(&key) {
             return;
         }
@@ -58,12 +199,12 @@ impl SettingsTheme {
                 settings.set_property_from_value("gtk-font-rendering", &val);
             }
         }
-        let css = build_css(light, accent);
+        let css = build_css(light, accent, ui_style);
         self.provider.load_from_string(&css);
     }
 }
 
-fn build_css(light: bool, accent_hex: &str) -> String {
+pub fn build_css(light: bool, accent_hex: &str, ui_style: &str) -> String {
     let accent = if accent_hex.starts_with('#') && accent_hex.len() == 7 {
         accent_hex
     } else {
@@ -139,7 +280,9 @@ fn build_css(light: bool, accent_hex: &str) -> String {
         )
     };
 
-    format!(
+    let chevron_disabled_opacity = if light { "0.48" } else { "0.36" };
+
+    let mut base = format!(
         r#"
 window.neon-settings-window {{
     background-color: {win_bg};
@@ -169,28 +312,25 @@ window.neon-settings-window {{
     padding: 0 2px;
 }}
 
-/* Crisp macOS traffic lights */
+/* Transparent wrapper for 4× supersampled Cairo macOS traffic lights */
 button.mac-dot {{
     background-image: none;
-    border-radius: 6px;
-    min-width: 12px;
-    min-height: 12px;
+    background-color: transparent;
+    border-radius: 9999px;
+    min-width: 14px;
+    min-height: 14px;
     padding: 0;
     margin: 0;
-    border: 1px solid rgba(0, 0, 0, 0.22);
+    border: none;
     box-shadow: none;
+    outline: none;
 }}
 
-button.mac-dot-close {{ background-color: #FF5F57; }}
-button.mac-dot-close:hover {{ background-color: #FF453A; }}
-button.mac-dot-min {{ background-color: #FEBC2E; }}
-button.mac-dot-min:hover {{ background-color: #FFB000; }}
-button.mac-dot-max {{ background-color: #28C840; }}
-button.mac-dot-max:hover {{ background-color: #20B838; }}
-
-window.neon-settings-window:backdrop button.mac-dot {{
-    background-color: alpha({muted}, 0.35);
-    border-color: transparent;
+button.mac-dot:hover,
+button.mac-dot:active {{
+    background-image: none;
+    background-color: transparent;
+    border: none;
     box-shadow: none;
 }}
 
@@ -216,16 +356,17 @@ searchentry.settings-search:focus-within {{
 
 .settings-nav-list {{
     background-color: transparent;
+    padding-bottom: 4px;
 }}
 
 .settings-nav-row {{
     border-radius: 7px;
-    padding: 5px 8px;
+    padding: 4px 8px;
     margin: 1px 0;
     color: {fg};
     font-size: 13px;
     font-weight: 500;
-    min-height: 26px;
+    min-height: 24px;
     transition: background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
                 color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
                 border-radius 220ms cubic-bezier(0.34, 0.80, 0.34, 1.00),
@@ -242,7 +383,7 @@ searchentry.settings-search:focus-within {{
 }}
 
 .settings-nav-row:selected {{
-    background-color: #0A68D8;
+    background-color: {accent};
     border-radius: 9px;
     color: #FFFFFF;
     font-weight: 600;
@@ -278,10 +419,17 @@ searchentry.settings-search:focus-within {{
 .nav-badge-gray   {{ background-color: #636366; }}
 .nav-badge-slate  {{ background-color: #555760; }}
 
+.settings-sidebar-sep-row {{
+    background-color: transparent;
+    padding: 0;
+    margin: 0;
+    min-height: 0;
+}}
+
 .settings-sidebar-sep {{
     background-color: {sidebar_border};
     min-height: 1px;
-    margin: 6px 6px;
+    margin: 4px 6px;
 }}
 
 button.settings-about-footer-btn {{
@@ -302,7 +450,7 @@ button.settings-about-footer-btn:hover {{
 }}
 
 button.settings-about-footer-btn.active {{
-    background-color: #0A68D8;
+    background-color: {accent};
     color: #FFFFFF;
     font-weight: 600;
 }}
@@ -336,7 +484,7 @@ button.nav-chevron-btn:hover:not(:disabled) {{
 }}
 
 button.nav-chevron-btn:disabled {{
-    opacity: 0.30;
+    opacity: {chevron_disabled_opacity};
 }}
 
 .settings-header-title {{
@@ -711,12 +859,12 @@ button.style-preview-btn.active .style-preview-frame {{
 
 button.accent-circle {{
     background-image: none;
-    border-radius: 9px;
-    min-width: 17px;
-    min-height: 17px;
+    border-radius: 9999px;
+    min-width: 18px;
+    min-height: 18px;
     padding: 0;
     border: 2px solid transparent;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.20);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
     transition: transform 140ms ease-out,
                 border-color 140ms ease-out;
 }}
@@ -855,6 +1003,592 @@ popover.menu separator {{
     font-size: 17px;
     font-weight: 800;
 }}
+
+/* ===================== DESKTOP UI STYLE SWITCHER CARDS ===================== */
+
+.ui-style-grid {{
+    padding: 12px;
+}}
+
+button.ui-style-card {{
+    background-image: none;
+    background-color: {seg_track};
+    border: 2px solid {card_border};
+    border-radius: 12px;
+    padding: 9px;
+    box-shadow: none;
+    transition: background-color 160ms ease-out,
+                border-color 160ms ease-out,
+                transform 150ms ease-out;
+}}
+
+button.ui-style-card:hover {{
+    border-color: alpha({accent}, 0.55);
+    transform: translateY(-1px);
+}}
+
+button.ui-style-card.active {{
+    background-color: alpha({accent}, 0.11);
+    border: 2px solid {accent};
+}}
+
+.ui-style-preview-box {{
+    border-radius: 8px;
+    border: 1px solid {card_border};
+}}
+
+.ui-style-check-badge {{
+    background-color: {accent};
+    color: #FFFFFF;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}}
+
+.ui-style-card-title {{
+    font-size: 13px;
+    font-weight: 700;
+    color: {fg};
+}}
+
+.ui-style-card-subtitle {{
+    font-size: 11px;
+    color: {muted};
+}}
+"#
+    );
+
+    if is_android_ui_style(ui_style) {
+        let m3 = M3TonalPalette::from_accent(accent, light);
+        base.push_str(&build_android_m3_css(&m3, light));
+    }
+
+    base
+}
+
+fn build_android_m3_css(m3: &M3TonalPalette, light: bool) -> String {
+    let surf = &m3.surface;
+    let surf_c = &m3.surface_container;
+    let surf_ch = &m3.surface_container_high;
+    let surf_chh = &m3.surface_container_highest;
+    let card_bg = &m3.card_bg;
+    let pri = &m3.primary;
+    let on_pri = &m3.on_primary;
+    let pri_c = &m3.primary_container;
+    let on_pri_c = &m3.on_primary_container;
+    let sec_c = &m3.secondary_container;
+    let on_sec_c = &m3.on_secondary_container;
+    let on_surf = &m3.on_surface;
+    let on_surf_v = &m3.on_surface_variant;
+    let outline = &m3.outline;
+    let outline_v = &m3.outline_variant;
+    let err_c = &m3.error_container;
+    let on_err_c = &m3.on_error_container;
+    let nav_chevron_disabled_opacity = if light { "0.60" } else { "0.45" };
+
+    format!(
+        r#"
+/* ===================== ANDROID MATERIAL 3 EXPRESSIVE (.ui-android) ===================== */
+
+window.neon-settings-window.ui-android {{
+    background-color: {surf};
+    color: {on_surf};
+    font-family: "Google Sans", "Roboto", "Inter", "Adwaita Sans", sans-serif;
+    font-size: 13px;
+}}
+
+window.neon-settings-window.ui-android .settings-sidebar {{
+    background-color: {surf_c};
+    border-right: 1px solid {outline_v};
+    padding: 2px 12px 8px 12px;
+}}
+
+window.neon-settings-window.ui-android entry.settings-search,
+window.neon-settings-window.ui-android searchentry.settings-search {{
+    background-color: {surf_chh};
+    color: {on_surf};
+    border: 1.5px solid transparent;
+    border-radius: 999px;
+    padding: 2px 12px;
+    min-height: 30px;
+    margin: 2px 2px 6px 2px;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android searchentry.settings-search:focus-within {{
+    border-color: {pri};
+    box-shadow: 0 0 0 2px alpha({pri}, 0.24);
+}}
+
+window.neon-settings-window.ui-android .settings-nav-list {{
+    padding-bottom: 4px;
+}}
+
+window.neon-settings-window.ui-android .settings-nav-row {{
+    border-radius: 999px;
+    padding: 3px 10px;
+    margin: 1px 0;
+    color: {on_surf};
+    font-size: 13px;
+    font-weight: 500;
+    min-height: 24px;
+}}
+
+window.neon-settings-window.ui-android .settings-nav-row:hover {{
+    background-color: alpha({on_surf}, 0.08);
+    transform: none;
+}}
+
+window.neon-settings-window.ui-android .settings-nav-row:selected {{
+    background-color: {pri_c};
+    border-radius: 999px;
+    color: {on_pri_c};
+    font-weight: 700;
+}}
+
+window.neon-settings-window.ui-android .settings-nav-row:selected label {{
+    color: {on_pri_c};
+}}
+
+window.neon-settings-window.ui-android .nav-badge {{
+    border-radius: 999px;
+    min-width: 21px;
+    min-height: 21px;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android .settings-sidebar-sep-row {{
+    background-color: transparent;
+    padding: 0;
+    margin: 0;
+    min-height: 0;
+}}
+
+window.neon-settings-window.ui-android .settings-sidebar-sep {{
+    background-color: {outline_v};
+    margin: 4px 10px;
+}}
+
+window.neon-settings-window.ui-android button.settings-about-footer-btn {{
+    border-radius: 999px;
+    padding: 4px 10px;
+    color: {on_surf};
+    font-weight: 500;
+}}
+
+window.neon-settings-window.ui-android button.settings-about-footer-btn:hover {{
+    background-color: alpha({on_surf}, 0.08);
+}}
+
+window.neon-settings-window.ui-android button.settings-about-footer-btn.active {{
+    background-color: {pri_c};
+    color: {on_pri_c};
+    font-weight: 700;
+}}
+
+window.neon-settings-window.ui-android button.settings-about-footer-btn.active label {{
+    color: {on_pri_c};
+}}
+
+window.neon-settings-window.ui-android .settings-content-header {{
+    background-color: {surf};
+    padding: 10px 16px 8px 12px;
+    min-height: 36px;
+}}
+
+window.neon-settings-window.ui-android button.nav-chevron-btn {{
+    color: {on_surf};
+    border-radius: 999px;
+    min-width: 28px;
+    min-height: 28px;
+}}
+
+window.neon-settings-window.ui-android button.nav-chevron-btn:hover:not(:disabled) {{
+    background-color: alpha({on_surf}, 0.08);
+}}
+
+window.neon-settings-window.ui-android button.nav-chevron-btn:disabled {{
+    color: {on_surf_v};
+    opacity: {nav_chevron_disabled_opacity};
+}}
+
+window.neon-settings-window.ui-android .settings-header-title {{
+    font-size: 16px;
+    font-weight: 700;
+    color: {on_surf};
+    margin-left: 6px;
+}}
+
+window.neon-settings-window.ui-android .settings-content-clamp {{
+    padding: 4px 18px 22px 18px;
+}}
+
+window.neon-settings-window.ui-android .settings-section-title {{
+    font-size: 12.5px;
+    font-weight: 700;
+    color: {pri};
+    margin-top: 14px;
+    margin-bottom: 7px;
+    margin-left: 6px;
+}}
+
+window.neon-settings-window.ui-android .settings-card {{
+    background-color: {card_bg};
+    border: 1px solid {outline_v};
+    border-radius: 24px;
+    padding: 4px 0;
+    margin-bottom: 12px;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android .settings-row {{
+    padding: 9px 16px;
+    min-height: 28px;
+}}
+
+window.neon-settings-window.ui-android .settings-row-sep {{
+    background-color: {outline_v};
+    margin: 0 18px;
+}}
+
+window.neon-settings-window.ui-android .settings-row-title {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {on_surf};
+}}
+
+window.neon-settings-window.ui-android .settings-row-desc {{
+    font-size: 11.5px;
+    color: {on_surf_v};
+}}
+
+window.neon-settings-window.ui-android .settings-badge {{
+    background-color: {sec_c};
+    color: {on_sec_c};
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-weight: 700;
+}}
+
+window.neon-settings-window.ui-android button.settings-action-btn {{
+    background-image: none;
+    background-color: {pri};
+    color: {on_pri};
+    border: none;
+    border-radius: 999px;
+    padding: 5px 14px;
+    min-height: 26px;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android button.settings-action-btn:hover {{
+    background-color: alpha({pri}, 0.88);
+}}
+
+window.neon-settings-window.ui-android button.settings-secondary-btn {{
+    background-image: none;
+    background-color: {sec_c};
+    color: {on_sec_c};
+    border: none;
+    border-radius: 999px;
+    padding: 5px 14px;
+    min-height: 26px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android button.settings-secondary-btn:hover {{
+    background-color: {pri_c};
+    color: {on_pri_c};
+}}
+
+window.neon-settings-window.ui-android button.settings-destructive-btn {{
+    background-image: none;
+    background-color: {err_c};
+    color: {on_err_c};
+    border: none;
+    border-radius: 999px;
+    padding: 5px 14px;
+    min-height: 26px;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android button.settings-destructive-btn:hover {{
+    background-color: #D93025;
+    color: #FFFFFF;
+}}
+
+window.neon-settings-window.ui-android switch {{
+    background-image: none;
+    background-color: {surf_chh};
+    border: 2px solid {outline};
+    border-radius: 999px;
+    min-width: 44px;
+    min-height: 26px;
+    padding: 2px;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android switch:hover {{
+    border-color: {pri};
+}}
+
+window.neon-settings-window.ui-android switch:checked {{
+    background-color: {pri};
+    border-color: {pri};
+}}
+
+window.neon-settings-window.ui-android switch > slider {{
+    background-color: {outline};
+    min-width: 14px;
+    min-height: 14px;
+    margin: 2px;
+    border-radius: 999px;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android switch:checked > slider {{
+    background-color: {on_pri};
+    min-width: 18px;
+    min-height: 18px;
+    margin: 0;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android dropdown > button {{
+    background-image: none;
+    background-color: {sec_c};
+    color: {on_sec_c};
+    border: none;
+    border-radius: 999px;
+    padding: 4px 13px;
+    min-height: 26px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android dropdown > button:hover {{
+    background-color: {pri_c};
+    color: {on_pri_c};
+}}
+
+window.neon-settings-window.ui-android .settings-seg-track {{
+    background-color: {surf_chh};
+    border: none;
+    border-radius: 999px;
+    padding: 3px;
+}}
+
+window.neon-settings-window.ui-android button.settings-seg-btn {{
+    border-radius: 999px;
+    padding: 4px 12px;
+    min-height: 22px;
+    color: {on_surf_v};
+    font-weight: 600;
+}}
+
+window.neon-settings-window.ui-android button.settings-seg-btn.active {{
+    background-color: {pri_c};
+    color: {on_pri_c};
+    border-radius: 999px;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android scale > trough,
+window.neon-settings-window.ui-android scale.settings-scale > trough {{
+    background-color: {surf_chh};
+    border-radius: 999px;
+    min-height: 10px;
+}}
+
+window.neon-settings-window.ui-android scale > trough > highlight,
+window.neon-settings-window.ui-android scale.settings-scale > trough > highlight {{
+    background-color: {pri};
+    border-radius: 999px;
+}}
+
+window.neon-settings-window.ui-android scale > trough > slider,
+window.neon-settings-window.ui-android scale.settings-scale > trough > slider {{
+    background-color: {pri};
+    border: 2px solid {card_bg};
+    border-radius: 999px;
+    min-width: 6px;
+    min-height: 20px;
+    margin: -5px 0;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android scale > value,
+window.neon-settings-window.ui-android scale.settings-scale > value {{
+    color: {on_surf_v};
+    font-weight: 600;
+}}
+
+window.neon-settings-window.ui-android progressbar > trough {{
+    background-color: {surf_chh};
+    min-height: 8px;
+}}
+
+window.neon-settings-window.ui-android progressbar > trough > progress {{
+    background-color: {pri};
+    min-height: 8px;
+}}
+
+window.neon-settings-window.ui-android button.ui-style-card {{
+    background-color: {surf_c};
+    border: 2px solid {outline_v};
+    border-radius: 20px;
+    padding: 10px;
+}}
+
+window.neon-settings-window.ui-android button.ui-style-card:hover {{
+    border-color: {pri};
+}}
+
+window.neon-settings-window.ui-android button.ui-style-card.active {{
+    background-color: {pri_c};
+    border: 2px solid {pri};
+}}
+
+window.neon-settings-window.ui-android button.ui-style-card.active .ui-style-card-title {{
+    color: {on_pri_c};
+}}
+
+window.neon-settings-window.ui-android button.ui-style-card.active .ui-style-card-subtitle {{
+    color: alpha({on_pri_c}, 0.84);
+}}
+
+window.neon-settings-window.ui-android .ui-style-preview-box {{
+    border-radius: 14px;
+    border: 1px solid {outline_v};
+}}
+
+window.neon-settings-window.ui-android .ui-style-check-badge {{
+    background-color: {pri};
+    color: {on_pri};
+}}
+
+window.neon-settings-window.ui-android button.style-preview-btn.active .style-preview-frame {{
+    border-color: {pri};
+}}
+
+window.neon-settings-window.ui-android button.wp-thumb-btn {{
+    background-color: {surf_chh};
+    border-radius: 14px;
+}}
+
+window.neon-settings-window.ui-android button.wp-thumb-btn.active {{
+    border-color: {pri};
+}}
+
+window.neon-settings-window.ui-android .settings-status-bar {{
+    background-color: {surf_c};
+    border-top: 1px solid {outline_v};
+    color: {on_surf_v};
+}}
+
+window.neon-settings-window.ui-android button.search-hit-btn {{
+    border-radius: 16px;
+    color: {on_surf};
+}}
+
+window.neon-settings-window.ui-android button.search-hit-btn:hover {{
+    background-color: alpha({on_surf}, 0.08);
+}}
+
+popover > contents,
+popover.menu > contents {{
+    background-color: {surf_ch};
+    color: {on_surf};
+    border: 1px solid {outline_v};
+    border-radius: 18px;
+    padding: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+}}
+
+popover.menu modelbutton,
+popover listview > row {{
+    border-radius: 999px;
+    padding: 4px 12px;
+    color: {on_surf};
+}}
+
+popover.menu modelbutton:hover,
+popover listview > row:hover,
+popover listview > row:selected {{
+    background-color: {pri_c};
+    color: {on_pri_c};
+}}
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_and_detect_ui_style() {
+        assert_eq!(normalize_ui_style_local("macos"), "macos");
+        assert_eq!(normalize_ui_style_local("MACOS"), "macos");
+        assert_eq!(normalize_ui_style_local(""), "macos");
+        assert_eq!(normalize_ui_style_local("android"), "android");
+        assert_eq!(normalize_ui_style_local("Android"), "android");
+        assert_eq!(normalize_ui_style_local("material"), "android");
+        assert_eq!(normalize_ui_style_local("material_you"), "android");
+
+        assert!(!is_android_ui_style("macos"));
+        assert!(is_android_ui_style("android"));
+    }
+
+    #[test]
+    fn macos_css_preserves_macos_styling_without_android_overrides() {
+        let dark_css = build_css(false, "#0A84FF", "macos");
+        assert!(dark_css.contains("window.neon-settings-window"));
+        assert!(dark_css.contains("border-radius: 9px;"));
+        assert!(dark_css.contains("button.ui-style-card"));
+        assert!(!dark_css.contains("window.neon-settings-window.ui-android"));
+
+        let light_css = build_css(true, "#AF52DE", "macos");
+        assert!(light_css.contains("#F5F5F7"));
+        assert!(light_css.contains("#AF52DE"));
+        assert!(!light_css.contains("window.neon-settings-window.ui-android"));
+    }
+
+    #[test]
+    fn android_css_includes_m3_expressive_rules_and_accent_derived_palette() {
+        let blue_dark = build_css(false, "#0A84FF", "android");
+        let rose_dark = build_css(false, "#FF375F", "android");
+        let blue_light = build_css(true, "#0A84FF", "android");
+
+        assert!(blue_dark.contains("window.neon-settings-window.ui-android"));
+        assert!(blue_dark.contains("border-radius: 24px;"));
+        assert!(blue_dark.contains("border-radius: 999px;"));
+        assert!(blue_light.contains("window.neon-settings-window.ui-android"));
+        assert!(blue_light.contains("border-radius: 24px;"));
+        assert!(blue_light.contains(".settings-sidebar-sep-row"));
+        assert!(blue_light.contains("button.nav-chevron-btn:disabled"));
+        assert!(blue_light.contains("opacity: 0.60;"));
+        assert!(blue_dark.contains("opacity: 0.45;"));
+
+        let p_blue_dark = M3TonalPalette::from_accent("#0A84FF", false);
+        let p_rose_dark = M3TonalPalette::from_accent("#FF375F", false);
+        let p_blue_light = M3TonalPalette::from_accent("#0A84FF", true);
+
+        assert_ne!(p_blue_dark.primary_container, p_rose_dark.primary_container);
+        assert_ne!(p_blue_dark.surface_container, p_blue_light.surface_container);
+        assert!(blue_dark.contains(&p_blue_dark.surface_container));
+        assert!(blue_dark.contains(&p_blue_dark.primary_container));
+        assert!(rose_dark.contains(&p_rose_dark.primary_container));
+        assert!(blue_light.contains(&p_blue_light.surface_container));
+        assert!(blue_light.contains(&p_blue_light.primary_container));
+    }
 }

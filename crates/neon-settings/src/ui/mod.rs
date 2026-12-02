@@ -248,6 +248,9 @@ pub fn confirm_action_dialog(
         .default_width(370)
         .build();
     dialog.add_css_class("neon-settings-window");
+    if parent.has_css_class("ui-android") {
+        dialog.add_css_class("ui-android");
+    }
 
     let vbox = GtkBox::new(Orientation::Vertical, 12);
     vbox.set_margin_top(18);
@@ -317,6 +320,9 @@ pub fn display_confirm_countdown_dialog(
         .default_width(390)
         .build();
     dialog.add_css_class("neon-settings-window");
+    if parent.has_css_class("ui-android") {
+        dialog.add_css_class("ui-android");
+    }
 
     let vbox = GtkBox::new(Orientation::Vertical, 12);
     vbox.set_margin_top(18);

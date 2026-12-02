@@ -174,52 +174,147 @@ pub enum NotificationCardVariant {
     Panel,
 }
 
-/// Resolves an application icon into an [`Image`] when an explicit file path or non-generic
-/// themed app icon exists; returns `None` so callers can fall back to a 4× supersampled Cairo glyph.
+/// Maps symbolic/system notification icon names to crisp 4× supersampled Cairo vector glyphs
+/// so 16px symbolic bitmaps (such as `camera-photo-symbolic`) are never upscaled pixelately.
+fn resolve_vector_notification_icon(item: &DesktopNotification) -> Option<QsIconKind> {
+    let raw = item.app_icon.trim();
+    let lower = raw.to_ascii_lowercase();
+    let base = lower.strip_suffix("-symbolic").unwrap_or(&lower);
+
+    if base.is_empty() {
+        return if item
+            .desktop_entry
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            None
+        } else {
+            Some(match item.urgency {
+                NotificationUrgency::Critical => QsIconKind::AlertTriangle,
+                _ => QsIconKind::Bell,
+            })
+        };
+    }
+
+    if base.starts_with("camera-photo")
+        || base.starts_with("applets-screenshooter")
+        || base.starts_with("screenshot")
+        || base.contains("screenshot")
+        || base.starts_with("media-record")
+    {
+        return Some(QsIconKind::Screenshot);
+    }
+    if base.starts_with("network-wireless") || base.starts_with("nm-signal") || base == "wifi" {
+        return Some(QsIconKind::Wifi { strength: 100 });
+    }
+    if base.starts_with("bluetooth") || base.starts_with("blueman") {
+        return Some(QsIconKind::Bluetooth);
+    }
+    if base.starts_with("audio-volume-muted") {
+        return Some(QsIconKind::SpeakerMuted);
+    }
+    if base.starts_with("audio-volume") || base.starts_with("audio-speakers") {
+        return Some(QsIconKind::SpeakerHigh);
+    }
+    if base.starts_with("audio-input-microphone-muted")
+        || base.starts_with("microphone-sensitivity-muted")
+    {
+        return Some(QsIconKind::MicMuted);
+    }
+    if base.starts_with("audio-input-microphone") || base.starts_with("microphone-sensitivity") {
+        return Some(QsIconKind::Mic);
+    }
+    if base.starts_with("battery") || base.starts_with("ac-adapter") {
+        let charging = base.contains("charging") || base.starts_with("ac-adapter");
+        let pct = if base.contains("empty") || base.contains("caution") || base.contains("low") {
+            18
+        } else {
+            82
+        };
+        return Some(QsIconKind::Battery { pct, charging });
+    }
+    if base.starts_with("system-shutdown") {
+        return Some(QsIconKind::Power);
+    }
+    if base.starts_with("system-lock") || base.starts_with("changes-prevent") {
+        return Some(QsIconKind::Lock);
+    }
+    if base.starts_with("display-brightness") {
+        return Some(QsIconKind::SunHigh);
+    }
+    if base.starts_with("night-light") || base.starts_with("weather-clear-night") {
+        return Some(QsIconKind::Moon);
+    }
+    if base.starts_with("user-trash") {
+        return Some(QsIconKind::Trash);
+    }
+    if matches!(
+        base,
+        "dialog-warning" | "dialog-error" | "software-update-urgent"
+    ) {
+        return Some(QsIconKind::AlertTriangle);
+    }
+    if matches!(
+        base,
+        "dialog-information"
+            | "preferences-system-notifications"
+            | "notifications"
+            | "notification"
+    ) {
+        return Some(match item.urgency {
+            NotificationUrgency::Critical => QsIconKind::AlertTriangle,
+            _ => QsIconKind::Bell,
+        });
+    }
+
+    None
+}
+
+/// Resolves an explicit non-symbolic full-color application icon into a high-resolution
+/// downsampled [`Image`]; returns `None` so callers fall back to a 4× supersampled Cairo glyph
+/// rather than upscaling 16px symbolic bitmaps.
 fn resolve_custom_app_icon(item: &DesktopNotification, pixel_size: i32) -> Option<Image> {
     let raw_icon = item.app_icon.trim();
     if !raw_icon.is_empty() {
         let local_path = raw_icon.strip_prefix("file://").unwrap_or(raw_icon);
         if local_path.starts_with('/') && Path::new(local_path).is_file() {
-            let img = Image::from_file(local_path);
-            img.set_pixel_size(pixel_size);
+            let img = crate::desktop_apps::load_app_icon(Some(local_path), &item.app_name, pixel_size);
             img.set_halign(Align::Center);
             img.set_valign(Align::Center);
             return Some(img);
         }
     }
 
-    let is_generic = |name: &str| {
-        matches!(
-            name,
-            "" | "dialog-warning"
-                | "dialog-warning-symbolic"
-                | "dialog-information"
-                | "dialog-information-symbolic"
-                | "dialog-error"
-                | "dialog-error-symbolic"
-                | "preferences-system-notifications"
-                | "preferences-system-notifications-symbolic"
-                | "notifications-symbolic"
-        )
+    let is_symbolic_or_generic = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        lower.is_empty()
+            || lower.ends_with("-symbolic")
+            || matches!(
+                lower.as_str(),
+                "dialog-warning"
+                    | "dialog-information"
+                    | "dialog-error"
+                    | "preferences-system-notifications"
+                    | "notifications"
+            )
     };
 
     let theme = gdk::Display::default().map(|d| gtk4::IconTheme::for_display(&d));
     let mut candidates: Vec<&str> = Vec::new();
-    if !raw_icon.is_empty() && !is_generic(raw_icon) {
+    if !raw_icon.is_empty() && !is_symbolic_or_generic(raw_icon) {
         candidates.push(raw_icon);
     }
     if let Some(ref de) = item.desktop_entry {
         let trimmed = de.trim().trim_end_matches(".desktop");
-        if !trimmed.is_empty() && !is_generic(trimmed) {
+        if !trimmed.is_empty() && !is_symbolic_or_generic(trimmed) {
             candidates.push(trimmed);
         }
     }
     if let Some(ref th) = theme {
         for cand in candidates {
             if th.has_icon(cand) {
-                let img = Image::from_icon_name(cand);
-                img.set_pixel_size(pixel_size);
+                let img = crate::desktop_apps::load_app_icon(Some(cand), &item.app_name, pixel_size);
                 img.set_halign(Align::Center);
                 img.set_valign(Align::Center);
                 return Some(img);
@@ -243,8 +338,8 @@ pub fn build_notification_icon(item: &DesktopNotification, pixel_size: i32) -> I
     img
 }
 
-/// Builds a rounded Liquid Glass squircle icon badge (`36×36` or `38×38`) containing either the
-/// resolved app icon or a crisp 4× supersampled Cairo vector glyph.
+/// Builds a rounded Liquid Glass squircle icon badge (`36×36` or `38×38`) containing either a
+/// 4× supersampled Cairo vector glyph or a high-res downsampled full-color app icon.
 pub fn build_notification_icon_badge(
     item: &DesktopNotification,
     badge_size: i32,
@@ -261,7 +356,15 @@ pub fn build_notification_icon_badge(
     badge.set_halign(Align::Center);
     badge.set_valign(Align::Start);
 
-    if let Some(img) = resolve_custom_app_icon(item, icon_size) {
+    if let Some(kind) = resolve_vector_notification_icon(item) {
+        let glyph = match kind {
+            QsIconKind::Battery { .. } => QsVectorIcon::new_sized(kind, 22, 13),
+            _ => QsVectorIcon::new(kind, (icon_size - 4).clamp(16, 22)),
+        };
+        glyph.widget().set_hexpand(true);
+        glyph.widget().set_vexpand(true);
+        badge.append(glyph.widget());
+    } else if let Some(img) = resolve_custom_app_icon(item, icon_size) {
         img.set_hexpand(true);
         img.set_vexpand(true);
         badge.append(&img);
@@ -270,7 +373,7 @@ pub fn build_notification_icon_badge(
             NotificationUrgency::Critical => QsIconKind::AlertTriangle,
             _ => QsIconKind::Bell,
         };
-        let glyph = QsVectorIcon::new(kind, (icon_size - 3).max(14));
+        let glyph = QsVectorIcon::new(kind, (icon_size - 4).clamp(16, 22));
         glyph.widget().set_hexpand(true);
         glyph.widget().set_vexpand(true);
         badge.append(glyph.widget());
@@ -288,7 +391,7 @@ pub fn build_dismiss_button(tooltip: &str) -> Button {
     btn.set_halign(Align::Center);
     btn.set_valign(Align::Center);
     btn.set_tooltip_text(Some(tooltip));
-    let ic = QsVectorIcon::new(QsIconKind::Close, 10);
+    let ic = QsVectorIcon::new(QsIconKind::Close, 11);
     ic.widget().set_hexpand(true);
     ic.widget().set_vexpand(true);
     btn.set_child(Some(ic.widget()));
@@ -553,6 +656,7 @@ pub struct NotificationOverlay {
     cards_by_id: Rc<RefCell<HashMap<u32, GtkBox>>>,
     suppressed: Rc<Cell<bool>>,
     island_routed: Rc<Cell<bool>>,
+    is_android: Rc<Cell<bool>>,
     hovered: Rc<Cell<bool>>,
     anchor_bottom: Rc<Cell<bool>>,
     bottom_margin: Rc<Cell<i32>>,
@@ -604,6 +708,7 @@ impl NotificationOverlay {
             cards_by_id: Rc::new(RefCell::new(HashMap::new())),
             suppressed: Rc::new(Cell::new(false)),
             island_routed: Rc::new(Cell::new(false)),
+            is_android: Rc::new(Cell::new(false)),
             hovered: Rc::clone(&hovered),
             anchor_bottom: Rc::new(Cell::new(false)),
             bottom_margin: Rc::new(Cell::new(82)),
@@ -622,6 +727,30 @@ impl NotificationOverlay {
         }
         overlay.container.add_controller(motion);
         overlay
+    }
+
+    /// Switches live between macOS Liquid Glass toast banners (`is_android == false`)
+    /// and Android Material 3 Expressive heads-up toast pills (`is_android == true`).
+    pub fn set_ui_style(&self, is_android: bool) {
+        if self.is_android.get() == is_android {
+            return;
+        }
+        self.is_android.set(is_android);
+        if is_android {
+            self.window.add_css_class("ui-android");
+            self.container.add_css_class("ui-android");
+        } else {
+            self.window.remove_css_class("ui-android");
+            self.container.remove_css_class("ui-android");
+        }
+        for card in self.cards_by_id.borrow().values() {
+            if is_android {
+                card.add_css_class("ui-android");
+            } else {
+                card.remove_css_class("ui-android");
+            }
+        }
+        self.window.queue_draw();
     }
 
     /// Suppresses floating toasts while Quick Settings / Notification Center is open.
@@ -825,6 +954,9 @@ impl NotificationOverlay {
                 card.append(&bar);
             }
 
+            if self.is_android.get() {
+                card.add_css_class("ui-android");
+            }
             if is_new {
                 card.add_css_class("toast-enter");
             }
@@ -953,5 +1085,64 @@ mod tests {
             .expect("action hover rule present");
         let act_hover_block = &css[act_hover_pos..act_hover_pos + 220];
         assert!(!act_hover_block.contains("scale(1.02)"));
+        // Active tiles & Notification Center panel have no aliased gradients or inset top stripes
+        let nc_pos = css.find(".neon-nc-panel-card {").expect("nc card present");
+        let nc_block = &css[nc_pos..nc_pos + 220];
+        assert!(nc_block.contains("background-image: none;"));
+        let cal_sel_pos = css
+            .find("button.neon-nc-cal-day.selected,")
+            .expect("selected day rule present");
+        let cal_sel_block = &css[cal_sel_pos..cal_sel_pos + 260];
+        assert!(cal_sel_block.contains("background-image: none;"));
+        assert!(cal_sel_block.contains("border-color: transparent;"));
+        assert!(!cal_sel_block.contains("inset 0 1px 0"));
+        let qs_act_pos = css
+            .find(".neon-qs-split-pill.active {")
+            .expect("active qs split pill rule present");
+        let qs_act_block = &css[qs_act_pos..qs_act_pos + 240];
+        assert!(qs_act_block.contains("background-image: none;"));
+        assert!(qs_act_block.contains("border: 1px solid transparent;"));
+        assert!(!qs_act_block.contains("inset 0 1px 0"));
+    }
+
+    #[test]
+    fn symbolic_notification_icons_map_to_supersampled_vectors() {
+        let make = |icon: &str, urgency: NotificationUrgency| DesktopNotification {
+            id: 1,
+            app_name: "NEON DE".into(),
+            app_icon: icon.into(),
+            summary: "Test".into(),
+            body: String::new(),
+            urgency,
+            expire_timeout_ms: -1,
+            received_unix_secs: 0,
+            dismissed: false,
+            actions: vec![],
+            desktop_entry: None,
+            resident: false,
+        };
+        assert_eq!(
+            resolve_vector_notification_icon(&make("camera-photo-symbolic", NotificationUrgency::Normal)),
+            Some(QsIconKind::Screenshot)
+        );
+        assert_eq!(
+            resolve_vector_notification_icon(&make("bluetooth-active-symbolic", NotificationUrgency::Normal)),
+            Some(QsIconKind::Bluetooth)
+        );
+        assert_eq!(
+            resolve_vector_notification_icon(&make(
+                "network-wireless-signal-excellent-symbolic",
+                NotificationUrgency::Normal
+            )),
+            Some(QsIconKind::Wifi { strength: 100 })
+        );
+        assert_eq!(
+            resolve_vector_notification_icon(&make("dialog-warning-symbolic", NotificationUrgency::Critical)),
+            Some(QsIconKind::AlertTriangle)
+        );
+        assert_eq!(
+            resolve_vector_notification_icon(&make("firefox", NotificationUrgency::Normal)),
+            None
+        );
     }
 }

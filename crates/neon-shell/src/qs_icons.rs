@@ -14,7 +14,7 @@ use std::{
 };
 
 use gtk4::{
-    Align, DrawingArea,
+    Align, DrawingArea, Overlay,
     cairo::{self, Format, ImageSurface, LineCap, LineJoin},
     prelude::*,
 };
@@ -56,6 +56,11 @@ pub enum QsIconKind {
     Close,
     AlertTriangle,
     Trash,
+    LogOut,
+    AppDrawer,
+    SettingsGear,
+    #[allow(dead_code)]
+    Search,
 }
 
 impl QsIconKind {
@@ -178,6 +183,290 @@ impl QsVectorIcon {
     pub fn remove_css_class(&self, cls: &str) {
         self.area.remove_css_class(cls);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CircleBadgeCacheKey {
+    kind: Option<QsIconKind>,
+    w: i32,
+    h: i32,
+    icon_px: i32,
+    scale: i32,
+    fill_packed: u32,
+    border_packed: u32,
+    glyph_packed: u32,
+}
+
+/// 4× supersampled composite circular badge (`circle fill` + optional `1px ring border` +
+/// optically-centered vector glyph rendered in ONE single 4× supersampled Cairo pass).
+///
+/// Live theme, accent, `:hover`, `.active`, and `.connected` colors are read directly from
+/// three zero-size CSS probe children (`.neon-qs-circle-fill`, `.neon-qs-circle-border`,
+/// `.neon-qs-circle-glyph`), eliminating CSS `border-radius: 999px` aliasing and integer-pixel
+/// centering drift across every circular badge and toggle button in Quick Settings.
+#[derive(Clone)]
+pub struct QsCircleBadge {
+    root: Overlay,
+    area: DrawingArea,
+    kind: Rc<Cell<Option<QsIconKind>>>,
+}
+
+impl QsCircleBadge {
+    /// Creates a `diameter × diameter` 4× supersampled circular badge with an optically centered
+    /// `icon_px` glyph (or a bare supersampled circle backdrop when `kind` is `None`).
+    pub fn new(kind: Option<QsIconKind>, diameter: i32, icon_px: i32) -> Self {
+        let root = Overlay::new();
+        root.add_css_class("neon-qs-ss-circle");
+        root.set_size_request(diameter, diameter);
+        root.set_hexpand(false);
+        root.set_vexpand(false);
+        root.set_halign(Align::Center);
+        root.set_valign(Align::Center);
+        root.set_can_target(false);
+
+        let area = DrawingArea::new();
+        area.add_css_class("neon-qs-circle-fill");
+        area.set_content_width(diameter);
+        area.set_content_height(diameter);
+        area.set_size_request(diameter, diameter);
+        area.set_hexpand(false);
+        area.set_vexpand(false);
+        area.set_halign(Align::Center);
+        area.set_valign(Align::Center);
+        area.set_can_target(false);
+        root.set_child(Some(&area));
+
+        let make_probe = |cls: &str, main_area: &DrawingArea| -> DrawingArea {
+            let p = DrawingArea::new();
+            p.add_css_class(cls);
+            p.set_content_width(1);
+            p.set_content_height(1);
+            p.set_size_request(1, 1);
+            p.set_hexpand(false);
+            p.set_vexpand(false);
+            p.set_halign(Align::Start);
+            p.set_valign(Align::Start);
+            p.set_can_target(false);
+            p.set_focusable(false);
+            let last_packed = Rc::new(Cell::new(0u32));
+            let ma = main_area.clone();
+            p.set_draw_func(move |w, _cr, _, _| {
+                let c = w.color();
+                let packed = pack_rgba(
+                    f64::from(c.red()),
+                    f64::from(c.green()),
+                    f64::from(c.blue()),
+                    f64::from(c.alpha()),
+                );
+                if last_packed.replace(packed) != packed {
+                    ma.queue_draw();
+                }
+            });
+            p
+        };
+        let border_probe = make_probe("neon-qs-circle-border", &area);
+        let glyph_probe = make_probe("neon-qs-circle-glyph", &area);
+        root.add_overlay(&border_probe);
+        root.add_overlay(&glyph_probe);
+
+        {
+            let a = area.clone();
+            root.connect_state_flags_changed(move |_, _| {
+                a.queue_draw();
+            });
+        }
+
+        let kind_cell = Rc::new(Cell::new(kind));
+        let cache: Rc<RefCell<Option<(CircleBadgeCacheKey, ImageSurface)>>> =
+            Rc::new(RefCell::new(None));
+
+        {
+            let kind_c = Rc::clone(&kind_cell);
+            let cache_c = Rc::clone(&cache);
+            let bp = border_probe.clone();
+            let gp = glyph_probe.clone();
+            area.set_draw_func(move |widget, cr, w, h| {
+                if w <= 0 || h <= 0 {
+                    return;
+                }
+                let scale = widget.scale_factor().clamp(1, 4);
+                let fc = widget.color();
+                let bc = bp.color();
+                let gc = gp.color();
+                let fill = (
+                    f64::from(fc.red()),
+                    f64::from(fc.green()),
+                    f64::from(fc.blue()),
+                    f64::from(fc.alpha()),
+                );
+                let border = (
+                    f64::from(bc.red()),
+                    f64::from(bc.green()),
+                    f64::from(bc.blue()),
+                    f64::from(bc.alpha()),
+                );
+                let glyph = (
+                    f64::from(gc.red()),
+                    f64::from(gc.green()),
+                    f64::from(gc.blue()),
+                    f64::from(gc.alpha()),
+                );
+                let key = CircleBadgeCacheKey {
+                    kind: kind_c.get(),
+                    w,
+                    h,
+                    icon_px,
+                    scale,
+                    fill_packed: pack_rgba(fill.0, fill.1, fill.2, fill.3),
+                    border_packed: pack_rgba(border.0, border.1, border.2, border.3),
+                    glyph_packed: pack_rgba(glyph.0, glyph.1, glyph.2, glyph.3),
+                };
+
+                let mut guard = cache_c.borrow_mut();
+                let needs_render = guard.as_ref().is_none_or(|(k, _)| *k != key);
+                if needs_render {
+                    if let Some(surf) = render_supersampled_circle_badge(
+                        key.kind,
+                        w,
+                        h,
+                        icon_px,
+                        scale,
+                        fill,
+                        border,
+                        glyph,
+                    ) {
+                        *guard = Some((key, surf));
+                    } else {
+                        *guard = None;
+                    }
+                }
+
+                if let Some((_, ref surf)) = *guard {
+                    let _ = cr.save();
+                    let inv = 1.0 / f64::from(scale);
+                    cr.scale(inv, inv);
+                    let _ = cr.set_source_surface(surf, 0.0, 0.0);
+                    let _ = cr.paint();
+                    let _ = cr.restore();
+                }
+            });
+        }
+
+        Self {
+            root,
+            area,
+            kind: kind_cell,
+        }
+    }
+
+    pub fn widget(&self) -> &Overlay {
+        &self.root
+    }
+
+    pub fn set_kind(&self, kind: QsIconKind) {
+        if self.kind.get() != Some(kind) {
+            self.kind.set(Some(kind));
+            self.area.queue_draw();
+        }
+    }
+
+    pub fn add_css_class(&self, cls: &str) {
+        self.root.add_css_class(cls);
+        self.area.queue_draw();
+    }
+}
+
+/// Renders a 4× supersampled circular badge (circle fill + optional 1px ring border +
+/// optically-centered vector glyph) and downsamples with exact 4×4 box filtering.
+#[allow(clippy::too_many_arguments)]
+pub fn render_supersampled_circle_badge(
+    kind: Option<QsIconKind>,
+    logical_w: i32,
+    logical_h: i32,
+    icon_px: i32,
+    scale_factor: i32,
+    fill: (f64, f64, f64, f64),
+    border: (f64, f64, f64, f64),
+    glyph: (f64, f64, f64, f64),
+) -> Option<ImageSurface> {
+    let pw = (logical_w * scale_factor).max(1);
+    let ph = (logical_h * scale_factor).max(1);
+    const SS: i32 = 4;
+    let sw = pw * SS;
+    let sh = ph * SS;
+
+    let mut hi = ImageSurface::create(Format::ARgb32, sw, sh).ok()?;
+    {
+        let cr = cairo::Context::new(&hi).ok()?;
+        cr.set_antialias(cairo::Antialias::Best);
+        cr.set_line_cap(LineCap::Round);
+        cr.set_line_join(LineJoin::Round);
+
+        let px_scale = f64::from(scale_factor * SS);
+        let cx = f64::from(sw) * 0.5;
+        let cy = f64::from(sh) * 0.5;
+        // Inset by 0.45 logical px so the entire smooth anti-aliased outer halo fits cleanly
+        // inside the canvas without clipping flat cardinal edges.
+        let outer_r = (f64::from(sw.min(sh)) * 0.5 - 0.45 * px_scale).max(1.0);
+
+        if fill.3 > 0.002 {
+            cr.set_source_rgba(fill.0, fill.1, fill.2, fill.3);
+            cr.new_path();
+            cr.arc(cx, cy, outer_r, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+
+        if border.3 > 0.002 {
+            let bw = 1.0 * px_scale;
+            cr.set_source_rgba(border.0, border.1, border.2, border.3);
+            cr.set_line_width(bw);
+            cr.new_path();
+            cr.arc(cx, cy, (outer_r - bw * 0.5).max(0.5), 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+        }
+
+        if let Some(k) = kind {
+            let icon_hi = f64::from(icon_px.max(1)) * px_scale;
+            let s = icon_hi / 24.0;
+            let _ = cr.save();
+            cr.translate(cx - 12.0 * s, cy - 12.0 * s);
+            cr.scale(s, s);
+            draw_glyph(&cr, k, glyph);
+            let _ = cr.restore();
+        }
+    }
+
+    hi.flush();
+    let src_stride = hi.stride() as usize;
+    let src_data = hi.data().ok()?;
+    let mut dst = ImageSurface::create(Format::ARgb32, pw, ph).ok()?;
+    let dst_stride = dst.stride() as usize;
+    {
+        let mut dst_data = dst.data().ok()?;
+        let ss = SS as usize;
+        for y in 0..(ph as usize) {
+            for x in 0..(pw as usize) {
+                let (mut b, mut g, mut r, mut a) = (0u32, 0u32, 0u32, 0u32);
+                for sy in 0..ss {
+                    let row = (y * ss + sy) * src_stride;
+                    for sx in 0..ss {
+                        let idx = row + (x * ss + sx) * 4;
+                        b += u32::from(src_data[idx]);
+                        g += u32::from(src_data[idx + 1]);
+                        r += u32::from(src_data[idx + 2]);
+                        a += u32::from(src_data[idx + 3]);
+                    }
+                }
+                let out_idx = y * dst_stride + x * 4;
+                dst_data[out_idx] = ((b + 8) >> 4) as u8;
+                dst_data[out_idx + 1] = ((g + 8) >> 4) as u8;
+                dst_data[out_idx + 2] = ((r + 8) >> 4) as u8;
+                dst_data[out_idx + 3] = ((a + 8) >> 4) as u8;
+            }
+        }
+    }
+    dst.mark_dirty();
+    Some(dst)
 }
 
 fn pack_rgba(r: f64, g: f64, b: f64, a: f64) -> u32 {
@@ -337,7 +626,7 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
         }
         QsIconKind::Wifi { strength } => {
             let cx = 12.0;
-            let cy = 19.6;
+            let cy = 19.9;
             let a0 = -134.5_f64.to_radians();
             let a1 = -45.5_f64.to_radians();
 
@@ -345,17 +634,17 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
 
             cr.set_source_rgba(r, g, b, a * if strength >= 75 { 1.0 } else { 0.30 });
             cr.new_path();
-            cr.arc(cx, cy, 14.2, a0, a1);
+            cr.arc(cx, cy, 14.0, a0, a1);
             let _ = cr.stroke();
 
             cr.set_source_rgba(r, g, b, a * if strength >= 50 { 1.0 } else { 0.30 });
             cr.new_path();
-            cr.arc(cx, cy, 9.6, a0, a1);
+            cr.arc(cx, cy, 9.4, a0, a1);
             let _ = cr.stroke();
 
             cr.set_source_rgba(r, g, b, a * if strength >= 25 { 1.0 } else { 0.30 });
             cr.new_path();
-            cr.arc(cx, cy, 5.0, a0, a1);
+            cr.arc(cx, cy, 4.9, a0, a1);
             let _ = cr.stroke();
 
             cr.set_source_rgba(r, g, b, a);
@@ -411,31 +700,31 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
                 let _ = cr.stroke();
             }
         }
-        QsIconKind::SpeakerLow | QsIconKind::SpeakerSmall => {
-            draw_speaker_body(cr);
-            cr.set_line_width(2.2);
+        QsIconKind::SpeakerLow => {
+            draw_speaker_cone(cr, 5.2);
+            cr.set_line_width(2.25);
             cr.new_path();
-            cr.arc(12.0, 12.0, 5.0, -45.0_f64.to_radians(), 45.0_f64.to_radians());
+            cr.arc(13.8, 12.0, 4.7, -42.0_f64.to_radians(), 42.0_f64.to_radians());
             let _ = cr.stroke();
         }
-        QsIconKind::SpeakerHigh => {
-            draw_speaker_body(cr);
+        QsIconKind::SpeakerHigh | QsIconKind::SpeakerSmall => {
+            draw_speaker_cone(cr, 3.6);
             cr.set_line_width(2.2);
             cr.new_path();
-            cr.arc(12.0, 12.0, 5.0, -45.0_f64.to_radians(), 45.0_f64.to_radians());
+            cr.arc(12.2, 12.0, 4.0, -42.0_f64.to_radians(), 42.0_f64.to_radians());
             let _ = cr.stroke();
             cr.new_path();
-            cr.arc(12.0, 12.0, 9.6, -45.0_f64.to_radians(), 45.0_f64.to_radians());
+            cr.arc(12.2, 12.0, 7.8, -45.0_f64.to_radians(), 45.0_f64.to_radians());
             let _ = cr.stroke();
         }
         QsIconKind::SpeakerMuted => {
-            draw_speaker_body(cr);
+            draw_speaker_cone(cr, 3.0);
             cr.set_line_width(2.2);
             cr.new_path();
-            cr.move_to(16.0, 9.0);
-            cr.line_to(21.6, 15.0);
-            cr.move_to(21.6, 9.0);
-            cr.line_to(16.0, 15.0);
+            cr.move_to(15.0, 9.0);
+            cr.line_to(20.6, 15.0);
+            cr.move_to(20.6, 9.0);
+            cr.line_to(15.0, 15.0);
             let _ = cr.stroke();
         }
         QsIconKind::Mic | QsIconKind::MicSmall => {
@@ -489,8 +778,9 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
             }
         }
         QsIconKind::Moon => {
-            let (x1, y1, r1) = (12.0_f64, 12.0_f64, 9.0_f64);
-            let (x2, y2, r2) = (16.84_f64, 7.16_f64, 7.0_f64);
+            // Optically centered crescent so its visual mass sits dead-center inside circular buttons.
+            let (x1, y1, r1) = (13.1_f64, 10.9_f64, 8.9_f64);
+            let (x2, y2, r2) = (17.9_f64, 6.1_f64, 6.9_f64);
             let dx = x2 - x1;
             let dy = y2 - y1;
             let d = (dx * dx + dy * dy).sqrt();
@@ -538,24 +828,22 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
             let _ = cr.stroke();
         }
         QsIconKind::Refresh => {
-            // Symmetrical Lucide `rotate-cw` circular arrow centered at (12, 12), radius 7.0.
-            // Clockwise 290° sweep from 25° around to 315° (-45°), terminating at (16.95, 7.05)
-            // where the crisp 90° arrowhead meets the arc tangent cleanly.
+            // Optically centered Lucide `rotate-cw` circular arrow.
             cr.set_line_width(2.15);
             cr.new_path();
             cr.arc(
                 12.0,
-                12.0,
-                7.0,
+                12.5,
+                6.6,
                 25.0_f64.to_radians(),
                 315.0_f64.to_radians(),
             );
             let _ = cr.stroke();
 
             cr.new_path();
-            cr.move_to(16.95, 3.3);
-            cr.line_to(16.95, 7.05);
-            cr.line_to(13.2, 7.05);
+            cr.move_to(16.65, 4.3);
+            cr.line_to(16.65, 7.83);
+            cr.line_to(13.1, 7.83);
             let _ = cr.stroke();
         }
         QsIconKind::Lock => {
@@ -709,21 +997,84 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
 
             // Tapered bin body
             cr.new_path();
-            cr.move_to(5.8, 6.5);
-            cr.line_to(6.8, 19.2);
-            cr.curve_to(6.9, 20.2, 7.6, 20.8, 8.6, 20.8);
-            cr.line_to(15.4, 20.8);
-            cr.curve_to(16.4, 20.8, 17.1, 20.2, 17.2, 19.2);
-            cr.line_to(18.2, 6.5);
+            cr.move_to(5.4, 6.5);
+            cr.line_to(6.5, 19.2);
+            cr.curve_to(6.6, 20.2, 7.3, 20.8, 8.4, 20.8);
+            cr.line_to(15.6, 20.8);
+            cr.curve_to(16.7, 20.8, 17.4, 20.2, 17.5, 19.2);
+            cr.line_to(18.6, 6.5);
             let _ = cr.stroke();
 
-            // Two inner vertical slats
-            cr.set_line_width(1.85);
+            // Two inner vertical slats with clean spacing at 14px–20px
+            cr.set_line_width(1.8);
             cr.new_path();
-            cr.move_to(10.0, 10.6);
-            cr.line_to(10.3, 16.8);
-            cr.move_to(14.0, 10.6);
-            cr.line_to(13.7, 16.8);
+            cr.move_to(9.8, 10.6);
+            cr.line_to(10.1, 16.8);
+            cr.move_to(14.2, 10.6);
+            cr.line_to(13.9, 16.8);
+            let _ = cr.stroke();
+        }
+        QsIconKind::LogOut => {
+            cr.set_line_width(2.15);
+            // Open door frame on the left
+            cr.new_path();
+            cr.move_to(9.5, 4.0);
+            cr.line_to(6.0, 4.0);
+            cr.arc_negative(6.0, 6.0, 2.0, -PI * 0.5, PI);
+            cr.line_to(4.0, 18.0);
+            cr.arc_negative(6.0, 18.0, 2.0, PI, PI * 0.5);
+            cr.line_to(9.5, 20.0);
+            let _ = cr.stroke();
+
+            // Outgoing horizontal shaft + symmetrical chevron arrowhead
+            cr.new_path();
+            cr.move_to(9.5, 12.0);
+            cr.line_to(19.8, 12.0);
+            let _ = cr.stroke();
+
+            cr.new_path();
+            cr.move_to(15.4, 7.6);
+            cr.line_to(19.8, 12.0);
+            cr.line_to(15.4, 16.4);
+            let _ = cr.stroke();
+        }
+        QsIconKind::AppDrawer => {
+            for &cy in &[5.5_f64, 12.0, 18.5] {
+                for &cx in &[5.5_f64, 12.0, 18.5] {
+                    cr.new_path();
+                    cr.arc(cx, cy, 1.9, 0.0, 2.0 * PI);
+                    let _ = cr.fill();
+                }
+            }
+        }
+        QsIconKind::SettingsGear => {
+            cr.set_line_width(2.35);
+            for i in 0..8 {
+                let ang = f64::from(i) * (PI / 4.0);
+                cr.new_path();
+                cr.move_to(12.0 + ang.cos() * 6.3, 12.0 + ang.sin() * 6.3);
+                cr.line_to(12.0 + ang.cos() * 9.3, 12.0 + ang.sin() * 9.3);
+                let _ = cr.stroke();
+            }
+            cr.set_line_width(2.2);
+            cr.new_path();
+            cr.arc(12.0, 12.0, 6.0, 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+            cr.set_line_width(2.0);
+            cr.new_path();
+            cr.arc(12.0, 12.0, 2.5, 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+        }
+        QsIconKind::Search => {
+            cr.set_line_width(2.3);
+            cr.new_path();
+            cr.arc(10.8, 10.8, 6.5, 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+
+            cr.set_line_width(2.35);
+            cr.new_path();
+            cr.move_to(15.6, 15.6);
+            cr.line_to(20.4, 20.4);
             let _ = cr.stroke();
         }
     }
@@ -747,36 +1098,43 @@ fn draw_bell_body(cr: &cairo::Context) {
     let _ = cr.stroke();
 }
 
-fn draw_speaker_body(cr: &cairo::Context) {
-    cr.set_line_width(2.2);
+/// Crisp solid filled rounded speaker cone spanning `[ox .. ox + 8.4]` × `[4.8 .. 19.2]`.
+fn draw_speaker_cone(cr: &cairo::Context, ox: f64) {
     cr.new_path();
-    cr.move_to(11.0, 5.0);
-    cr.line_to(6.0, 9.0);
-    cr.line_to(2.2, 9.0);
-    cr.line_to(2.2, 15.0);
-    cr.line_to(6.0, 15.0);
-    cr.line_to(11.0, 19.0);
+    // Rear rounded-left rectangle merging smoothly into the flared horn
+    cr.move_to(ox + 1.25, 8.7);
+    cr.line_to(ox + 3.3, 8.7);
+    cr.line_to(ox + 7.2, 5.1);
+    cr.curve_to(ox + 7.85, 4.55, ox + 8.4, 4.95, ox + 8.4, 5.75);
+    cr.line_to(ox + 8.4, 18.25);
+    cr.curve_to(ox + 8.4, 19.05, ox + 7.85, 19.45, ox + 7.2, 18.9);
+    cr.line_to(ox + 3.3, 15.3);
+    cr.line_to(ox + 1.25, 15.3);
+    cr.curve_to(ox + 0.52, 15.3, ox, 14.78, ox, 14.05);
+    cr.line_to(ox, 9.95);
+    cr.curve_to(ox, 9.22, ox + 0.52, 8.7, ox + 1.25, 8.7);
     cr.close_path();
-    let _ = cr.stroke();
+    let _ = cr.fill();
 }
 
 fn draw_mic_body(cr: &cairo::Context) {
-    cr.set_line_width(2.2);
-    rounded_rect(cr, 9.0, 2.0, 6.0, 12.0, 3.0);
+    // Solid rounded capsule stays ultra-crisp at 14px–16px and centered at y = 12.0
+    rounded_rect(cr, 8.8, 2.1, 6.4, 10.6, 3.2);
+    let _ = cr.fill();
+
+    cr.set_line_width(2.15);
+    cr.new_path();
+    cr.move_to(18.4, 10.1);
+    cr.line_to(18.4, 11.1);
+    cr.arc(12.0, 11.1, 6.4, 0.0, PI);
+    cr.line_to(5.6, 10.1);
     let _ = cr.stroke();
 
     cr.new_path();
-    cr.move_to(18.6, 10.2);
-    cr.line_to(18.6, 12.0);
-    cr.arc(12.0, 12.0, 6.6, 0.0, PI);
-    cr.line_to(5.4, 10.2);
-    let _ = cr.stroke();
-
-    cr.new_path();
-    cr.move_to(12.0, 18.6);
-    cr.line_to(12.0, 22.0);
-    cr.move_to(8.2, 22.0);
-    cr.line_to(15.8, 22.0);
+    cr.move_to(12.0, 17.5);
+    cr.line_to(12.0, 21.1);
+    cr.move_to(8.5, 21.1);
+    cr.line_to(15.5, 21.1);
     let _ = cr.stroke();
 }
 
@@ -829,6 +1187,10 @@ mod tests {
             QsIconKind::Close,
             QsIconKind::AlertTriangle,
             QsIconKind::Trash,
+            QsIconKind::LogOut,
+            QsIconKind::AppDrawer,
+            QsIconKind::SettingsGear,
+            QsIconKind::Search,
         ];
 
         for kind in icons {
@@ -860,6 +1222,115 @@ mod tests {
             assert!(
                 aa_px > 4,
                 "Icon {kind:?} lacks smooth anti-aliased edge pixels (aa={aa_px})"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_icons_are_mathematically_centered_and_high_clarity() {
+        let audio_icons = [
+            QsIconKind::SpeakerLow,
+            QsIconKind::SpeakerHigh,
+            QsIconKind::SpeakerSmall,
+            QsIconKind::SpeakerMuted,
+            QsIconKind::Mic,
+            QsIconKind::MicSmall,
+            QsIconKind::MicMuted,
+        ];
+        let size = 24;
+        for kind in audio_icons {
+            let mut surf = render_supersampled_icon(kind, size, size, 1, (1.0, 1.0, 1.0, 1.0))
+                .expect("audio icon must render");
+            let stride = surf.stride() as usize;
+            let data = surf.data().unwrap();
+            let (mut min_x, mut max_x) = (size, 0);
+            let (mut min_y, mut max_y) = (size, 0);
+            let mut opaque_px = 0usize;
+            for y in 0..size {
+                for x in 0..size {
+                    let a = data[(y as usize) * stride + (x as usize) * 4 + 3];
+                    if a >= 48 {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                    if a >= 220 {
+                        opaque_px += 1;
+                    }
+                }
+            }
+            let cx = f64::from(min_x + max_x) * 0.5;
+            let cy = f64::from(min_y + max_y) * 0.5;
+            let target = f64::from(size - 1) * 0.5;
+            assert!(
+                (cx - target).abs() <= 1.0 && (cy - target).abs() <= 1.0,
+                "Audio icon {kind:?} off-center: bbox=({min_x}..={max_x}, {min_y}..={max_y}), center=({cx:.2}, {cy:.2}), target={target:.2}"
+            );
+            assert!(
+                opaque_px >= 24,
+                "Audio icon {kind:?} lacks crisp solid core pixels (opaque={opaque_px})"
+            );
+        }
+    }
+
+    #[test]
+    fn supersampled_circle_badges_center_icons_and_anti_alias_perimeter() {
+        let cases = [
+            (QsIconKind::SpeakerSmall, 28, 16),
+            (QsIconKind::MicSmall, 28, 16),
+            (QsIconKind::Wifi { strength: 100 }, 28, 15),
+            (QsIconKind::Bluetooth, 28, 15),
+            (QsIconKind::Moon, 44, 19),
+            (QsIconKind::Tiling, 44, 19),
+            (QsIconKind::LayoutDwindle, 44, 19),
+            (QsIconKind::Screenshot, 44, 19),
+        ];
+        for (kind, dia, icon_px) in cases {
+            let mut surf = render_supersampled_circle_badge(
+                Some(kind),
+                dia,
+                dia,
+                icon_px,
+                1,
+                (0.04, 0.52, 1.0, 1.0),
+                (1.0, 1.0, 1.0, 0.25),
+                (1.0, 1.0, 1.0, 1.0),
+            )
+            .expect("circle badge must render");
+            let stride = surf.stride() as usize;
+            let data = surf.data().unwrap();
+            let mut perimeter_aa = 0usize;
+            let mut sum_w = 0.0_f64;
+            let mut sum_x = 0.0_f64;
+            let mut sum_y = 0.0_f64;
+            for y in 0..dia {
+                for x in 0..dia {
+                    let off = (y as usize) * stride + (x as usize) * 4;
+                    let (b, g, r, a) = (data[off], data[off + 1], data[off + 2], data[off + 3]);
+                    if a > 10 && a < 245 {
+                        perimeter_aa += 1;
+                    }
+                    // Detect bright white glyph ink inside the solid blue circle (`r > 120`)
+                    if a > 200 && r > 110 && g > 170 && b > 220 {
+                        let w = f64::from(r);
+                        sum_w += w;
+                        sum_x += f64::from(x) * w;
+                        sum_y += f64::from(y) * w;
+                    }
+                }
+            }
+            assert!(
+                perimeter_aa >= (dia as usize),
+                "Circle badge {kind:?} lacks smooth 4x supersampled outer perimeter AA (aa={perimeter_aa})"
+            );
+            assert!(sum_w > 1.0, "Circle badge {kind:?} glyph missing");
+            let cx = sum_x / sum_w;
+            let cy = sum_y / sum_w;
+            let target = f64::from(dia - 1) * 0.5;
+            assert!(
+                (cx - target).abs() <= 1.15 && (cy - target).abs() <= 1.15,
+                "Circle badge {kind:?} optical centroid off-center: ({cx:.2}, {cy:.2}) vs circle center ({target:.2}, {target:.2})"
             );
         }
     }

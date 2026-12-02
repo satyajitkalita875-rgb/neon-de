@@ -42,6 +42,7 @@ enum CompositorAction {
     OpenScreenshotUi,
     ToggleClipboard,
     ToggleDynamicIsland,
+    ToggleSpotlight,
     TakeScreenshot,
     CloseFocused,
     CycleFocus,
@@ -329,6 +330,9 @@ fn handle_keyboard_raw(
                     if sym == Keysym::from(keysyms::KEY_n) || sym == Keysym::from(keysyms::KEY_N) {
                         return FilterResult::Intercept(CompositorAction::ToggleDynamicIsland);
                     }
+                    if sym == Keysym::from(keysyms::KEY_s) || sym == Keysym::from(keysyms::KEY_S) {
+                        return FilterResult::Intercept(CompositorAction::ToggleSpotlight);
+                    }
                     if sym == Keysym::from(keysyms::KEY_j) || sym == Keysym::from(keysyms::KEY_J) {
                         return FilterResult::Intercept(CompositorAction::ToggleSplitOrientation);
                     }
@@ -362,6 +366,10 @@ fn handle_keyboard_raw(
                 && (sym == Keysym::from(keysyms::KEY_q) || sym == Keysym::from(keysyms::KEY_Q))
             {
                 return FilterResult::Intercept(CompositorAction::CloseFocused);
+            }
+
+            if modifiers.alt && !modifiers.ctrl && sym == Keysym::from(keysyms::KEY_space) {
+                return FilterResult::Intercept(CompositorAction::ToggleSpotlight);
             }
 
             if modifiers.alt && sym == Keysym::from(keysyms::KEY_F1) {
@@ -399,6 +407,10 @@ fn handle_keyboard_raw(
             }
             CompositorAction::ToggleDynamicIsland => {
                 state.pending_island_toggle = true;
+                state.needs_redraw = true;
+            }
+            CompositorAction::ToggleSpotlight => {
+                state.pending_spotlight_toggle = true;
                 state.needs_redraw = true;
             }
             CompositorAction::TakeScreenshot => {

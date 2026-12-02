@@ -108,6 +108,7 @@ pub struct WorkspacesPanel {
     stage_fixed: Fixed,
     drag_layer: Fixed,
     is_open: Rc<Cell<bool>>,
+    is_android: Rc<Cell<bool>>,
     is_dragging: Rc<Cell<bool>>,
     anim_gen: Rc<Cell<u64>>,
     preview_gen: Rc<Cell<u64>>,
@@ -284,6 +285,7 @@ impl WorkspacesPanel {
             stage_fixed,
             drag_layer,
             is_open: Rc::new(Cell::new(false)),
+            is_android: Rc::new(Cell::new(false)),
             is_dragging: Rc::new(Cell::new(false)),
             anim_gen: Rc::new(Cell::new(0u64)),
             preview_gen: Rc::new(Cell::new(0u64)),
@@ -445,6 +447,25 @@ impl WorkspacesPanel {
         }
 
         panel
+    }
+
+    /// Switches live between macOS Mission Control (`is_android == false`)
+    /// and Android Material 3 Expressive Recents/Workspaces styling (`is_android == true`).
+    pub fn set_ui_style(&self, is_android: bool) {
+        if self.is_android.get() == is_android {
+            return;
+        }
+        self.is_android.set(is_android);
+        if is_android {
+            self.window.add_css_class("ui-android");
+            self.backdrop_overlay.add_css_class("ui-android");
+            self.desk_tray.add_css_class("ui-android");
+        } else {
+            self.window.remove_css_class("ui-android");
+            self.backdrop_overlay.remove_css_class("ui-android");
+            self.desk_tray.remove_css_class("ui-android");
+        }
+        self.window.queue_draw();
     }
 
     pub fn set_on_before_open<F: Fn() + 'static>(&self, cb: F) {

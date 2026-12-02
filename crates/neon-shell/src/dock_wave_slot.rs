@@ -25,6 +25,7 @@ mod imp {
         pub(super) dot_tx: Cell<f32>,
         pub(super) dot_ty: Cell<f32>,
         pub(super) scale: Cell<f32>,
+        pub(super) wave_disabled: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -147,6 +148,19 @@ impl DockWaveSlot {
         self.imp().dot.borrow().clone()
     }
 
+    /// Enables or disables GPU wave magnification on this slot (used to disable macOS wave
+    /// magnification cleanly when Android Material 3 Expressive dock style is active).
+    pub fn set_wave_disabled(&self, disabled: bool) {
+        let imp = self.imp();
+        if imp.wave_disabled.replace(disabled) != disabled && disabled {
+            self.reset_wave_transform();
+        }
+    }
+
+    pub fn is_wave_disabled(&self) -> bool {
+        self.imp().wave_disabled.get()
+    }
+
     /// Updates the pure GPU snapshot transform and queues a repaint (never a resize) only when
     /// values meaningfully change. Returns `true` if a visual change was queued.
     pub fn set_wave_transform(
@@ -158,6 +172,11 @@ impl DockWaveSlot {
         scale: f32,
     ) -> bool {
         let imp = self.imp();
+        let (tx, ty, dot_tx, dot_ty, scale) = if imp.wave_disabled.get() {
+            (0.0, 0.0, 0.0, 0.0, 1.0)
+        } else {
+            (tx, ty, dot_tx, dot_ty, scale)
+        };
         let changed = (imp.tx.get() - tx).abs() > 0.015
             || (imp.ty.get() - ty).abs() > 0.015
             || (imp.dot_tx.get() - dot_tx).abs() > 0.015

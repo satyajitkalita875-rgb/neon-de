@@ -231,6 +231,15 @@ impl IpcServer {
         } else {
             None
         };
+        let spotlight_frame = if state.pending_spotlight_toggle {
+            state.pending_spotlight_toggle = false;
+            Some(encode_frame(&IpcServerMessage::Event {
+                version: PROTOCOL_VERSION,
+                event: IpcEvent::SpotlightToggleRequested,
+            }))
+        } else {
+            None
+        };
         let drag_frame = state.pending_drag_state.take().map(|active| {
             encode_frame(&IpcServerMessage::Event {
                 version: PROTOCOL_VERSION,
@@ -252,6 +261,7 @@ impl IpcServer {
         if screenshot_ui_frame.is_none()
             && clipboard_frame.is_none()
             && island_frame.is_none()
+            && spotlight_frame.is_none()
             && drag_frame.is_none()
             && context_menu_frame.is_none()
             && self.last_broadcast_snapshot.as_ref() == Some(&snapshot)
@@ -319,6 +329,14 @@ impl IpcServer {
             if !failed
                 && !client.subscriptions.is_empty()
                 && let Some(Ok(bytes)) = &island_frame
+                && client.stream.write_all(bytes).is_err()
+            {
+                failed = true;
+            }
+
+            if !failed
+                && !client.subscriptions.is_empty()
+                && let Some(Ok(bytes)) = &spotlight_frame
                 && client.stream.write_all(bytes).is_err()
             {
                 failed = true;
@@ -840,6 +858,12 @@ fn handle_ipc_request(
                 payload: IpcPayload::Ack,
             }
         }
+        IpcRequest::ToggleSpotlight => {
+            state.pending_spotlight_toggle = true;
+            IpcResult::Ok {
+                payload: IpcPayload::Ack,
+            }
+        }
         IpcRequest::AnimateOverlay { namespace, opening } => {
             state.pending_overlay_anims.push((namespace, opening));
             state.needs_redraw = true;
@@ -1119,6 +1143,7 @@ fn handle_ipc_request(
         }
         IpcRequest::UpdateAppearance {
             theme,
+            ui_style,
             accent_color,
             dock_transparency,
             dock_auto_hide,
@@ -1158,6 +1183,13 @@ fn handle_ipc_request(
                     "auto" => ThemeMode::Auto,
                     _ => ThemeMode::NeonDark,
                 };
+            }
+            if let Some(style) = ui_style {
+                let normalized = neon_config::normalize_ui_style(&style);
+                state.config.appearance.ui_style = normalized.to_string();
+                if normalized == "android" && !state.dynamic_island_glass_regions.is_empty() {
+                    state.dynamic_island_glass_regions.clear();
+                }
             }
             if let Some(hex) = accent_color {
                 state.config.appearance.accent_color = hex;
@@ -1408,24 +1440,31 @@ fn handle_ipc_request(
             }
         }
         IpcRequest::SetDynamicIslandGlass { regions } => {
-            let mapped: Vec<neon_renderer::DynamicIslandGlassRect> = regions
-                .into_iter()
-                .map(|r| neon_renderer::DynamicIslandGlassRect {
-                    x: r.x,
-                    y: r.y,
-                    width: r.width,
-                    height: r.height,
-                    top_radius: r.top_radius,
-                    bottom_radius: r.bottom_radius,
-                    ear_radius: r.ear_radius,
-                    alpha: r.alpha,
-                    tint_rgb: r.tint_rgb,
-                    tint_strength: r.tint_strength,
-                })
-                .collect();
-            if state.dynamic_island_glass_regions != mapped {
-                state.dynamic_island_glass_regions = mapped;
-                state.needs_redraw = true;
+            if neon_config::normalize_ui_style(&state.config.appearance.ui_style) == "android" {
+                if !state.dynamic_island_glass_regions.is_empty() {
+                    state.dynamic_island_glass_regions.clear();
+                    state.needs_redraw = true;
+                }
+            } else {
+                let mapped: Vec<neon_renderer::DynamicIslandGlassRect> = regions
+                    .into_iter()
+                    .map(|r| neon_renderer::DynamicIslandGlassRect {
+                        x: r.x,
+                        y: r.y,
+                        width: r.width,
+                        height: r.height,
+                        top_radius: r.top_radius,
+                        bottom_radius: r.bottom_radius,
+                        ear_radius: r.ear_radius,
+                        alpha: r.alpha,
+                        tint_rgb: r.tint_rgb,
+                        tint_strength: r.tint_strength,
+                    })
+                    .collect();
+                if state.dynamic_island_glass_regions != mapped {
+                    state.dynamic_island_glass_regions = mapped;
+                    state.needs_redraw = true;
+                }
             }
             IpcResult::Ok {
                 payload: IpcPayload::Ack,
@@ -1565,6 +1604,7 @@ fn build_appearance(state: &NeonState) -> AppearanceInfo {
     AppearanceInfo {
         protocol_rev: neon_ipc::APPEARANCE_PROTOCOL_REV,
         theme: theme.into(),
+        ui_style: neon_config::normalize_ui_style(&state.config.appearance.ui_style).into(),
         accent_color: state.config.appearance.accent_color.clone(),
         dock_transparency: state.config.dock.transparency,
         dock_auto_hide: state.config.dock.auto_hide,

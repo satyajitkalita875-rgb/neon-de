@@ -46,7 +46,9 @@ use crate::{
         draw_network_status_icon, draw_workspaces_taskview_icon, format_date_short,
         format_time_only, launch_sibling_binary, network_status_visual,
     },
+    qs_icons::{QsIconKind, QsVectorIcon},
     quick_settings::QuickSettingsPanel,
+    spotlight::{SpotlightOverlay, draw_spotlight_menubar_icon},
     workspaces_panel::WorkspacesPanel,
 };
 
@@ -276,6 +278,14 @@ impl DockLabelPopup {
             self.window.set_visible(false);
         }
     }
+
+    fn set_ui_style(&self, is_android: bool) {
+        if is_android {
+            self.window.add_css_class("ui-android");
+        } else {
+            self.window.remove_css_class("ui-android");
+        }
+    }
 }
 
 /// Transparent top headroom (in logical px) above the Combined Bottom Taskbar so clicked
@@ -285,6 +295,7 @@ const COMBINED_TOP_HEADROOM_PX: i32 = 24;
 
 #[derive(Default)]
 struct DockHideState {
+    is_android: bool,
     combined_mode: bool,
     combined_headroom: i32,
     combined_out_w: i32,
@@ -350,13 +361,19 @@ pub struct Dock {
     power_btn: Button,
     power_icon: Image,
     power_pct_label: Label,
+    spotlight_icon_area: DrawingArea,
     cc_btn: Button,
     cc_icon_area: DrawingArea,
     clock_btn: Button,
     clock_time_label: Label,
     clock_date_label: Label,
     clock_24h: Rc<Cell<bool>>,
+    last_clock_text: Rc<RefCell<(String, String)>>,
     notif_dot: GtkBox,
+    last_bt_tooltip: RefCell<Option<String>>,
+    last_wifi_sig: RefCell<Option<(NetworkIconVisual, String)>>,
+    last_power_sig: RefCell<Option<(bool, &'static str, String, String)>>,
+    last_notif_dot: Cell<bool>,
     show_system_tray: Cell<bool>,
     is_light_theme: Rc<Cell<bool>>,
     last_ws_sig: RefCell<Vec<(usize, bool, usize)>>,
@@ -364,12 +381,17 @@ pub struct Dock {
     pending_tray_menu: Rc<RefCell<Option<PendingTrayMenu>>>,
     tray_tx: TrayActionSender,
     container: GtkBox,
+    android_drawer_btn: Button,
+    android_drawer_icon: QsVectorIcon,
+    android_drawer_sep: Separator,
     pinned_box: GtkBox,
     running_box: GtkBox,
     separator: Separator,
     sep2: Separator,
     settings_btn: Button,
+    grid_btn: Button,
     grid_icon_area: DrawingArea,
+    is_android: Cell<bool>,
     all_apps: Rc<RefCell<Vec<DesktopApp>>>,
     last_windows: RefCell<Vec<DockWindowSig>>,
     running_entries: RefCell<Vec<RunningDockEntry>>,
@@ -408,6 +430,7 @@ impl Dock {
         quick_settings: QuickSettingsPanel,
         notification_center: NotificationCenterPanel,
         workspaces_panel: WorkspacesPanel,
+        spotlight: SpotlightOverlay,
         context_menu: ContextMenuOverlay,
         dock_preview: DockPreviewPopup,
     ) -> Self {
@@ -477,6 +500,27 @@ impl Dock {
         container.set_overflow(gtk4::Overflow::Visible);
         container.set_halign(Align::Center);
         container.set_valign(Align::Center);
+
+        // Android Pixel Tablet-style App Drawer squircle button (left side of taskbar capsule,
+        // visible strictly in Android Material 3 Expressive mode).
+        let android_drawer_icon = QsVectorIcon::new(QsIconKind::AppDrawer, 20);
+        let android_drawer_btn = Button::new();
+        android_drawer_btn.add_css_class("neon-android-dock-drawer-btn");
+        android_drawer_btn.set_halign(Align::Center);
+        android_drawer_btn.set_valign(Align::Center);
+        android_drawer_btn.set_overflow(gtk4::Overflow::Visible);
+        android_drawer_btn.set_has_tooltip(false);
+        android_drawer_btn.set_child(Some(android_drawer_icon.widget()));
+        android_drawer_btn.set_visible(false);
+        container.append(&android_drawer_btn);
+
+        let android_drawer_sep = Separator::new(Orientation::Vertical);
+        android_drawer_sep.add_css_class("neon-dock-separator");
+        android_drawer_sep.add_css_class("neon-android-dock-sep");
+        android_drawer_sep.set_halign(Align::Center);
+        android_drawer_sep.set_valign(Align::Center);
+        android_drawer_sep.set_visible(false);
+        container.append(&android_drawer_sep);
 
         let pinned_box = GtkBox::new(Orientation::Horizontal, 4);
         pinned_box.set_overflow(gtk4::Overflow::Visible);
@@ -689,6 +733,37 @@ impl Dock {
             power_btn.connect_clicked(move |_| qs.toggle());
         }
 
+        let spotlight_icon_area = DrawingArea::new();
+        spotlight_icon_area.set_content_width(16);
+        spotlight_icon_area.set_content_height(15);
+        spotlight_icon_area.set_valign(Align::Center);
+        {
+            let light_flag = Rc::clone(&is_light_theme);
+            let drawer_flag = Rc::clone(&drawer_bg_hidden_flag);
+            spotlight_icon_area.set_draw_func(move |_, cr, w, h| {
+                draw_spotlight_menubar_icon(cr, w, h, light_flag.get(), drawer_flag.get());
+            });
+        }
+        let spotlight_btn = Button::new();
+        spotlight_btn.add_css_class("neon-tray-btn");
+        spotlight_btn.add_css_class("neon-status-icon-btn");
+        spotlight_btn.set_child(Some(&spotlight_icon_area));
+        spotlight_btn.set_tooltip_text(Some("Spotlight Search (Alt+Space)"));
+        {
+            let sl_btn_c = spotlight_btn.clone();
+            spotlight.add_on_state_change(move |open| {
+                if open {
+                    sl_btn_c.add_css_class("active");
+                } else {
+                    sl_btn_c.remove_css_class("active");
+                }
+            });
+        }
+        {
+            let sl = spotlight;
+            spotlight_btn.connect_clicked(move |_| sl.toggle());
+        }
+
         let cc_icon_area = DrawingArea::new();
         cc_icon_area.set_content_width(18);
         cc_icon_area.set_content_height(15);
@@ -737,12 +812,19 @@ impl Dock {
         clock_stack.set_valign(Align::Center);
         clock_stack.set_halign(Align::End);
 
-        let clock_time_label = Label::new(Some(&format_time_only(clock_24h.get())));
+        let init_time_str = format_time_only(clock_24h.get());
+        let init_date_str = format_date_short();
+        let last_clock_text = Rc::new(RefCell::new((
+            init_time_str.clone(),
+            init_date_str.clone(),
+        )));
+
+        let clock_time_label = Label::new(Some(&init_time_str));
         clock_time_label.add_css_class("neon-taskbar-clock-time");
         clock_time_label.set_halign(Align::End);
         clock_time_label.set_xalign(1.0);
 
-        let clock_date_label = Label::new(Some(&format_date_short()));
+        let clock_date_label = Label::new(Some(&init_date_str));
         clock_date_label.add_css_class("neon-taskbar-clock-date");
         clock_date_label.set_halign(Align::End);
         clock_date_label.set_xalign(1.0);
@@ -787,11 +869,21 @@ impl Dock {
             let time_clone = clock_time_label.clone();
             let date_clone = clock_date_label.clone();
             let clock_24h_c = Rc::clone(&clock_24h);
+            let last_clk_c = Rc::clone(&last_clock_text);
             let st_clk = Rc::clone(&hide_state);
             glib::timeout_add_local(Duration::from_secs(1), move || {
                 if st_clk.borrow().combined_mode {
-                    time_clone.set_text(&format_time_only(clock_24h_c.get()));
-                    date_clone.set_text(&format_date_short());
+                    let next_time = format_time_only(clock_24h_c.get());
+                    let next_date = format_date_short();
+                    let mut prev = last_clk_c.borrow_mut();
+                    if prev.0 != next_time {
+                        time_clone.set_text(&next_time);
+                        prev.0 = next_time;
+                    }
+                    if prev.1 != next_date {
+                        date_clone.set_text(&next_date);
+                        prev.1 = next_date;
+                    }
                 }
                 glib::ControlFlow::Continue
             });
@@ -803,6 +895,7 @@ impl Dock {
         right_zone.append(&bt_btn);
         right_zone.append(&wifi_btn);
         right_zone.append(&power_btn);
+        right_zone.append(&spotlight_btn);
         right_zone.append(&cc_btn);
         right_zone.append(&clock_btn);
 
@@ -912,6 +1005,40 @@ impl Dock {
             grid_btn.add_controller(hover_ctrl);
         }
         container.append(&grid_btn);
+
+        // Wire Android App Drawer button click + hover label (same Overview/App Drawer action).
+        {
+            let ipc_ad = ipc.clone();
+            let lbl_ad = dock_label.clone();
+            android_drawer_btn.connect_clicked(move |_| {
+                lbl_ad.hide_immediate();
+                ipc_ad.send(IpcRequest::ToggleOverview);
+            });
+        }
+        {
+            let hover_ctrl = EventControllerMotion::new();
+            let lbl_in = dock_label.clone();
+            let cm_h = context_menu.clone();
+            let cont_h = container.clone();
+            let tb_h = taskbar_box.clone();
+            let btn_h = android_drawer_btn.clone();
+            let st_h = Rc::clone(&hide_state);
+            hover_ctrl.connect_enter(move |_, _, _| {
+                lbl_in.schedule_show(
+                    "All Apps".into(),
+                    Rc::clone(&st_h),
+                    cm_h.clone(),
+                    cont_h.clone(),
+                    tb_h.clone(),
+                    btn_h.clone(),
+                );
+            });
+            let lbl_out = dock_label.clone();
+            hover_ctrl.connect_leave(move |_| {
+                lbl_out.hide_immediate();
+            });
+            android_drawer_btn.add_controller(hover_ctrl);
+        }
 
         // macOS Gaussian parabolic wave magnification attached directly to `window` in Capture
         // phase (unaffected by `wrapper`'s `.dock-hidden` slide-in transform and spanning right
@@ -1156,13 +1283,19 @@ impl Dock {
             power_btn,
             power_icon,
             power_pct_label,
+            spotlight_icon_area,
             cc_btn,
             cc_icon_area,
             clock_btn,
             clock_time_label,
             clock_date_label,
             clock_24h,
+            last_clock_text,
             notif_dot,
+            last_bt_tooltip: RefCell::new(None),
+            last_wifi_sig: RefCell::new(None),
+            last_power_sig: RefCell::new(None),
+            last_notif_dot: Cell::new(false),
             show_system_tray: Cell::new(true),
             is_light_theme,
             last_ws_sig: RefCell::new(Vec::new()),
@@ -1170,12 +1303,17 @@ impl Dock {
             pending_tray_menu: Rc::new(RefCell::new(None)),
             tray_tx,
             container,
+            android_drawer_btn,
+            android_drawer_icon,
+            android_drawer_sep,
             pinned_box,
             running_box,
             separator,
             sep2,
             settings_btn,
+            grid_btn,
             grid_icon_area,
+            is_android: Cell::new(false),
             all_apps,
             last_windows: RefCell::new(Vec::new()),
             running_entries: RefCell::new(Vec::new()),
@@ -1206,6 +1344,54 @@ impl Dock {
         dock
     }
 
+    /// Switches Dock & Combined Bottom Taskbar live between macOS Liquid Glass and
+    /// Android 16 / Material 3 Expressive Pixel-style taskbar with zero restart.
+    pub fn set_ui_style(&self, is_android: bool) {
+        let changed = self.is_android.replace(is_android) != is_android;
+        self.hide_state.borrow_mut().is_android = is_android;
+
+        if is_android {
+            self.window.add_css_class("ui-android");
+            self.wrapper.add_css_class("ui-android");
+            self.taskbar_box.add_css_class("ui-android");
+            self.container.add_css_class("ui-android");
+            self.container.remove_css_class("dock-magnify");
+        } else {
+            self.window.remove_css_class("ui-android");
+            self.wrapper.remove_css_class("ui-android");
+            self.taskbar_box.remove_css_class("ui-android");
+            self.container.remove_css_class("ui-android");
+            if self.last_magnification.get() {
+                self.container.add_css_class("dock-magnify");
+            }
+        }
+        self.dock_label.set_ui_style(is_android);
+        self.dock_preview.set_ui_style(is_android);
+
+        // Android Pixel taskbar places an App Drawer squircle button on the left of the capsule
+        // and hides the macOS right-side grid icon so there is never a duplicate drawer button.
+        self.android_drawer_btn.set_visible(is_android);
+        self.android_drawer_sep.set_visible(is_android);
+        self.grid_btn.set_visible(!is_android);
+        self.android_drawer_icon.widget().queue_draw();
+
+        // Disable macOS wave magnification slots cleanly in Android mode, restore in macOS mode.
+        sync_dock_wave_slots_disabled(&self.container, is_android);
+        if is_android {
+            invalidate_dock_wave(&self.wave_state, &self.container);
+        } else if changed {
+            self.wave_state.borrow_mut().dirty = true;
+        }
+
+        if changed {
+            if !self.hide_state.borrow().combined_mode {
+                self.window.set_default_size(1, 1);
+            }
+            self.window.queue_resize();
+            self.window.queue_draw();
+        }
+    }
+
     fn rebuild_pinned_buttons(&self, favorites: &[DesktopApp], icon_size: i32) {
         invalidate_dock_wave(&self.wave_state, &self.container);
         self.dock_label.hide_immediate();
@@ -1222,6 +1408,7 @@ impl Dock {
                 false,
                 icon_size,
             );
+            set_dock_button_wave_disabled(&btn, self.is_android.get());
             let app_clone = fav.clone();
             let ipc_fav = self.ipc.clone();
             let cm_fav = self.context_menu.clone();
@@ -1349,6 +1536,7 @@ impl Dock {
         self.container.set_orientation(orient);
         self.pinned_box.set_orientation(orient);
         self.running_box.set_orientation(orient);
+        self.android_drawer_sep.set_orientation(sep_orient);
         self.separator.set_orientation(sep_orient);
         self.sep2.set_orientation(sep_orient);
 
@@ -1506,8 +1694,10 @@ impl Dock {
             self.taskbar_box.remove_css_class("drawer-open");
         }
         self.cc_icon_area.queue_draw();
+        self.spotlight_icon_area.queue_draw();
         self.ws_icon_area.queue_draw();
         self.grid_icon_area.queue_draw();
+        self.android_drawer_icon.widget().queue_draw();
         self.wifi_icon_area.queue_draw();
         self.bt_icon_area.queue_draw();
     }
@@ -1564,8 +1754,10 @@ impl Dock {
             self.is_light_theme.set(light);
             clear_icon_cache();
             self.cc_icon_area.queue_draw();
+            self.spotlight_icon_area.queue_draw();
             self.ws_icon_area.queue_draw();
             self.grid_icon_area.queue_draw();
+            self.android_drawer_icon.widget().queue_draw();
             self.wifi_icon_area.queue_draw();
             self.bt_icon_area.queue_draw();
         }
@@ -1674,9 +1866,11 @@ impl Dock {
             self.clock_btn.set_visible(snapshot.appearance.show_clock);
             if self.clock_24h.get() != snapshot.appearance.clock_24h {
                 self.clock_24h.set(snapshot.appearance.clock_24h);
-                self.clock_time_label
-                    .set_text(&format_time_only(snapshot.appearance.clock_24h));
-                self.clock_date_label.set_text(&format_date_short());
+                let next_time = format_time_only(snapshot.appearance.clock_24h);
+                let next_date = format_date_short();
+                self.clock_time_label.set_text(&next_time);
+                self.clock_date_label.set_text(&next_date);
+                *self.last_clock_text.borrow_mut() = (next_time, next_date);
             }
             self.workspaces_box
                 .set_visible(snapshot.appearance.show_workspaces);
@@ -1736,7 +1930,7 @@ impl Dock {
         if self.last_magnification.get() != desired_mag {
             self.last_magnification.set(desired_mag);
             self.hide_state.borrow_mut().magnification = desired_mag;
-            if desired_mag {
+            if is_wave_magnification_active(desired_mag, self.is_android.get()) {
                 self.container.add_css_class("dock-magnify");
             } else {
                 self.container.remove_css_class("dock-magnify");
@@ -1958,6 +2152,7 @@ impl Dock {
                 win.focused,
                 icon_px,
             );
+            set_dock_button_wave_disabled(&btn, self.is_android.get());
             // Rich live window preview card replaces plain text tooltip on running icons.
             btn.set_has_tooltip(false);
             if win.minimized {
@@ -2147,47 +2342,78 @@ impl Dock {
 
     /// Updates active Wi-Fi/Bluetooth icons, battery status, and unread notification dot inside Combined Bottom Taskbar mode.
     pub fn update_system(&self, sys: &SystemSnapshot, unread_notifications: usize) {
-        if let Some((_, tooltip)) = bluetooth_status_icon_info(&sys.bluetooth) {
-            self.bt_btn.set_tooltip_text(Some(&tooltip));
-            self.bt_btn.set_visible(true);
-            self.bt_icon_area.queue_draw();
-        } else {
-            self.bt_btn.set_visible(false);
-        }
-
-        if let Some((vis, tooltip)) = network_status_visual(&sys.network) {
-            let changed = self.wifi_visual.get() != vis;
-            self.wifi_visual.set(vis);
-            self.wifi_btn.set_tooltip_text(Some(&tooltip));
-            self.wifi_btn.set_visible(true);
-            if changed {
-                self.wifi_icon_area.queue_draw();
+        let next_bt = bluetooth_status_icon_info(&sys.bluetooth).map(|(_, tip)| tip);
+        if *self.last_bt_tooltip.borrow() != next_bt {
+            match &next_bt {
+                Some(tooltip) => {
+                    self.bt_btn.set_tooltip_text(Some(tooltip));
+                    self.bt_btn.set_visible(true);
+                    self.bt_icon_area.queue_draw();
+                }
+                None => {
+                    self.bt_btn.set_visible(false);
+                }
             }
-        } else {
-            self.wifi_btn.set_visible(false);
+            *self.last_bt_tooltip.borrow_mut() = next_bt;
         }
 
-        if sys.power.has_battery {
+        let next_wifi = network_status_visual(&sys.network);
+        if *self.last_wifi_sig.borrow() != next_wifi {
+            match &next_wifi {
+                Some((vis, tooltip)) => {
+                    let vis_changed = self.wifi_visual.get() != *vis;
+                    self.wifi_visual.set(*vis);
+                    self.wifi_btn.set_tooltip_text(Some(tooltip));
+                    self.wifi_btn.set_visible(true);
+                    if vis_changed {
+                        self.wifi_icon_area.queue_draw();
+                    }
+                }
+                None => {
+                    self.wifi_btn.set_visible(false);
+                }
+            }
+            *self.last_wifi_sig.borrow_mut() = next_wifi;
+        }
+
+        let next_power = if sys.power.has_battery {
             let pct = sys.power.battery_percentage.round() as u32;
             let charging = matches!(
                 sys.power.battery_state,
                 BatteryState::Charging | BatteryState::PendingCharge
             );
             let bat_icon = battery_icon_name(pct, charging);
-            self.power_icon.set_icon_name(Some(bat_icon));
-            self.power_pct_label.set_text(&format!("{pct}%"));
-            self.power_pct_label.set_visible(true);
-            self.power_btn.set_tooltip_text(Some(&format!(
+            let pct_text = format!("{pct}%");
+            let tooltip = format!(
                 "Battery: {pct}% ({}) · Profile: {}",
                 sys.power.battery_state.label(),
                 sys.power.active_profile.as_deref().unwrap_or("default")
-            )));
+            );
+            (true, bat_icon, pct_text, tooltip)
         } else {
-            self.power_icon.set_icon_name(Some("ac-adapter-symbolic"));
-            self.power_pct_label.set_visible(false);
-            self.power_btn.set_tooltip_text(Some("AC Power"));
+            (
+                false,
+                "ac-adapter-symbolic",
+                String::new(),
+                "AC Power".to_string(),
+            )
+        };
+        if self.last_power_sig.borrow().as_ref() != Some(&next_power) {
+            self.power_icon.set_icon_name(Some(next_power.1));
+            if next_power.0 {
+                self.power_pct_label.set_text(&next_power.2);
+                self.power_pct_label.set_visible(true);
+            } else {
+                self.power_pct_label.set_visible(false);
+            }
+            self.power_btn.set_tooltip_text(Some(&next_power.3));
+            *self.last_power_sig.borrow_mut() = Some(next_power);
         }
-        self.notif_dot.set_visible(unread_notifications > 0);
+
+        let has_unread = unread_notifications > 0;
+        if self.last_notif_dot.replace(has_unread) != has_unread {
+            self.notif_dot.set_visible(has_unread);
+        }
     }
 
     /// Updates the live System Tray (`StatusNotifierItem`) icons inside Combined Bottom Taskbar mode.
@@ -2995,6 +3221,24 @@ fn collect_dock_item_buttons(container: &GtkBox) -> Vec<Button> {
     out
 }
 
+/// macOS Gaussian wave magnification is strictly disabled in Android Material 3 Expressive mode
+/// (where icons use crisp M3 spring scale + active pill indicators instead).
+pub(crate) fn is_wave_magnification_active(user_magnification: bool, is_android: bool) -> bool {
+    user_magnification && !is_android
+}
+
+fn set_dock_button_wave_disabled(btn: &Button, disabled: bool) {
+    if let Some(slot) = btn.child().and_then(|c| c.downcast::<DockWaveSlot>().ok()) {
+        slot.set_wave_disabled(disabled);
+    }
+}
+
+fn sync_dock_wave_slots_disabled(container: &GtkBox, disabled: bool) {
+    for btn in collect_dock_item_buttons(container) {
+        set_dock_button_wave_disabled(&btn, disabled);
+    }
+}
+
 fn clear_dock_wave(
     wave: &Rc<RefCell<DockWaveState>>,
     container: &GtkBox,
@@ -3082,7 +3326,7 @@ fn update_dock_wave_from_window(
         let st = hide_state.borrow();
         let vertical = !st.combined_mode && (st.position == "left" || st.position == "right");
         (
-            st.magnification,
+            is_wave_magnification_active(st.magnification, st.is_android),
             st.combined_mode,
             st.position.clone(),
             vertical,
@@ -3387,7 +3631,7 @@ fn ensure_wave_tick_running(
             let st = hide_c.borrow();
             let vertical = !st.combined_mode && (st.position == "left" || st.position == "right");
             (
-                st.magnification,
+                is_wave_magnification_active(st.magnification, st.is_android),
                 st.magnification_scale,
                 st.combined_mode,
                 st.combined_headroom,
@@ -3504,7 +3748,11 @@ fn update_dock_wave(
     let (mag, vertical, icon_size) = {
         let st = hide_state.borrow();
         let vertical = !st.combined_mode && (st.position == "left" || st.position == "right");
-        (st.magnification, vertical, st.icon_size)
+        (
+            is_wave_magnification_active(st.magnification, st.is_android),
+            vertical,
+            st.icon_size,
+        )
     };
     if !mag {
         clear_dock_wave(wave, container, hide_state);
@@ -3830,5 +4078,15 @@ mod tests {
             compute_dock_workspace_overlap(&snap, "bottom", 68, 560, 1360, 1920, 1080 - 68),
             (true, true)
         );
+    }
+
+    #[test]
+    fn android_dock_mode_disables_wave_magnification_and_preserves_macos_wave() {
+        // Android Pixel taskbar style disables macOS wave magnification unconditionally.
+        assert!(!is_wave_magnification_active(true, true));
+        assert!(!is_wave_magnification_active(false, true));
+        // macOS Liquid Glass dock respects user magnification toggle.
+        assert!(is_wave_magnification_active(true, false));
+        assert!(!is_wave_magnification_active(false, false));
     }
 }

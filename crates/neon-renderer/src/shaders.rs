@@ -240,16 +240,16 @@ void main() {
 
     // 1. Close button (red) + × glyph on hover
     float d_close = length(pos - c_close) - btn_r;
-    float m_close = 1.0 - smoothstep(-0.75, 0.75, d_close);
+    float m_close = 1.0 - smoothstep(-0.55, 0.55, d_close);
     if (m_close > 0.001) {
         vec3 bcol = col_close;
-        float rim = smoothstep(-1.2, -0.2, d_close);
-        bcol *= (1.0 - rim * 0.16);
+        float rim = smoothstep(-1.05, -0.20, d_close);
+        bcol *= (1.0 - rim * 0.14);
         if (u_hover_controls > 0.5) {
             vec2 lp = pos - c_close;
-            float g1 = sd_segment(lp, vec2(-2.6, -2.6), vec2(2.6, 2.6)) - 0.65;
-            float g2 = sd_segment(lp, vec2(-2.6,  2.6), vec2(2.6, -2.6)) - 0.65;
-            float gm = 1.0 - smoothstep(-0.65, 0.65, min(g1, g2));
+            float g1 = sd_segment(lp, vec2(-2.6, -2.6), vec2(2.6, 2.6)) - 0.62;
+            float g2 = sd_segment(lp, vec2(-2.6,  2.6), vec2(2.6, -2.6)) - 0.62;
+            float gm = 1.0 - smoothstep(-0.50, 0.50, min(g1, g2));
             bcol = mix(bcol, vec3(0.30, 0.03, 0.03), gm * 0.85);
         }
         rgb = mix(rgb, bcol, m_close);
@@ -257,15 +257,15 @@ void main() {
 
     // 2. Minimize button (yellow) + − glyph on hover
     float d_min = length(pos - c_min) - btn_r;
-    float m_min = 1.0 - smoothstep(-0.75, 0.75, d_min);
+    float m_min = 1.0 - smoothstep(-0.55, 0.55, d_min);
     if (m_min > 0.001) {
         vec3 bcol = col_min;
-        float rim = smoothstep(-1.2, -0.2, d_min);
-        bcol *= (1.0 - rim * 0.16);
+        float rim = smoothstep(-1.05, -0.20, d_min);
+        bcol *= (1.0 - rim * 0.14);
         if (u_hover_controls > 0.5) {
             vec2 lp = pos - c_min;
-            float g = sd_segment(lp, vec2(-3.0, 0.0), vec2(3.0, 0.0)) - 0.68;
-            float gm = 1.0 - smoothstep(-0.65, 0.65, g);
+            float g = sd_segment(lp, vec2(-3.0, 0.0), vec2(3.0, 0.0)) - 0.64;
+            float gm = 1.0 - smoothstep(-0.50, 0.50, g);
             bcol = mix(bcol, vec3(0.38, 0.22, 0.01), gm * 0.85);
         }
         rgb = mix(rgb, bcol, m_min);
@@ -273,16 +273,16 @@ void main() {
 
     // 3. Maximize button (green) + + glyph on hover
     float d_max = length(pos - c_max) - btn_r;
-    float m_max = 1.0 - smoothstep(-0.75, 0.75, d_max);
+    float m_max = 1.0 - smoothstep(-0.55, 0.55, d_max);
     if (m_max > 0.001) {
         vec3 bcol = col_max;
-        float rim = smoothstep(-1.2, -0.2, d_max);
-        bcol *= (1.0 - rim * 0.16);
+        float rim = smoothstep(-1.05, -0.20, d_max);
+        bcol *= (1.0 - rim * 0.14);
         if (u_hover_controls > 0.5) {
             vec2 lp = pos - c_max;
-            float g1 = sd_segment(lp, vec2(-2.9, 0.0), vec2(2.9, 0.0)) - 0.65;
-            float g2 = sd_segment(lp, vec2(0.0, -2.9), vec2(0.0, 2.9)) - 0.65;
-            float gm = 1.0 - smoothstep(-0.65, 0.65, min(g1, g2));
+            float g1 = sd_segment(lp, vec2(-2.9, 0.0), vec2(2.9, 0.0)) - 0.62;
+            float g2 = sd_segment(lp, vec2(0.0, -2.9), vec2(0.0, 2.9)) - 0.62;
+            float gm = 1.0 - smoothstep(-0.50, 0.50, min(g1, g2));
             bcol = mix(bcol, vec3(0.03, 0.28, 0.06), gm * 0.85);
         }
         rgb = mix(rgb, bcol, m_max);

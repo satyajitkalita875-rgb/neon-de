@@ -192,6 +192,17 @@ impl DockPreviewPopup {
         self.on_state_listeners.borrow_mut().push(Box::new(cb));
     }
 
+    /// Switches live Dock Hover Preview styling between macOS Liquid Glass and Android Material 3 Expressive.
+    pub fn set_ui_style(&self, is_android: bool) {
+        if is_android {
+            self.window.add_css_class("ui-android");
+            self.card_strip.add_css_class("ui-android");
+        } else {
+            self.window.remove_css_class("ui-android");
+            self.card_strip.remove_css_class("ui-android");
+        }
+    }
+
     fn notify_state(&self, open: bool) {
         for cb in self.on_state_listeners.borrow().iter() {
             cb(open);

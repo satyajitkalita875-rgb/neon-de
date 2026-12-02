@@ -614,13 +614,13 @@ pub fn list_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "toggle_shell_ui",
-            "Opens or toggles native NEON DE shell overlays: app_drawer, screenshot_ui, clipboard, or dynamic_island.",
+            "Opens or toggles native NEON DE shell overlays: app_drawer, screenshot_ui, clipboard, dynamic_island, or spotlight.",
             json!({
                 "type": "object",
                 "properties": {
                     "surface": {
                         "type": "string",
-                        "enum": ["app_drawer", "screenshot_ui", "clipboard", "dynamic_island"],
+                        "enum": ["app_drawer", "screenshot_ui", "clipboard", "dynamic_island", "spotlight"],
                         "description": "Shell UI surface to toggle or open"
                     }
                 },
@@ -1930,9 +1930,26 @@ fn handle_toggle_shell_ui(args: &Value, bridge: &NeonBridge) -> Result<Value, St
         "dynamic_island" => {
             bridge.request(IpcRequest::ToggleDynamicIsland)?;
         }
+        "spotlight" => {
+            if bridge.request(IpcRequest::ToggleSpotlight).is_err() {
+                // Fallback directly to live neon-shell Spotlight control socket when running against
+                // a pre-restart compositor instance.
+                let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| {
+                        std::path::PathBuf::from(format!("/run/user/{}", neon_ipc::current_uid()))
+                    });
+                let sock = runtime_dir.join("neon-de").join("spotlight.sock");
+                let mut stream = std::os::unix::net::UnixStream::connect(&sock)
+                    .map_err(|e| format!("failed to toggle spotlight via {}: {e}", sock.display()))?;
+                use std::io::Write;
+                writeln!(stream, "toggle")
+                    .map_err(|e| format!("failed writing spotlight toggle: {e}"))?;
+            }
+        }
         other => {
             return Err(format!(
-                "invalid surface '{other}' (expected app_drawer, screenshot_ui, clipboard, or dynamic_island)"
+                "invalid surface '{other}' (expected app_drawer, screenshot_ui, clipboard, dynamic_island, or spotlight)"
             ));
         }
     }

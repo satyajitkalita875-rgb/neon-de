@@ -382,6 +382,8 @@ fn render_frame(
         corner_radius: state.effects.config.corner_radius,
         animations_enabled: state.effects.config.enabled && !state.effects.config.reduced_motion,
         speed_scale: state.effects.config.speed_scale as f32,
+        android_opaque_chrome: neon_config::normalize_ui_style(&state.config.appearance.ui_style)
+            == "android",
     };
     neon_renderer.set_motion_config(blur.animations_enabled, blur.speed_scale);
     neon_renderer.set_dynamic_island_glass(&state.dynamic_island_glass_regions);

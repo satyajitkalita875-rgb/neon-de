@@ -440,16 +440,16 @@ pub fn draw_notch_backdrop(
         }
     };
 
-    // 1. Continuous 22-step Gaussian ambient drop shadow (zero Mach banding or stepped rings!).
+    // 1. Continuous 10-step calibrated Gaussian ambient drop shadow (smooth & >2x faster Cairo fills).
     let exp_t = expanded_alpha.clamp(0.0, 1.0);
     let shadow_scale = 0.42 + 0.58 * exp_t;
-    const SHADOW_STEPS: usize = 22;
+    const SHADOW_STEPS: usize = 10;
     for i in (1..=SHADOW_STEPS).rev() {
         let t = (i as f64) / (SHADOW_STEPS as f64);
         let spread = (0.8 + 22.0 * t * t) * shadow_scale;
         let dy = (0.8 + 8.5 * t) * shadow_scale;
         let gauss = (-2.65 * t * t).exp();
-        let alpha = 0.0155 * gauss * shadow_scale;
+        let alpha = 0.034 * gauss * shadow_scale;
         if alpha > 0.001 {
             trace_closed(
                 cr,
@@ -1638,11 +1638,11 @@ pub fn draw_dock_pill_backdrop(
     let y = pad_top;
     let r = (h * 0.5).clamp(12.0, 20.0);
 
-    for i in (1..=14).rev() {
-        let t = f64::from(i) / 14.0;
+    for i in (1..=8).rev() {
+        let t = f64::from(i) / 8.0;
         let spread = 0.8 + 14.0 * t * t;
         let dy = 0.8 + 5.5 * t;
-        let alpha = 0.016 * (-2.5 * t * t).exp();
+        let alpha = 0.028 * (-2.5 * t * t).exp();
         rounded_rect_path(
             cr,
             x - spread * 0.5,

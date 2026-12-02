@@ -35,6 +35,7 @@ use crate::{
     ipc_bridge::IpcCommandSender,
     notification_center::NotificationCenterPanel,
     quick_settings::QuickSettingsPanel,
+    spotlight::{SpotlightOverlay, draw_spotlight_menubar_icon},
     workspaces_panel::WorkspacesPanel,
 };
 
@@ -90,9 +91,15 @@ pub struct TopPanel {
     sensor_strip: GtkBox,
     last_sensor_width: Cell<i32>,
     bar: CenterBox,
+    left_box: GtkBox,
+    right_box: GtkBox,
+    status_cluster: GtkBox,
     activities_btn: Button,
     ws_icon_area: DrawingArea,
     workspaces_box: GtkBox,
+    android_notifs_btn: Button,
+    android_notif_dots: [GtkBox; 3],
+    android_notif_pill: Label,
     rec_btn: Button,
     rec_label: Label,
     on_stop_recording: StopRecordingCallback,
@@ -109,14 +116,22 @@ pub struct TopPanel {
     power_btn: Button,
     power_icon: Image,
     power_pct_label: Label,
+    spotlight_btn: Button,
+    spotlight_icon_area: DrawingArea,
     cc_btn: Button,
     cc_icon_area: DrawingArea,
     show_system_tray: Cell<bool>,
+    show_workspaces: Cell<bool>,
+    unread_notifications: Cell<usize>,
+    is_android: Rc<Cell<bool>>,
     is_light_theme: Rc<Cell<bool>>,
     drawer_bg_hidden: Rc<Cell<bool>>,
     last_layer_elevated: Cell<bool>,
     notif_dot: GtkBox,
     last_ws_sig: RefCell<Vec<(usize, bool, usize)>>,
+    last_bt_tooltip: RefCell<Option<String>>,
+    last_wifi_tooltip: RefCell<Option<String>>,
+    last_power_sig: RefCell<Option<(&'static str, Option<u32>, String)>>,
     tray_items: RefCell<Vec<TrayItem>>,
     pending_tray_menu: Rc<RefCell<Option<PendingTrayMenu>>>,
     hide_state: Rc<RefCell<PanelHideState>>,
@@ -126,6 +141,7 @@ pub struct TopPanel {
 }
 
 impl TopPanel {
+    #[allow(clippy::too_many_arguments)]
     pub fn build(
         app: &Application,
         ipc: IpcCommandSender,
@@ -133,6 +149,7 @@ impl TopPanel {
         quick_settings: QuickSettingsPanel,
         notification_center: NotificationCenterPanel,
         workspaces_panel: WorkspacesPanel,
+        spotlight: SpotlightOverlay,
         context_menu: ContextMenuOverlay,
     ) -> Self {
         let window = ApplicationWindow::builder()
@@ -197,6 +214,7 @@ impl TopPanel {
         let left_box = GtkBox::new(Orientation::Horizontal, 8);
         left_box.set_valign(Align::Center);
 
+        let is_android = Rc::new(Cell::new(false));
         let is_light_theme = Rc::new(Cell::new(false));
         let drawer_bg_hidden = Rc::new(Cell::new(false));
 
@@ -247,6 +265,38 @@ impl TopPanel {
         let workspaces_box = GtkBox::new(Orientation::Horizontal, 4);
         workspaces_box.set_valign(Align::Center);
 
+        // Android Status Bar compact notification dots + unread count pill (hidden in macOS mode)
+        let android_notifs_box = GtkBox::new(Orientation::Horizontal, 4);
+        android_notifs_box.add_css_class("neon-android-status-notifs");
+        android_notifs_box.set_valign(Align::Center);
+        let mk_notif_dot = || {
+            let dot = GtkBox::new(Orientation::Horizontal, 0);
+            dot.add_css_class("neon-android-status-notif-dot");
+            dot.set_valign(Align::Center);
+            dot.set_visible(false);
+            dot
+        };
+        let android_notif_dots = [mk_notif_dot(), mk_notif_dot(), mk_notif_dot()];
+        for dot in &android_notif_dots {
+            android_notifs_box.append(dot);
+        }
+        let android_notif_pill = Label::new(Some("0"));
+        android_notif_pill.add_css_class("neon-android-status-notif-pill");
+        android_notif_pill.set_valign(Align::Center);
+        android_notifs_box.append(&android_notif_pill);
+
+        let android_notifs_btn = Button::new();
+        android_notifs_btn.add_css_class("neon-tray-btn");
+        android_notifs_btn.add_css_class("neon-android-status-pill-btn");
+        android_notifs_btn.set_child(Some(&android_notifs_box));
+        android_notifs_btn.set_tooltip_text(Some("Notifications"));
+        android_notifs_btn.set_visible(false);
+        {
+            let nc = notification_center.clone();
+            android_notifs_btn.connect_clicked(move |_| nc.toggle());
+        }
+
+        left_box.append(&android_notifs_btn);
         left_box.append(&activities_btn);
         left_box.append(&workspaces_box);
 
@@ -351,7 +401,39 @@ impl TopPanel {
             power_btn.connect_clicked(move |_| qs.toggle());
         }
 
-        // Authentic macOS Control Center dual-toggle-switches menu bar icon
+        // Authentic macOS Spotlight magnifying glass menu bar icon
+        let spotlight_icon_area = DrawingArea::new();
+        spotlight_icon_area.set_content_width(16);
+        spotlight_icon_area.set_content_height(15);
+        spotlight_icon_area.set_valign(Align::Center);
+        {
+            let light_flag = Rc::clone(&is_light_theme);
+            let drawer_flag = Rc::clone(&drawer_bg_hidden);
+            spotlight_icon_area.set_draw_func(move |_, cr, w, h| {
+                draw_spotlight_menubar_icon(cr, w, h, light_flag.get(), drawer_flag.get());
+            });
+        }
+        let spotlight_btn = Button::new();
+        spotlight_btn.add_css_class("neon-tray-btn");
+        spotlight_btn.add_css_class("neon-status-icon-btn");
+        spotlight_btn.set_child(Some(&spotlight_icon_area));
+        spotlight_btn.set_tooltip_text(Some("Spotlight Search (Alt+Space)"));
+        {
+            let sl_btn_c = spotlight_btn.clone();
+            spotlight.add_on_state_change(move |open| {
+                if open {
+                    sl_btn_c.add_css_class("active");
+                } else {
+                    sl_btn_c.remove_css_class("active");
+                }
+            });
+        }
+        {
+            let sl = spotlight;
+            spotlight_btn.connect_clicked(move |_| sl.toggle());
+        }
+
+        // Authentic macOS Control Center dual-toggle-switches (or Android QS 2x2 tiles glyph)
         let cc_icon_area = DrawingArea::new();
         cc_icon_area.set_content_width(18);
         cc_icon_area.set_content_height(15);
@@ -359,8 +441,13 @@ impl TopPanel {
         {
             let light_flag = Rc::clone(&is_light_theme);
             let drawer_flag = Rc::clone(&drawer_bg_hidden);
+            let android_flag = Rc::clone(&is_android);
             cc_icon_area.set_draw_func(move |_, cr, w, h| {
-                draw_control_center_icon(cr, w, h, light_flag.get(), drawer_flag.get());
+                if android_flag.get() {
+                    draw_android_qs_status_icon(cr, w, h, light_flag.get(), drawer_flag.get());
+                } else {
+                    draw_control_center_icon(cr, w, h, light_flag.get(), drawer_flag.get());
+                }
             });
         }
 
@@ -432,19 +519,28 @@ impl TopPanel {
         {
             let clock_clone = clock_label.clone();
             let clock_24h_c = Rc::clone(&clock_24h);
+            let android_flag = Rc::clone(&is_android);
             glib::timeout_add_local(Duration::from_secs(1), move || {
-                clock_clone.set_text(&format_clock_now(clock_24h_c.get()));
+                let next = format_panel_clock(clock_24h_c.get(), android_flag.get());
+                if clock_clone.text().as_str() != next {
+                    clock_clone.set_text(&next);
+                }
                 glib::ControlFlow::Continue
             });
         }
 
+        let status_cluster = GtkBox::new(Orientation::Horizontal, 2);
+        status_cluster.set_valign(Align::Center);
+        status_cluster.append(&bt_btn);
+        status_cluster.append(&wifi_btn);
+        status_cluster.append(&power_btn);
+        status_cluster.append(&spotlight_btn);
+        status_cluster.append(&cc_btn);
+
         right_box.append(&rec_btn);
         right_box.append(&tray_box);
         right_box.append(&tray_sep);
-        right_box.append(&bt_btn);
-        right_box.append(&wifi_btn);
-        right_box.append(&power_btn);
-        right_box.append(&cc_btn);
+        right_box.append(&status_cluster);
         right_box.append(&clock_btn);
 
         bar.set_start_widget(Some(&left_box));
@@ -463,6 +559,7 @@ impl TopPanel {
             let pwr_btn_c = power_btn.clone();
             let cc_btn_c = cc_btn.clone();
             let clk_btn_c = clock_btn.clone();
+            let and_notifs_c = android_notifs_btn.clone();
             panel_rc.connect_pressed(move |gesture, _, x, y| {
                 let mut zone = PanelMenuZone::General;
                 if let Some(w) = gesture.widget()
@@ -479,7 +576,7 @@ impl TopPanel {
                         || is_in(wifi_btn_c.upcast_ref())
                     {
                         zone = PanelMenuZone::QuickSettings;
-                    } else if is_in(clk_btn_c.upcast_ref()) {
+                    } else if is_in(clk_btn_c.upcast_ref()) || is_in(and_notifs_c.upcast_ref()) {
                         zone = PanelMenuZone::Clock;
                     } else if is_in(ws_box_c.upcast_ref()) || is_in(act_btn_c.upcast_ref()) {
                         zone = PanelMenuZone::Workspaces;
@@ -571,9 +668,15 @@ impl TopPanel {
             sensor_strip,
             last_sensor_width: Cell::new(1920),
             bar,
+            left_box,
+            right_box,
+            status_cluster,
             activities_btn,
             ws_icon_area,
             workspaces_box,
+            android_notifs_btn,
+            android_notif_dots,
+            android_notif_pill,
             rec_btn,
             rec_label,
             on_stop_recording,
@@ -590,20 +693,118 @@ impl TopPanel {
             power_btn,
             power_icon,
             power_pct_label,
+            spotlight_btn,
+            spotlight_icon_area,
             cc_btn,
             cc_icon_area,
             show_system_tray: Cell::new(true),
+            show_workspaces: Cell::new(true),
+            unread_notifications: Cell::new(0),
+            is_android,
             is_light_theme,
             drawer_bg_hidden,
             last_layer_elevated: Cell::new(false),
             notif_dot,
             last_ws_sig: RefCell::new(Vec::new()),
+            last_bt_tooltip: RefCell::new(None),
+            last_wifi_tooltip: RefCell::new(None),
+            last_power_sig: RefCell::new(None),
             tray_items: RefCell::new(Vec::new()),
             pending_tray_menu: Rc::new(RefCell::new(None)),
             hide_state,
             tray_tx,
             context_menu,
             ipc,
+        }
+    }
+
+    /// Switches live between macOS Top Menu Bar (`is_android == false`) and authentic
+    /// Android 16 / Material 3 Expressive Status Bar (`is_android == true`) with zero restart.
+    pub fn set_ui_style(&self, is_android: bool) {
+        if self.is_android.get() == is_android {
+            return;
+        }
+        self.is_android.set(is_android);
+
+        if is_android {
+            self.window.add_css_class("ui-android");
+            self.bar.add_css_class("ui-android");
+            self.left_box.add_css_class("neon-android-status-left");
+            self.right_box.remove(&self.clock_btn);
+            self.left_box.prepend(&self.clock_btn);
+            self.clock_btn.add_css_class("neon-android-status-clock");
+            self.clock_btn
+                .set_tooltip_text(Some("Notification Shade & Calendar"));
+            self.status_cluster
+                .add_css_class("neon-android-status-cluster");
+            for btn in [
+                &self.bt_btn,
+                &self.wifi_btn,
+                &self.power_btn,
+                &self.spotlight_btn,
+                &self.cc_btn,
+            ] {
+                btn.add_css_class("neon-android-status-pill-btn");
+            }
+            self.power_btn.add_css_class("neon-android-status-battery");
+            self.spotlight_btn
+                .set_tooltip_text(Some("Search apps, files, settings (Alt+Space)"));
+            self.cc_btn.set_tooltip_text(Some("Quick Settings Shade"));
+            self.activities_btn.set_visible(false);
+        } else {
+            self.window.remove_css_class("ui-android");
+            self.bar.remove_css_class("ui-android");
+            self.left_box.remove_css_class("neon-android-status-left");
+            self.left_box.remove(&self.clock_btn);
+            self.right_box.append(&self.clock_btn);
+            self.clock_btn.remove_css_class("neon-android-status-clock");
+            self.clock_btn
+                .set_tooltip_text(Some("Notifications & Calendar"));
+            self.status_cluster
+                .remove_css_class("neon-android-status-cluster");
+            for btn in [
+                &self.bt_btn,
+                &self.wifi_btn,
+                &self.power_btn,
+                &self.spotlight_btn,
+                &self.cc_btn,
+            ] {
+                btn.remove_css_class("neon-android-status-pill-btn");
+            }
+            self.power_btn
+                .remove_css_class("neon-android-status-battery");
+            self.spotlight_btn
+                .set_tooltip_text(Some("Spotlight Search (Alt+Space)"));
+            self.cc_btn.set_tooltip_text(Some("Quick Settings"));
+            self.activities_btn.set_visible(self.show_workspaces.get());
+        }
+
+        self.clock_label
+            .set_text(&format_panel_clock(self.clock_24h.get(), is_android));
+        self.sync_notification_indicators();
+        self.cc_icon_area.queue_draw();
+        self.spotlight_icon_area.queue_draw();
+        self.wifi_icon_area.queue_draw();
+        self.bt_icon_area.queue_draw();
+        self.bar.queue_draw();
+        self.window.queue_draw();
+    }
+
+    fn sync_notification_indicators(&self) {
+        let unread = self.unread_notifications.get();
+        let android = self.is_android.get();
+        self.notif_dot.set_visible(!android && unread > 0);
+        self.android_notifs_btn.set_visible(android && unread > 0);
+        if android && unread > 0 {
+            let dot_count = unread.min(self.android_notif_dots.len());
+            for (idx, dot) in self.android_notif_dots.iter().enumerate() {
+                dot.set_visible(idx < dot_count);
+            }
+            self.android_notif_pill.set_text(&unread.to_string());
+            self.android_notifs_btn.set_tooltip_text(Some(&format!(
+                "{unread} unread notification{}",
+                if unread == 1 { "" } else { "s" }
+            )));
         }
     }
 
@@ -810,6 +1011,7 @@ impl TopPanel {
             self.bar.remove_css_class("drawer-open");
         }
         self.cc_icon_area.queue_draw();
+        self.spotlight_icon_area.queue_draw();
         self.ws_icon_area.queue_draw();
         self.wifi_icon_area.queue_draw();
         self.bt_icon_area.queue_draw();
@@ -821,6 +1023,7 @@ impl TopPanel {
         if self.is_light_theme.get() != light {
             self.is_light_theme.set(light);
             self.cc_icon_area.queue_draw();
+            self.spotlight_icon_area.queue_draw();
             self.ws_icon_area.queue_draw();
             self.wifi_icon_area.queue_draw();
             self.bt_icon_area.queue_draw();
@@ -868,13 +1071,17 @@ impl TopPanel {
         self.clock_label.set_visible(snapshot.appearance.show_clock);
         if self.clock_24h.get() != snapshot.appearance.clock_24h {
             self.clock_24h.set(snapshot.appearance.clock_24h);
-            self.clock_label
-                .set_text(&format_clock_now(snapshot.appearance.clock_24h));
+            self.clock_label.set_text(&format_panel_clock(
+                snapshot.appearance.clock_24h,
+                self.is_android.get(),
+            ));
         }
+        self.show_workspaces
+            .set(snapshot.appearance.show_workspaces);
         self.workspaces_box
             .set_visible(snapshot.appearance.show_workspaces);
         self.activities_btn
-            .set_visible(snapshot.appearance.show_workspaces);
+            .set_visible(!self.is_android.get() && snapshot.appearance.show_workspaces);
         self.power_btn.set_visible(snapshot.appearance.show_battery);
         self.cc_btn
             .set_visible(snapshot.appearance.show_quick_settings);
@@ -927,48 +1134,77 @@ impl TopPanel {
     }
 
     pub fn update_system(&self, sys: &SystemSnapshot, unread_notifications: usize) {
-        if let Some((_, tooltip)) = bluetooth_status_icon_info(&sys.bluetooth) {
-            self.bt_btn.set_tooltip_text(Some(&tooltip));
-            self.bt_btn.set_visible(true);
-            self.bt_icon_area.queue_draw();
-        } else {
-            self.bt_btn.set_visible(false);
+        let bt_tip = bluetooth_status_icon_info(&sys.bluetooth).map(|(_, tip)| tip);
+        if *self.last_bt_tooltip.borrow() != bt_tip {
+            *self.last_bt_tooltip.borrow_mut() = bt_tip.clone();
+            if let Some(tooltip) = bt_tip {
+                self.bt_btn.set_tooltip_text(Some(&tooltip));
+                if !self.bt_btn.is_visible() {
+                    self.bt_btn.set_visible(true);
+                }
+                self.bt_icon_area.queue_draw();
+            } else if self.bt_btn.is_visible() {
+                self.bt_btn.set_visible(false);
+            }
         }
 
         if let Some((vis, tooltip)) = network_status_visual(&sys.network) {
-            let changed = self.wifi_visual.get() != vis;
-            self.wifi_visual.set(vis);
-            self.wifi_btn.set_tooltip_text(Some(&tooltip));
-            self.wifi_btn.set_visible(true);
-            if changed {
+            let vis_changed = self.wifi_visual.get() != vis;
+            if vis_changed {
+                self.wifi_visual.set(vis);
+            }
+            let tip_changed = self.last_wifi_tooltip.borrow().as_deref() != Some(tooltip.as_str());
+            if tip_changed {
+                *self.last_wifi_tooltip.borrow_mut() = Some(tooltip.clone());
+                self.wifi_btn.set_tooltip_text(Some(&tooltip));
+            }
+            if !self.wifi_btn.is_visible() {
+                self.wifi_btn.set_visible(true);
+                self.wifi_icon_area.queue_draw();
+            } else if vis_changed {
                 self.wifi_icon_area.queue_draw();
             }
         } else {
-            self.wifi_btn.set_visible(false);
+            if self.last_wifi_tooltip.borrow().is_some() {
+                *self.last_wifi_tooltip.borrow_mut() = None;
+            }
+            if self.wifi_btn.is_visible() {
+                self.wifi_btn.set_visible(false);
+            }
         }
 
-        if sys.power.has_battery {
+        let next_power_sig = if sys.power.has_battery {
             let pct = sys.power.battery_percentage.round() as u32;
             let charging = matches!(
                 sys.power.battery_state,
                 BatteryState::Charging | BatteryState::PendingCharge
             );
             let bat_icon = battery_icon_name(pct, charging);
-            self.power_icon.set_icon_name(Some(bat_icon));
-            self.power_pct_label.set_text(&format!("{pct}%"));
-            self.power_pct_label.set_visible(true);
-            self.power_btn.set_tooltip_text(Some(&format!(
+            let tip = format!(
                 "Battery: {pct}% ({}) · Profile: {}",
                 sys.power.battery_state.label(),
                 sys.power.active_profile.as_deref().unwrap_or("default")
-            )));
+            );
+            (bat_icon, Some(pct), tip)
         } else {
-            self.power_icon.set_icon_name(Some("ac-adapter-symbolic"));
-            self.power_pct_label.set_visible(false);
-            self.power_btn.set_tooltip_text(Some("AC Power"));
+            ("ac-adapter-symbolic", None, "AC Power".to_string())
+        };
+        if self.last_power_sig.borrow().as_ref() != Some(&next_power_sig) {
+            let (bat_icon, pct_opt, ref tip) = next_power_sig;
+            self.power_icon.set_icon_name(Some(bat_icon));
+            if let Some(pct) = pct_opt {
+                self.power_pct_label.set_text(&format!("{pct}%"));
+                self.power_pct_label.set_visible(true);
+            } else {
+                self.power_pct_label.set_visible(false);
+            }
+            self.power_btn.set_tooltip_text(Some(tip));
+            *self.last_power_sig.borrow_mut() = Some(next_power_sig);
         }
 
-        self.notif_dot.set_visible(unread_notifications > 0);
+        if self.unread_notifications.replace(unread_notifications) != unread_notifications {
+            self.sync_notification_indicators();
+        }
     }
 }
 
@@ -1346,6 +1582,62 @@ pub(crate) fn draw_control_center_icon(
     let _ = cr.fill();
 }
 
+/// Crisp Material 3 Expressive 2×2 quick-tiles status bar glyph for Android Quick Settings trigger.
+pub(crate) fn draw_android_qs_status_icon(
+    cr: &gtk4::cairo::Context,
+    w: i32,
+    h: i32,
+    light: bool,
+    drawer_hidden: bool,
+) {
+    let (r, g, b) = if light && !drawer_hidden {
+        (0.11, 0.11, 0.14)
+    } else {
+        (0.95, 0.96, 1.0)
+    };
+    let wf = f64::from(w);
+    let hf = f64::from(h);
+    let sx = (wf / 18.0).min(hf / 15.0);
+    let ox = (wf - 18.0 * sx) * 0.5;
+    let oy = (hf - 15.0 * sx) * 0.5;
+    let _ = cr.save();
+    cr.set_antialias(gtk4::cairo::Antialias::Best);
+    cr.translate(ox, oy);
+    cr.scale(sx, sx);
+
+    let rounded = |cr: &gtk4::cairo::Context, x: f64, y: f64, rw: f64, rh: f64, rad: f64| {
+        let rad = rad.min(rw * 0.5).min(rh * 0.5);
+        cr.new_sub_path();
+        cr.arc(x + rw - rad, y + rad, rad, -PI * 0.5, 0.0);
+        cr.arc(x + rw - rad, y + rh - rad, rad, 0.0, PI * 0.5);
+        cr.arc(x + rad, y + rh - rad, rad, PI * 0.5, PI);
+        cr.arc(x + rad, y + rad, rad, PI, PI * 1.5);
+        cr.close_path();
+    };
+
+    // Top-left active pill tile
+    rounded(cr, 1.5, 1.8, 7.0, 4.8, 2.4);
+    cr.set_source_rgba(r, g, b, 0.96);
+    let _ = cr.fill();
+
+    // Top-right tonal tile
+    rounded(cr, 9.8, 1.8, 6.7, 4.8, 2.4);
+    cr.set_source_rgba(r, g, b, 0.42);
+    let _ = cr.fill();
+
+    // Bottom-left tonal tile
+    rounded(cr, 1.5, 8.4, 6.7, 4.8, 2.4);
+    cr.set_source_rgba(r, g, b, 0.42);
+    let _ = cr.fill();
+
+    // Bottom-right active squircle tile (Material 3 Expressive shape contrast)
+    rounded(cr, 9.5, 8.4, 7.0, 4.8, 1.6);
+    cr.set_source_rgba(r, g, b, 0.96);
+    let _ = cr.fill();
+
+    let _ = cr.restore();
+}
+
 fn trigger_panel_sensor_reveal(
     state_rc: &Rc<RefCell<PanelHideState>>,
     window: &ApplicationWindow,
@@ -1537,6 +1829,14 @@ pub(crate) fn build_tray_icon(item: &TrayItem) -> Image {
     img
 }
 
+pub(crate) fn format_panel_clock(clock_24h: bool, is_android: bool) -> String {
+    if is_android {
+        format_time_only(clock_24h)
+    } else {
+        format_clock_now(clock_24h)
+    }
+}
+
 pub(crate) fn format_clock_now(clock_24h: bool) -> String {
     let fmt = if clock_24h {
         "%a %b %-e  %H:%M"
@@ -1569,16 +1869,19 @@ pub fn launch_sibling_binary(name: &str) {
 }
 
 pub fn launch_sibling_binary_with_args(name: &str, args: &[&str]) {
-    if let Ok(exe) = std::env::current_exe()
+    let mut cmd = if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
+        && dir.join(name).exists()
     {
-        let sibling = dir.join(name);
-        if sibling.exists() {
-            let _ = std::process::Command::new(sibling).args(args).spawn();
-            return;
-        }
+        std::process::Command::new(dir.join(name))
+    } else {
+        std::process::Command::new(name)
+    };
+    if let Ok(mut child) = cmd.args(args).spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
-    let _ = std::process::Command::new(name).args(args).spawn();
 }
 
 fn compute_panel_workspace_overlap(snapshot: &DesktopSnapshot) -> (bool, bool) {
@@ -1746,5 +2049,33 @@ mod tests {
 
         bt.powered = false;
         assert!(bluetooth_status_icon_info(&bt).is_none());
+    }
+
+    #[test]
+    fn android_status_bar_clock_and_qs_glyph_render_cleanly() {
+        let android_24 = format_panel_clock(true, true);
+        let macos_24 = format_panel_clock(true, false);
+        assert!(
+            android_24.contains(':'),
+            "Android status clock should render time: {android_24}"
+        );
+        assert!(
+            android_24.len() < macos_24.len(),
+            "Android status bar clock ({android_24}) should be more compact than macOS ({macos_24})"
+        );
+
+        let mut surf =
+            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 18, 15).unwrap();
+        {
+            let cr = gtk4::cairo::Context::new(&surf).unwrap();
+            draw_android_qs_status_icon(&cr, 18, 15, false, false);
+        }
+        surf.flush();
+        let data = surf.data().unwrap();
+        let non_empty = data.chunks_exact(4).filter(|px| px[3] > 20).count();
+        assert!(
+            non_empty > 40,
+            "Android QS status icon must draw crisp visible tiles (px={non_empty})"
+        );
     }
 }

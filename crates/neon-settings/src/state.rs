@@ -12,16 +12,20 @@ use std::{
 
 use gtk4::{ApplicationWindow, Box as GtkBox, Label, glib, prelude::*};
 use neon_config::{
-    FocusMode, NeonConfig, ThemeMode, TilingLayout, WindowButtonLayout, save_atomic,
+    FocusMode, NeonConfig, ThemeMode, TilingLayout, WindowButtonLayout, normalize_ui_style,
+    save_atomic,
 };
-use neon_ipc::{DiagnosticsInfo, IpcClient, IpcPayload, IpcRequest, IpcResult, OutputInfo};
+use neon_ipc::{
+    DesktopSnapshot, DiagnosticsInfo, IpcClient, IpcPayload, IpcRequest, IpcResult, OutputInfo,
+};
 use tracing::warn;
 
-use crate::ui::style::SettingsTheme;
+use crate::ui::style::{SettingsTheme, is_android_ui_style};
 
 type NavCallback = Rc<dyn Fn(&str, Option<&str>)>;
 type RebuildCallback = Rc<dyn Fn(&str)>;
 type ButtonLayoutCallback = Rc<dyn Fn(WindowButtonLayout)>;
+type UiStyleCallback = Rc<dyn Fn(&str)>;
 
 enum WorkerMsg {
     PersistAndSync {
@@ -52,6 +56,7 @@ pub struct SettingsController {
     pub navigate_cb: RefCell<Option<NavCallback>>,
     pub rebuild_page_cb: RefCell<Option<RebuildCallback>>,
     pub button_layout_cb: RefCell<Option<ButtonLayoutCallback>>,
+    pub ui_style_sync_cb: RefCell<Option<UiStyleCallback>>,
     toast_generation: Rc<Cell<u64>>,
     worker_tx: mpsc::Sender<WorkerMsg>,
 }
@@ -143,17 +148,22 @@ impl SettingsController {
             navigate_cb: RefCell::new(None),
             rebuild_page_cb: RefCell::new(None),
             button_layout_cb: RefCell::new(None),
+            ui_style_sync_cb: RefCell::new(None),
             toast_generation: Rc::new(Cell::new(0)),
             worker_tx: tx,
         }
     }
 
     /// Saves the updated configuration atomically on the background worker, refreshes CSS only
-    /// if theme/accent changed, and sends live IPC updates without stalling the UI thread.
+    /// if theme/accent/ui_style changed, and sends live IPC updates without stalling the UI thread.
     pub fn persist_and_sync(&self, req: Option<IpcRequest>, note: &str) {
         let cfg = self.config.borrow().clone();
-        self.theme
-            .update(cfg.appearance.theme, &cfg.appearance.accent_color);
+        apply_window_ui_style_class(&self.window, &cfg.appearance.ui_style);
+        self.theme.update(
+            cfg.appearance.theme,
+            &cfg.appearance.accent_color,
+            &cfg.appearance.ui_style,
+        );
 
         let _ = self.worker_tx.send(WorkerMsg::PersistAndSync {
             config_path: self.config_path.clone(),
@@ -162,6 +172,47 @@ impl SettingsController {
             req,
         });
         self.set_status_ok(note);
+    }
+
+    /// Switches the desktop UI style (`"macos"` or `"android"`), restyling NEON Settings live,
+    /// persisting immediately to `config.toml`, and broadcasting `AppearanceUpdate { ui_style }`
+    /// over IPC so the live shell switches instantaneously.
+    pub fn set_ui_style(&self, raw_style: &str) -> &'static str {
+        let normalized = normalize_ui_style(raw_style);
+        self.config.borrow_mut().appearance.ui_style = normalized.to_string();
+        let req = build_ui_style_update_request(normalized);
+        let note = if normalized == "android" {
+            "Switched to Android Style (Material 3 Expressive)"
+        } else {
+            "Switched to macOS Style (Liquid Glass)"
+        };
+        self.persist_and_sync(Some(req), note);
+        self.notify_ui_style_changed(normalized);
+        normalized
+    }
+
+    /// Applies live `DesktopSnapshot` updates from `neon-compositor`, keeping the active UI style
+    /// card and window styling synchronized whenever the desktop style changes externally.
+    pub fn sync_from_snapshot(&self, snapshot: &DesktopSnapshot) {
+        let changed = {
+            let mut cfg = self.config.borrow_mut();
+            apply_snapshot_ui_style_to_config(&mut cfg, snapshot)
+        };
+        if let Some(style) = changed {
+            let cfg = self.config.borrow().clone();
+            apply_window_ui_style_class(&self.window, style);
+            self.theme
+                .update(cfg.appearance.theme, &cfg.appearance.accent_color, style);
+            self.notify_ui_style_changed(style);
+        }
+    }
+
+    /// Notifies the Appearance page (if built) to update active UI style card highlights.
+    pub fn notify_ui_style_changed(&self, style: &str) {
+        let cb = self.ui_style_sync_cb.borrow().clone();
+        if let Some(cb) = cb {
+            cb(style);
+        }
     }
 
     /// Saves configuration quietly on the background worker (e.g. last opened page).
@@ -215,8 +266,12 @@ impl SettingsController {
     /// Pushes effects, appearance, and window-behavior settings live to `neon-compositor`.
     pub fn push_full_config_live(&self) {
         let cfg = self.config.borrow().clone();
-        self.theme
-            .update(cfg.appearance.theme, &cfg.appearance.accent_color);
+        apply_window_ui_style_class(&self.window, &cfg.appearance.ui_style);
+        self.theme.update(
+            cfg.appearance.theme,
+            &cfg.appearance.accent_color,
+            &cfg.appearance.ui_style,
+        );
         let reqs = vec![
             build_effects_request(&cfg),
             build_appearance_request(&cfg),
@@ -350,6 +405,7 @@ pub fn build_appearance_request(cfg: &NeonConfig) -> IpcRequest {
     };
     IpcRequest::from(neon_ipc::AppearanceUpdate {
         theme: Some(theme.into()),
+        ui_style: Some(normalize_ui_style(&cfg.appearance.ui_style).to_string()),
         accent_color: Some(cfg.appearance.accent_color.clone()),
         dock_transparency: Some(cfg.dock.transparency),
         dock_auto_hide: Some(cfg.dock.auto_hide),
@@ -486,4 +542,148 @@ pub fn apply_window_button_layout(layout: WindowButtonLayout) {
     std::thread::spawn(move || {
         neon_system::portals::sync_window_button_layout(buttons_right);
     });
+}
+
+/// Toggles `.ui-android` on the main Settings window so Material 3 Expressive styling
+/// activates immediately when Android style is selected and reverts cleanly to macOS style.
+pub fn apply_window_ui_style_class(window: &ApplicationWindow, ui_style: &str) {
+    if is_android_ui_style(ui_style) {
+        window.add_css_class("ui-android");
+    } else {
+        window.remove_css_class("ui-android");
+    }
+}
+
+/// Builds a targeted `AppearanceUpdate { ui_style: Some(...), ..Default::default() }` IPC request.
+pub fn build_ui_style_update_request(raw_style: &str) -> IpcRequest {
+    let normalized = normalize_ui_style(raw_style);
+    IpcRequest::from(neon_ipc::AppearanceUpdate {
+        ui_style: Some(normalized.to_string()),
+        ..Default::default()
+    })
+}
+
+/// Applies a live `DesktopSnapshot`'s `appearance.ui_style` to `cfg` when the compositor
+/// supports `ui_style` (`protocol_rev >= APPEARANCE_PROTOCOL_REV`) and the style changed.
+/// Returns `Some(normalized_style)` when updated, or `None` if ignored or unchanged.
+pub fn apply_snapshot_ui_style_to_config(
+    cfg: &mut NeonConfig,
+    snapshot: &DesktopSnapshot,
+) -> Option<&'static str> {
+    if snapshot.appearance.protocol_rev < neon_ipc::APPEARANCE_PROTOCOL_REV {
+        return None;
+    }
+    let incoming = normalize_ui_style(&snapshot.appearance.ui_style);
+    let current = normalize_ui_style(&cfg.appearance.ui_style);
+    if incoming == current {
+        return None;
+    }
+    cfg.appearance.ui_style = incoming.to_string();
+    Some(incoming)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neon_config::load_or_default;
+
+    #[test]
+    fn build_ui_style_update_request_normalizes_and_sets_only_ui_style() {
+        let req_android = build_ui_style_update_request("material_you");
+        match req_android {
+            IpcRequest::UpdateAppearance {
+                ui_style,
+                theme,
+                accent_color,
+                ..
+            } => {
+                assert_eq!(ui_style.as_deref(), Some("android"));
+                assert!(theme.is_none());
+                assert!(accent_color.is_none());
+            }
+            other => panic!("expected UpdateAppearance, got {other:?}"),
+        }
+
+        let req_macos = build_ui_style_update_request("unknown");
+        match req_macos {
+            IpcRequest::UpdateAppearance { ui_style, .. } => {
+                assert_eq!(ui_style.as_deref(), Some("macos"));
+            }
+            other => panic!("expected UpdateAppearance, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn build_appearance_request_includes_normalized_ui_style() {
+        let mut cfg = NeonConfig::default();
+        cfg.appearance.ui_style = "android".into();
+        match build_appearance_request(&cfg) {
+            IpcRequest::UpdateAppearance { ui_style, .. } => {
+                assert_eq!(ui_style.as_deref(), Some("android"));
+            }
+            other => panic!("expected UpdateAppearance, got {other:?}"),
+        }
+    }
+
+    fn make_test_snapshot(protocol_rev: u32, ui_style: &str) -> DesktopSnapshot {
+        let mut appearance = neon_ipc::AppearanceInfo::default();
+        appearance.protocol_rev = protocol_rev;
+        appearance.ui_style = ui_style.to_string();
+        DesktopSnapshot {
+            active_workspace_index: 0,
+            overview_open: false,
+            locked: false,
+            windows: Vec::new(),
+            workspaces: Vec::new(),
+            outputs: Vec::new(),
+            effects: neon_ipc::EffectsInfo::default(),
+            appearance,
+            window_behavior: neon_ipc::WindowBehaviorInfo::default(),
+            xwayland_display: None,
+        }
+    }
+
+    #[test]
+    fn snapshot_sync_updates_ui_style_only_for_current_protocol_rev() {
+        let mut cfg = NeonConfig::default();
+        assert_eq!(cfg.appearance.ui_style, "macos");
+
+        // Legacy compositor snapshot should not clobber local config
+        let legacy_snap = make_test_snapshot(neon_ipc::APPEARANCE_PROTOCOL_REV - 1, "android");
+        assert_eq!(apply_snapshot_ui_style_to_config(&mut cfg, &legacy_snap), None);
+        assert_eq!(cfg.appearance.ui_style, "macos");
+
+        // Current compositor snapshot switches config live to android
+        let mut live_snap = make_test_snapshot(neon_ipc::APPEARANCE_PROTOCOL_REV, "android");
+        assert_eq!(
+            apply_snapshot_ui_style_to_config(&mut cfg, &live_snap),
+            Some("android")
+        );
+        assert_eq!(cfg.appearance.ui_style, "android");
+
+        // Duplicate snapshot is a no-op
+        assert_eq!(apply_snapshot_ui_style_to_config(&mut cfg, &live_snap), None);
+
+        // Switching back to macos
+        live_snap.appearance.ui_style = "macos".into();
+        assert_eq!(
+            apply_snapshot_ui_style_to_config(&mut cfg, &live_snap),
+            Some("macos")
+        );
+        assert_eq!(cfg.appearance.ui_style, "macos");
+    }
+
+    #[test]
+    fn ui_style_persists_roundtrip_to_config_toml() {
+        let tmp = std::env::temp_dir().join(format!(
+            "neon-settings-ui-style-test-{}.toml",
+            std::process::id()
+        ));
+        let mut cfg = NeonConfig::default();
+        cfg.appearance.ui_style = "android".into();
+        save_atomic(&tmp, &cfg).expect("save_atomic should succeed");
+        let loaded = load_or_default(&tmp);
+        assert_eq!(loaded.appearance.ui_style, "android");
+        let _ = std::fs::remove_file(&tmp);
+    }
 }

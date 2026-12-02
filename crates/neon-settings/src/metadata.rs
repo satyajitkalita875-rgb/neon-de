@@ -50,6 +50,14 @@ pub const SETTINGS_REGISTRY: &[SettingMetadata] = &[
     },
     // Appearance
     SettingMetadata {
+        id: "appearance.ui_style",
+        category_id: "appearance",
+        category_title: "Appearance",
+        name: "Desktop UI Style (macOS vs Android)",
+        description: "Switch the entire desktop between macOS Liquid Glass and Android Material 3 Expressive.",
+        keywords: "ui style desktop style macos android material you expressive liquid glass quick settings control center taskbar",
+    },
+    SettingMetadata {
         id: "appearance.theme",
         category_id: "appearance",
         category_title: "Appearance",
@@ -298,5 +306,9 @@ mod tests {
         let bright_hits = search_settings("brightness");
         assert!(!bright_hits.is_empty());
         assert_eq!(bright_hits[0].setting.category_id, "displays");
+
+        let android_hits = search_settings("android");
+        assert!(!android_hits.is_empty());
+        assert_eq!(android_hits[0].setting.id, "appearance.ui_style");
     }
 }

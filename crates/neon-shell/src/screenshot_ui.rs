@@ -252,23 +252,14 @@ impl M3TabIndicator {
                 match style {
                     TabIndicatorStyle::AccentMode => {
                         let (ar, ag, ab) = parse_accent_rgb(&accent_hex);
-                        let lift = 0.15 + 0.07 * vel_glow;
-                        let hi = (lerp(ar, 1.0, lift), lerp(ag, 1.0, lift), lerp(ab, 1.0, lift));
-                        let lo = (
-                            lerp(ar, 0.024, 0.16),
-                            lerp(ag, 0.047, 0.16),
-                            lerp(ab, 0.094, 0.16),
+                        let lift = 0.05 * vel_glow;
+                        cr.set_source_rgba(
+                            lerp(ar, 1.0, lift),
+                            lerp(ag, 1.0, lift),
+                            lerp(ab, 1.0, lift),
+                            1.0,
                         );
-                        let grad = gtk4::cairo::LinearGradient::new(x0, py, x0 + pw, py + ph);
-                        grad.add_color_stop_rgba(0.0, hi.0, hi.1, hi.2, 1.0);
-                        grad.add_color_stop_rgba(0.58, ar, ag, ab, 1.0);
-                        grad.add_color_stop_rgba(1.0, lo.0, lo.1, lo.2, 1.0);
-                        let _ = cr.set_source(&grad);
-                        let _ = cr.fill_preserve();
-
-                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.22 + 0.10 * vel_glow);
-                        cr.set_line_width(1.0);
-                        let _ = cr.stroke();
+                        let _ = cr.fill();
                     }
                     TabIndicatorStyle::KindMorph => {
                         let (base_r, base_g, base_b, base_a) = if is_light {

@@ -19,6 +19,8 @@ mod power_menu;
 mod qs_icons;
 mod quick_settings;
 mod screenshot_ui;
+mod spotlight;
+mod spotlight_engine;
 mod style;
 mod wallpaper;
 mod workspaces_panel;
@@ -58,6 +60,10 @@ use crate::{
     power_menu::PowerMenuOverlay,
     quick_settings::QuickSettingsPanel,
     screenshot_ui::ScreenshotOverlay,
+    spotlight::{
+        SpotlightControlCmd, SpotlightOverlay, send_spotlight_control,
+        start_spotlight_control_listener,
+    },
     wallpaper::WallpaperLayer,
     workspaces_panel::WorkspacesPanel,
 };
@@ -122,12 +128,43 @@ struct Cli {
     #[arg(long, hide = true, default_value_t = false)]
     open_dock_preview_test: bool,
 
+    /// Toggle NEON Spotlight in the already-running `neon-shell` instance and exit.
+    #[arg(long, default_value_t = false)]
+    toggle_spotlight: bool,
+
+    /// Open NEON Spotlight immediately on startup (optionally pre-filled with a query).
+    #[arg(long, hide = true, default_value_t = false)]
+    open_spotlight: bool,
+
+    /// Send a Spotlight search query to the running `neon-shell` instance and exit.
+    #[arg(long)]
+    spotlight_query: Option<String>,
+
+    /// Run ONLY the NEON Spotlight overlay + control socket (without spawning dock/panel/wallpaper).
+    #[arg(long, default_value_t = false)]
+    spotlight_only: bool,
+
     /// Disable registering the PolicyKit1 AuthenticationAgent with polkitd (for nested tests).
     #[arg(long, hide = true, default_value_t = false)]
     no_polkit: bool,
+
+    /// Override desktop UI style (`macos` or `android`) for automated UI verification.
+    #[arg(long, hide = true)]
+    ui_style: Option<String>,
 }
 
 fn main() {
+    // Prefer GTK4's Cairo GSK renderer when the user has not explicitly overridden `GSK_RENDERER`.
+    // GTK 4.22's default Vulkan renderer uses single-sample shaders on rounded rectangles and 1px
+    // borders (producing jagged dotted corners on 1x displays), whereas Cairo uses 256-level
+    // analytic scanline anti-aliasing across every card, pill, border, slider, and switch.
+    // SAFETY: Invoked at the very start of `main()` before any worker threads are spawned.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        unsafe {
+            std::env::set_var("GSK_RENDERER", "cairo");
+        }
+    }
+
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("neon_shell=info,neon_ipc=info,neon_system=info"));
     tracing_subscriber::fmt()
@@ -136,6 +173,22 @@ fn main() {
         .init();
 
     let cli = Cli::parse();
+    if cli.toggle_spotlight {
+        if let Err(err) = send_spotlight_control("toggle") {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(ref q) = cli.spotlight_query {
+        if let Err(err) = send_spotlight_control(&format!("query:{q}")) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let open_spotlight_on_start = cli.open_spotlight;
+    let spotlight_only = cli.spotlight_only;
     let open_qs_on_start = cli.open_quick_settings;
     let open_qs_dropdown = cli.open_qs_dropdown.clone();
     let open_pm_on_start = cli.open_power_menu;
@@ -150,23 +203,31 @@ fn main() {
     let open_island_on_start = cli.open_island_test.clone();
     let open_dock_preview_on_start = cli.open_dock_preview_test;
     let no_polkit = cli.no_polkit;
+    let ui_style_override: Option<&'static str> = cli
+        .ui_style
+        .as_deref()
+        .map(neon_config::normalize_ui_style);
     let socket_path = resolve_ipc_socket_path(cli.ipc_socket);
     info!(ipc_socket = %socket_path.display(), "Starting NEON DE Desktop Shell");
 
     let notif_store = Arc::new(NotificationStore::new());
     let notif_rx = notif_store.subscribe();
 
-    let notif_daemon = match start_notification_daemon(Arc::clone(&notif_store), None) {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            warn!(%err, "Notification D-Bus daemon could not bind; continuing with in-process store");
-            None
+    let notif_daemon = if spotlight_only {
+        None
+    } else {
+        match start_notification_daemon(Arc::clone(&notif_store), None) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                warn!(%err, "Notification D-Bus daemon could not bind; continuing with in-process store");
+                None
+            }
         }
     };
 
     let polkit_state = Arc::new(PolkitAgentState::new());
     let polkit_rx = polkit_state.subscribe();
-    let polkit_agent = if no_polkit || open_polkit_on_start {
+    let polkit_agent = if spotlight_only || no_polkit || open_polkit_on_start {
         None
     } else {
         match start_polkit_agent(Arc::clone(&polkit_state)) {
@@ -182,6 +243,7 @@ fn main() {
     let (tray_tx, tray_rx) = start_tray_service();
     let clipboard_store = Arc::new(ClipboardStore::new());
     let clipboard_rx = start_clipboard_monitor(Arc::clone(&clipboard_store));
+    let spotlight_ctrl_rx = start_spotlight_control_listener();
 
     let app = Application::builder()
         .application_id("org.neonde.shell")
@@ -194,6 +256,7 @@ fn main() {
     let sys_rx = std::cell::RefCell::new(Some(sys_rx));
     let tray_rx = std::cell::RefCell::new(Some(tray_rx));
     let clipboard_rx = std::cell::RefCell::new(Some(clipboard_rx));
+    let spotlight_ctrl_rx = std::cell::RefCell::new(Some(spotlight_ctrl_rx));
     let clipboard_store_ui = Arc::clone(&clipboard_store);
 
     app.connect_activate(move |app| {
@@ -208,6 +271,165 @@ fn main() {
         let shared_apps = Rc::new(RefCell::new(initial_apps));
 
         let (ipc_sender, update_rx) = start_ipc_bridge(socket_path.clone());
+
+        if spotlight_only {
+            let latest_windows: Rc<RefCell<Vec<neon_ipc::WindowInfo>>> =
+                Rc::new(RefCell::new(Vec::new()));
+            let spotlight = SpotlightOverlay::build(
+                app,
+                Rc::clone(&shared_apps),
+                Rc::clone(&latest_windows),
+                Arc::clone(&clipboard_store_ui),
+                ipc_sender.clone(),
+                sys_tx.clone(),
+            );
+            if open_spotlight_on_start {
+                let sl_open = spotlight.clone();
+                glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                    sl_open.open();
+                });
+            }
+            let spotlight_ctrl_rx_local = spotlight_ctrl_rx.borrow_mut().take();
+            let sys_rx_local = sys_rx.borrow_mut().take();
+            let cfg_path = neon_config::default_config_path();
+            let startup_cfg = neon_config::load_or_default(&cfg_path);
+            let initial_ui_style = ui_style_override.unwrap_or_else(|| {
+                neon_config::normalize_ui_style(&startup_cfg.appearance.ui_style)
+            });
+            let initial_is_android = initial_ui_style == "android";
+            {
+                let mut startup_appearance = neon_ipc::AppearanceInfo {
+                    protocol_rev: 0,
+                    theme: match startup_cfg.appearance.theme {
+                        neon_config::ThemeMode::NeonLight => "neon_light".into(),
+                        neon_config::ThemeMode::Auto => "auto".into(),
+                        neon_config::ThemeMode::NeonDark => "neon_dark".into(),
+                    },
+                    accent_color: startup_cfg.appearance.accent_color.clone(),
+                    ..Default::default()
+                };
+                ipc_bridge::overlay_legacy_appearance(&mut startup_appearance, &startup_cfg);
+                startup_appearance.ui_style = initial_ui_style.into();
+                theme_ctrl.apply_if_changed(&startup_appearance, &neon_ipc::EffectsInfo::default());
+            }
+            spotlight.set_ui_style(initial_is_android);
+            let mut last_ui_style_android: Option<bool> = Some(initial_is_android);
+            let mut last_cfg_stamp: Option<(Option<std::time::SystemTime>, u64, u64)> = None;
+            let mut last_cfg: Option<neon_config::NeonConfig> = None;
+            let mut last_raw_snap: Option<neon_ipc::DesktopSnapshot> = None;
+            let mut legacy_poll_ticks: u32 = 0;
+            glib::timeout_add_local(Duration::from_millis(50), move || {
+                use std::os::unix::fs::MetadataExt;
+                let mut apply_spotlight_snapshot =
+                    |raw_snapshot: std::borrow::Cow<'_, neon_ipc::DesktopSnapshot>,
+                     only_if_cfg_changed: bool| {
+                        let rev = raw_snapshot.appearance.protocol_rev;
+                        let need_legacy = rev < neon_ipc::APPEARANCE_PROTOCOL_REV;
+                        if need_legacy {
+                            let cur_stamp = std::fs::metadata(&cfg_path)
+                                .ok()
+                                .map(|m| (m.modified().ok(), m.ino(), m.len()));
+                            let changed = last_cfg.is_none() || last_cfg_stamp != cur_stamp;
+                            if only_if_cfg_changed && !changed {
+                                return;
+                            }
+                            if changed {
+                                last_cfg_stamp = cur_stamp;
+                                last_cfg = Some(neon_config::load_or_default(&cfg_path));
+                            }
+                        } else if only_if_cfg_changed {
+                            return;
+                        }
+                        let mut snapshot = raw_snapshot.into_owned();
+                        if need_legacy
+                            && let Some(ref cfg) = last_cfg
+                        {
+                            ipc_bridge::overlay_legacy_appearance(&mut snapshot.appearance, cfg);
+                            ipc_bridge::overlay_legacy_effects(
+                                &mut snapshot.effects,
+                                snapshot.appearance.protocol_rev,
+                                cfg,
+                            );
+                        }
+                        if let Some(forced_style) = ui_style_override {
+                            snapshot.appearance.ui_style = forced_style.into();
+                        } else {
+                            snapshot.appearance.ui_style =
+                                neon_config::normalize_ui_style(&snapshot.appearance.ui_style)
+                                    .into();
+                        }
+                        let is_android = snapshot.appearance.ui_style == "android";
+                        *latest_windows.borrow_mut() = snapshot.windows.clone();
+                        set_live_xwayland_display(snapshot.xwayland_display.as_deref());
+                        theme_ctrl.apply_if_changed(&snapshot.appearance, &snapshot.effects);
+                        if last_ui_style_android != Some(is_android) {
+                            last_ui_style_android = Some(is_android);
+                            spotlight.set_ui_style(is_android);
+                        }
+                        spotlight.update_snapshot(&snapshot);
+                    };
+
+                let mut pending_snap: Option<neon_ipc::DesktopSnapshot> = None;
+                while let Ok(update) = update_rx.try_recv() {
+                    match update {
+                        ShellIpcUpdate::Snapshot(snapshot) => {
+                            pending_snap = Some(snapshot);
+                        }
+                        ShellIpcUpdate::SpotlightToggleRequested => {
+                            if let Some(snapshot) = pending_snap.take() {
+                                if snapshot.appearance.protocol_rev
+                                    < neon_ipc::APPEARANCE_PROTOCOL_REV
+                                {
+                                    last_raw_snap = Some(snapshot.clone());
+                                } else {
+                                    last_raw_snap = None;
+                                }
+                                apply_spotlight_snapshot(std::borrow::Cow::Owned(snapshot), false);
+                            }
+                            spotlight.toggle();
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(snapshot) = pending_snap.take() {
+                    if snapshot.appearance.protocol_rev < neon_ipc::APPEARANCE_PROTOCOL_REV {
+                        last_raw_snap = Some(snapshot.clone());
+                    } else {
+                        last_raw_snap = None;
+                    }
+                    apply_spotlight_snapshot(std::borrow::Cow::Owned(snapshot), false);
+                }
+                legacy_poll_ticks = legacy_poll_ticks.wrapping_add(1);
+                if legacy_poll_ticks.is_multiple_of(8)
+                    && let Some(ref raw_snap) = last_raw_snap
+                {
+                    apply_spotlight_snapshot(std::borrow::Cow::Borrowed(raw_snap), true);
+                }
+                if let Some(rx) = sys_rx_local.as_ref() {
+                    let mut latest_sys = None;
+                    while let Ok(sys_snap) = rx.try_recv() {
+                        latest_sys = Some(sys_snap);
+                    }
+                    if let Some(sys_snap) = latest_sys {
+                        spotlight.update_system(&sys_snap);
+                    }
+                }
+                if let Some(rx) = spotlight_ctrl_rx_local.as_ref() {
+                    while let Ok(cmd) = rx.try_recv() {
+                        match cmd {
+                            SpotlightControlCmd::Toggle => spotlight.toggle(),
+                            SpotlightControlCmd::Open => spotlight.open(),
+                            SpotlightControlCmd::Close => spotlight.close(),
+                            SpotlightControlCmd::OpenWithQuery(q) => {
+                                spotlight.open_with_query(Some(&q));
+                            }
+                        }
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
+            return;
+        }
 
         // System-wide macOS right-click context menu overlay (Desktop, Files, Dock, Panel, Windows).
         let context_menu = ContextMenuOverlay::build(
@@ -386,6 +608,20 @@ fn main() {
             ipc_sender.clone(),
             context_menu.clone(),
         );
+        let spotlight = SpotlightOverlay::build(
+            app,
+            Rc::clone(&shared_apps),
+            Rc::clone(&latest_windows),
+            Arc::clone(&clipboard_store_ui),
+            ipc_sender.clone(),
+            sys_tx.clone(),
+        );
+        if open_spotlight_on_start {
+            let sl_open = spotlight.clone();
+            glib::timeout_add_local_once(Duration::from_millis(600), move || {
+                sl_open.open();
+            });
+        }
         if open_ws_on_start {
             let ws_open = workspaces_panel.clone();
             glib::timeout_add_local_once(Duration::from_millis(600), move || {
@@ -399,6 +635,7 @@ fn main() {
             quick_settings.clone(),
             notification_center.clone(),
             workspaces_panel.clone(),
+            spotlight.clone(),
             context_menu.clone(),
         ));
         {
@@ -447,6 +684,7 @@ fn main() {
             quick_settings.clone(),
             notification_center.clone(),
             workspaces_panel.clone(),
+            spotlight.clone(),
             context_menu.clone(),
             dock_preview.clone(),
         ));
@@ -484,6 +722,23 @@ fn main() {
             context_menu.set_on_open_quick_settings(move || {
                 qs_open.open();
             });
+            let qs_sl = quick_settings.clone();
+            let nc_sl = notification_center.clone();
+            let ws_sl = workspaces_panel.clone();
+            let pm_sl = power_menu.clone();
+            let shot_sl = screenshot_overlay.clone();
+            spotlight.set_shell_hooks(
+                move || qs_sl.open(),
+                move || nc_sl.open(),
+                move || ws_sl.open(),
+                move || pm_sl.open(),
+                move |record| {
+                    shot_sl.open();
+                    if record {
+                        shot_sl.set_record_mode_for_test();
+                    }
+                },
+            );
         }
         if let Some(ref ctx_mode) = open_ctx_on_start {
             let mode = ctx_mode.clone();
@@ -582,6 +837,7 @@ fn main() {
             let pm = power_menu.clone();
             let shot = screenshot_overlay.clone();
             let ov = Rc::clone(&overview);
+            let sl = spotlight.clone();
             workspaces_panel.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -589,7 +845,30 @@ fn main() {
                 nc.close_immediate();
                 pm.close_immediate();
                 shot.close_immediate();
+                sl.close_immediate();
                 ov.set_open_immediate(false);
+            });
+        }
+        {
+            let cm = context_menu.clone();
+            let dp = dock_preview.clone();
+            let qs = quick_settings.clone();
+            let nc = notification_center.clone();
+            let pm = power_menu.clone();
+            let ws = workspaces_panel.clone();
+            let shot = screenshot_overlay.clone();
+            let ov = Rc::clone(&overview);
+            let isl = dynamic_island.clone();
+            spotlight.set_on_before_open(move || {
+                cm.close_immediate();
+                dp.hide_immediate();
+                qs.close_immediate();
+                nc.close_immediate();
+                pm.close_immediate();
+                ws.close_immediate();
+                shot.close_immediate();
+                ov.set_open_immediate(false);
+                isl.close_clipboard();
             });
         }
         {
@@ -601,6 +880,7 @@ fn main() {
             let shot = screenshot_overlay.clone();
             let ov = Rc::clone(&overview);
             let isl = dynamic_island.clone();
+            let sl = spotlight.clone();
             quick_settings.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -608,6 +888,7 @@ fn main() {
                 pm.close_immediate();
                 ws.close_immediate();
                 shot.close_immediate();
+                sl.close_immediate();
                 ov.set_open_immediate(false);
                 isl.close_clipboard();
             });
@@ -621,6 +902,7 @@ fn main() {
             let shot = screenshot_overlay.clone();
             let ov = Rc::clone(&overview);
             let isl = dynamic_island.clone();
+            let sl = spotlight.clone();
             notification_center.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -628,6 +910,7 @@ fn main() {
                 pm.close_immediate();
                 ws.close_immediate();
                 shot.close_immediate();
+                sl.close_immediate();
                 ov.set_open_immediate(false);
                 isl.clear_notifications();
                 isl.close_clipboard();
@@ -642,6 +925,7 @@ fn main() {
             let shot = screenshot_overlay.clone();
             let ov = Rc::clone(&overview);
             let isl = dynamic_island.clone();
+            let sl = spotlight.clone();
             power_menu.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -649,6 +933,7 @@ fn main() {
                 nc.close_immediate();
                 ws.close_immediate();
                 shot.close_immediate();
+                sl.close_immediate();
                 ov.set_open_immediate(false);
                 isl.close_clipboard();
             });
@@ -663,6 +948,7 @@ fn main() {
             let shot = screenshot_overlay.clone();
             let ov = Rc::clone(&overview);
             let isl = dynamic_island.clone();
+            let sl = spotlight.clone();
             polkit_dialog.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -671,6 +957,7 @@ fn main() {
                 pm.close_immediate();
                 ws.close_immediate();
                 shot.close_immediate();
+                sl.close_immediate();
                 ov.set_open_immediate(false);
                 isl.close_clipboard();
             });
@@ -681,59 +968,105 @@ fn main() {
         let polkit_rx_local = polkit_rx.borrow_mut().take();
         let tray_rx_local = tray_rx.borrow_mut().take();
         let clipboard_rx_local = clipboard_rx.borrow_mut().take();
+        let spotlight_ctrl_rx_local = spotlight_ctrl_rx.borrow_mut().take();
         let store_for_loop = Arc::clone(&notif_store);
         let mut last_sys = neon_system::SystemSnapshot::default();
         let mut last_rec_state: Option<u64> = None;
         let cfg_path = neon_config::default_config_path();
-        let mut legacy_cfg_mtime: Option<std::time::SystemTime> = None;
+        let startup_cfg = neon_config::load_or_default(&cfg_path);
+        let initial_ui_style = ui_style_override
+            .unwrap_or_else(|| neon_config::normalize_ui_style(&startup_cfg.appearance.ui_style));
+        let initial_is_android = initial_ui_style == "android";
+        {
+            let mut startup_appearance = neon_ipc::AppearanceInfo {
+                protocol_rev: 0,
+                theme: match startup_cfg.appearance.theme {
+                    neon_config::ThemeMode::NeonLight => "neon_light".into(),
+                    neon_config::ThemeMode::Auto => "auto".into(),
+                    neon_config::ThemeMode::NeonDark => "neon_dark".into(),
+                },
+                accent_color: startup_cfg.appearance.accent_color.clone(),
+                ..Default::default()
+            };
+            ipc_bridge::overlay_legacy_appearance(&mut startup_appearance, &startup_cfg);
+            startup_appearance.ui_style = initial_ui_style.into();
+            theme_ctrl.apply_if_changed(&startup_appearance, &neon_ipc::EffectsInfo::default());
+        }
+        quick_settings.set_ui_style(initial_is_android);
+        dock.set_ui_style(initial_is_android);
+        dock_preview.set_ui_style(initial_is_android);
+        top_panel.set_ui_style(initial_is_android);
+        notification_center.set_ui_style(initial_is_android);
+        toast_overlay.set_ui_style(initial_is_android);
+        power_menu.set_ui_style(initial_is_android);
+        spotlight.set_ui_style(initial_is_android);
+        context_menu.set_ui_style(initial_is_android);
+        workspaces_panel.set_ui_style(initial_is_android);
+        dynamic_island.set_ui_style(initial_is_android);
+        let mut last_ui_style_android: Option<bool> = Some(initial_is_android);
+
+        let mut legacy_cfg_stamp: Option<(Option<std::time::SystemTime>, u64, u64)> = None;
         let mut legacy_cfg: Option<neon_config::NeonConfig> = None;
         let mut last_raw_snapshot: Option<neon_ipc::DesktopSnapshot> = None;
         let mut legacy_poll_ticks: u32 = 0;
 
         let open_island_timer = open_island_on_start.clone();
-        glib::timeout_add_local(Duration::from_millis(33), move || {
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            use std::os::unix::fs::MetadataExt;
             let mut apply_snapshot =
-                |mut snapshot: neon_ipc::DesktopSnapshot, only_if_cfg_changed: bool| {
-                    if snapshot.appearance.protocol_rev < neon_ipc::APPEARANCE_PROTOCOL_REV {
-                        let cur_mtime = std::fs::metadata(&cfg_path)
+                |raw_snapshot: std::borrow::Cow<'_, neon_ipc::DesktopSnapshot>,
+                 only_if_cfg_changed: bool| {
+                    let rev = raw_snapshot.appearance.protocol_rev;
+                    let need_legacy = rev < neon_ipc::APPEARANCE_PROTOCOL_REV;
+                    if need_legacy {
+                        let cur_stamp = std::fs::metadata(&cfg_path)
                             .ok()
-                            .and_then(|m| m.modified().ok());
-                        let changed = legacy_cfg.is_none() || cur_mtime != legacy_cfg_mtime;
+                            .map(|m| (m.modified().ok(), m.ino(), m.len()));
+                        let changed = legacy_cfg.is_none() || cur_stamp != legacy_cfg_stamp;
                         if only_if_cfg_changed && !changed {
                             return;
                         }
                         if changed {
-                            legacy_cfg_mtime = cur_mtime;
+                            legacy_cfg_stamp = cur_stamp;
                             legacy_cfg = Some(neon_config::load_or_default(&cfg_path));
-                        }
-                        if let Some(ref cfg) = legacy_cfg {
-                            let rev = snapshot.appearance.protocol_rev;
-                            ipc_bridge::overlay_legacy_appearance(&mut snapshot.appearance, cfg);
-                            ipc_bridge::overlay_legacy_effects(&mut snapshot.effects, rev, cfg);
-                            ipc_bridge::overlay_legacy_window_behavior(
-                                &mut snapshot.window_behavior,
-                                rev,
-                                cfg,
-                            );
-                            if rev < 2 {
-                                snapshot.window_behavior.button_layout =
-                                    match cfg.windows.button_layout {
-                                        neon_config::WindowButtonLayout::RightStandard => {
-                                            "right_standard".into()
-                                        }
-                                        neon_config::WindowButtonLayout::LeftTrafficLights => {
-                                            "left_traffic_lights".into()
-                                        }
-                                    };
-                            }
                         }
                     } else if only_if_cfg_changed {
                         return;
+                    }
+                    let mut snapshot = raw_snapshot.into_owned();
+                    if need_legacy
+                        && let Some(ref cfg) = legacy_cfg
+                    {
+                        ipc_bridge::overlay_legacy_appearance(&mut snapshot.appearance, cfg);
+                        ipc_bridge::overlay_legacy_effects(&mut snapshot.effects, rev, cfg);
+                        ipc_bridge::overlay_legacy_window_behavior(
+                            &mut snapshot.window_behavior,
+                            rev,
+                            cfg,
+                        );
+                        if rev < 2 {
+                            snapshot.window_behavior.button_layout =
+                                match cfg.windows.button_layout {
+                                    neon_config::WindowButtonLayout::RightStandard => {
+                                        "right_standard".into()
+                                    }
+                                    neon_config::WindowButtonLayout::LeftTrafficLights => {
+                                        "left_traffic_lights".into()
+                                    }
+                                };
+                        }
                     }
                     if force_combined_mode {
                         snapshot.appearance.panel_mode = "combined_bottom".into();
                         snapshot.appearance.panel_visible = false;
                     }
+                    if let Some(forced_style) = ui_style_override {
+                        snapshot.appearance.ui_style = forced_style.into();
+                    } else {
+                        snapshot.appearance.ui_style =
+                            neon_config::normalize_ui_style(&snapshot.appearance.ui_style).into();
+                    }
+                    let is_android = snapshot.appearance.ui_style == "android";
                     *latest_windows.borrow_mut() = snapshot.windows.clone();
                     let combined_mode = snapshot
                         .appearance
@@ -750,6 +1083,20 @@ fn main() {
                     theme_ctrl.apply_if_changed(&snapshot.appearance, &snapshot.effects);
                     theme_ctrl
                         .sync_button_layout_if_changed(&snapshot.window_behavior.button_layout);
+                    if last_ui_style_android != Some(is_android) {
+                        last_ui_style_android = Some(is_android);
+                        quick_settings.set_ui_style(is_android);
+                        dock.set_ui_style(is_android);
+                        dock_preview.set_ui_style(is_android);
+                        top_panel.set_ui_style(is_android);
+                        notification_center.set_ui_style(is_android);
+                        toast_overlay.set_ui_style(is_android);
+                        power_menu.set_ui_style(is_android);
+                        spotlight.set_ui_style(is_android);
+                        context_menu.set_ui_style(is_android);
+                        workspaces_panel.set_ui_style(is_android);
+                        dynamic_island.set_ui_style(is_android);
+                    }
                     wallpaper_layer.update(&snapshot.appearance);
                     quick_settings.update_appearance(&snapshot.appearance);
                     quick_settings.update_effects(&snapshot.effects);
@@ -760,6 +1107,7 @@ fn main() {
                     polkit_dialog.update_effects(&snapshot.effects);
                     context_menu.update_snapshot(&snapshot);
                     screenshot_overlay.update_snapshot(&snapshot);
+                    spotlight.update_snapshot(&snapshot);
                     top_panel.update(&snapshot);
                     workspaces_panel.update(&snapshot);
                     dock.update(&snapshot);
@@ -776,78 +1124,104 @@ fn main() {
                     }
                 };
 
+            let mut pending_snapshot: Option<neon_ipc::DesktopSnapshot> = None;
             while let Ok(update) = update_rx.try_recv() {
                 match update {
                     ShellIpcUpdate::Snapshot(snapshot) => {
-                        if snapshot.appearance.protocol_rev < neon_ipc::APPEARANCE_PROTOCOL_REV {
-                            last_raw_snapshot = Some(snapshot.clone());
-                        } else {
-                            last_raw_snapshot = None;
+                        pending_snapshot = Some(snapshot);
+                    }
+                    other => {
+                        if let Some(snapshot) = pending_snapshot.take() {
+                            if snapshot.appearance.protocol_rev < neon_ipc::APPEARANCE_PROTOCOL_REV
+                            {
+                                last_raw_snapshot = Some(snapshot.clone());
+                            } else {
+                                last_raw_snapshot = None;
+                            }
+                            apply_snapshot(std::borrow::Cow::Owned(snapshot), false);
                         }
-                        apply_snapshot(snapshot, false);
-                    }
-                    ShellIpcUpdate::OverviewToggled(open) => {
-                        context_menu.close_immediate();
-                        dock_preview.hide_immediate();
-                        if open {
-                            quick_settings.close_immediate();
-                            notification_center.close_immediate();
-                            power_menu.close_immediate();
-                            screenshot_overlay.close_immediate();
-                            workspaces_panel.close_immediate();
+                        match other {
+                            ShellIpcUpdate::Snapshot(_) => unreachable!(),
+                            ShellIpcUpdate::OverviewToggled(open) => {
+                                context_menu.close_immediate();
+                                dock_preview.hide_immediate();
+                                if open {
+                                    quick_settings.close_immediate();
+                                    notification_center.close_immediate();
+                                    power_menu.close_immediate();
+                                    screenshot_overlay.close_immediate();
+                                    workspaces_panel.close_immediate();
+                                    spotlight.close_immediate();
+                                }
+                                overview.set_open(open);
+                                dynamic_island.set_overview_open(open);
+                            }
+                            ShellIpcUpdate::ScreenshotUiRequested => {
+                                context_menu.close_immediate();
+                                dock_preview.hide_immediate();
+                                quick_settings.close_immediate();
+                                notification_center.close_immediate();
+                                power_menu.close_immediate();
+                                workspaces_panel.close_immediate();
+                                spotlight.close_immediate();
+                                overview.set_open_immediate(false);
+                                dynamic_island.close_clipboard();
+                                screenshot_overlay.open();
+                            }
+                            ShellIpcUpdate::ClipboardToggleRequested => {
+                                context_menu.close_immediate();
+                                dock_preview.hide_immediate();
+                                quick_settings.close_immediate();
+                                notification_center.close_immediate();
+                                power_menu.close_immediate();
+                                workspaces_panel.close_immediate();
+                                screenshot_overlay.close_immediate();
+                                spotlight.close_immediate();
+                                overview.set_open_immediate(false);
+                                dynamic_island.toggle_clipboard();
+                            }
+                            ShellIpcUpdate::DynamicIslandToggleRequested => {
+                                context_menu.close_immediate();
+                                dock_preview.hide_immediate();
+                                quick_settings.close_immediate();
+                                notification_center.close_immediate();
+                                power_menu.close_immediate();
+                                workspaces_panel.close_immediate();
+                                screenshot_overlay.close_immediate();
+                                spotlight.close_immediate();
+                                overview.set_open_immediate(false);
+                                dynamic_island.toggle_island();
+                            }
+                            ShellIpcUpdate::SpotlightToggleRequested => {
+                                spotlight.toggle();
+                            }
+                            ShellIpcUpdate::DragStateChanged(active) => {
+                                dynamic_island.set_desktop_drag_active(active);
+                            }
+                            ShellIpcUpdate::ContextMenuRequested { x, y, target } => {
+                                context_menu.handle_compositor_request(x, y, target);
+                            }
                         }
-                        overview.set_open(open);
-                        dynamic_island.set_overview_open(open);
-                    }
-                    ShellIpcUpdate::ScreenshotUiRequested => {
-                        context_menu.close_immediate();
-                        dock_preview.hide_immediate();
-                        quick_settings.close_immediate();
-                        notification_center.close_immediate();
-                        power_menu.close_immediate();
-                        workspaces_panel.close_immediate();
-                        overview.set_open_immediate(false);
-                        dynamic_island.close_clipboard();
-                        screenshot_overlay.open();
-                    }
-                    ShellIpcUpdate::ClipboardToggleRequested => {
-                        context_menu.close_immediate();
-                        dock_preview.hide_immediate();
-                        quick_settings.close_immediate();
-                        notification_center.close_immediate();
-                        power_menu.close_immediate();
-                        workspaces_panel.close_immediate();
-                        screenshot_overlay.close_immediate();
-                        overview.set_open_immediate(false);
-                        dynamic_island.toggle_clipboard();
-                    }
-                    ShellIpcUpdate::DynamicIslandToggleRequested => {
-                        context_menu.close_immediate();
-                        dock_preview.hide_immediate();
-                        quick_settings.close_immediate();
-                        notification_center.close_immediate();
-                        power_menu.close_immediate();
-                        workspaces_panel.close_immediate();
-                        screenshot_overlay.close_immediate();
-                        overview.set_open_immediate(false);
-                        dynamic_island.toggle_island();
-                    }
-                    ShellIpcUpdate::DragStateChanged(active) => {
-                        dynamic_island.set_desktop_drag_active(active);
-                    }
-                    ShellIpcUpdate::ContextMenuRequested { x, y, target } => {
-                        context_menu.handle_compositor_request(x, y, target);
                     }
                 }
             }
+            if let Some(snapshot) = pending_snapshot.take() {
+                if snapshot.appearance.protocol_rev < neon_ipc::APPEARANCE_PROTOCOL_REV {
+                    last_raw_snapshot = Some(snapshot.clone());
+                } else {
+                    last_raw_snapshot = None;
+                }
+                apply_snapshot(std::borrow::Cow::Owned(snapshot), false);
+            }
 
-            // When talking to a pre-logout legacy compositor, re-check config.toml mtime every
-            // ~400ms so Settings / Context Menu edits (Dock size, Panel mode, Desktop icons) apply live!
+            // When talking to a pre-logout legacy compositor, re-check config.toml stamp every
+            // ~400ms so Settings / Context Menu edits (UI style, Dock size, Panel mode, Desktop
+            // icons) apply live without cloning `last_raw_snapshot` unless the file actually changed!
             legacy_poll_ticks = legacy_poll_ticks.wrapping_add(1);
-            if legacy_poll_ticks.is_multiple_of(12)
+            if legacy_poll_ticks.is_multiple_of(8)
                 && let Some(ref raw_snap) = last_raw_snapshot
             {
-                apply_snapshot(raw_snap.clone(), true);
+                apply_snapshot(std::borrow::Cow::Borrowed(raw_snap), true);
             }
 
             let cur_rec = screenshot_overlay.poll_recording_elapsed();
@@ -872,7 +1246,11 @@ fn main() {
             }
 
             if let Some(rx) = sys_rx_local.as_ref() {
+                let mut latest_sys = None;
                 while let Ok(sys_snap) = rx.try_recv() {
+                    latest_sys = Some(sys_snap);
+                }
+                if let Some(sys_snap) = latest_sys {
                     last_sys = sys_snap;
                     let unread = store_for_loop.active_count();
                     let dnd = store_for_loop.is_do_not_disturb();
@@ -880,6 +1258,7 @@ fn main() {
                     dock.update_system(&last_sys, unread);
                     quick_settings.update_system(&last_sys);
                     context_menu.update_system_snapshot(&last_sys);
+                    spotlight.update_system(&last_sys);
                     if open_island_timer.is_none() {
                         dynamic_island.update_system(&last_sys, unread, dnd);
                     }
@@ -920,6 +1299,19 @@ fn main() {
                     dock.update_system(&last_sys, unread);
                     if open_island_timer.is_none() {
                         dynamic_island.update_notification_summary(unread, dnd);
+                    }
+                }
+            }
+
+            if let Some(rx) = spotlight_ctrl_rx_local.as_ref() {
+                while let Ok(cmd) = rx.try_recv() {
+                    match cmd {
+                        SpotlightControlCmd::Toggle => spotlight.toggle(),
+                        SpotlightControlCmd::Open => spotlight.open(),
+                        SpotlightControlCmd::Close => spotlight.close(),
+                        SpotlightControlCmd::OpenWithQuery(q) => {
+                            spotlight.open_with_query(Some(&q));
+                        }
                     }
                 }
             }

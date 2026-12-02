@@ -44,7 +44,9 @@ use smithay::{
     render_elements,
     utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
-        compositor::with_states, session_lock::LockSurface, shell::wlr_layer::Layer as WlrLayer,
+        compositor::with_states,
+        session_lock::LockSurface,
+        shell::{wlr_layer::Layer as WlrLayer, xdg::XdgToplevelSurfaceData},
     },
     xwayland::xwm::WmWindowType,
 };
@@ -77,6 +79,11 @@ pub struct BlurSettings {
     pub corner_radius: f32,
     pub animations_enabled: bool,
     pub speed_scale: f32,
+    /// When `true` (Android Material 3 Expressive mode), opaque tonal chrome surfaces
+    /// (`neon-panel`, `neon-dock`, `neon-quick-settings`, `neon-notification-center`,
+    /// `neon-spotlight`) skip wasted GPU backdrop blur passes while fullscreen/modal
+    /// overlays (`neon-power-menu`, `neon-workspaces-panel`) retain backdrop blur.
+    pub android_opaque_chrome: bool,
 }
 
 impl Default for BlurSettings {
@@ -87,8 +94,24 @@ impl Default for BlurSettings {
             corner_radius: 12.0,
             animations_enabled: true,
             speed_scale: 1.0,
+            android_opaque_chrome: false,
         }
     }
+}
+
+/// Returns whether a shell layer-surface namespace should receive a GPU backdrop blur pass.
+pub fn should_blur_layer_surface(namespace: &str, android_opaque_chrome: bool) -> bool {
+    if !android_opaque_chrome {
+        return true;
+    }
+    !matches!(
+        namespace,
+        "neon-panel"
+            | "neon-dock"
+            | "neon-quick-settings"
+            | "neon-notification-center"
+            | "neon-spotlight"
+    )
 }
 
 /// Wraps a [`WaylandSurfaceRenderElement`] with a dedicated stable [`Id`] so the same layer
@@ -252,6 +275,7 @@ pub struct NeonRenderer {
     backdrop_cache: Option<CachedBackdrop>,
     cursor_cache: CursorCache,
     chrome_blur_targets: BlurTargets,
+    window_blur_targets: BlurTargets,
     blur_targets: BlurTargets,
     blur_element_ids: HashMap<String, Id>,
     ws_slide_layer_ids: HashMap<String, Vec<Id>>,
@@ -266,6 +290,8 @@ pub struct NeonRenderer {
     last_blur_tex_commit: CommitCounter,
     chrome_blur_commit: CommitCounter,
     last_chrome_blur_tex_commit: CommitCounter,
+    window_blur_commit: CommitCounter,
+    last_window_blur_tex_commit: CommitCounter,
     last_chrome_overview_state: bool,
     closing_ghosts: Vec<ClosingGhost>,
     pub(crate) screencopy_offscreen: Option<(Size<i32, BufferCoord>, GlesTexture)>,
@@ -304,6 +330,7 @@ impl NeonRenderer {
             backdrop_cache: None,
             cursor_cache: CursorCache::load_default(),
             chrome_blur_targets: BlurTargets::default(),
+            window_blur_targets: BlurTargets::default(),
             blur_targets: BlurTargets::default(),
             blur_element_ids: HashMap::new(),
             ws_slide_layer_ids: HashMap::new(),
@@ -318,6 +345,8 @@ impl NeonRenderer {
             last_blur_tex_commit: CommitCounter::default(),
             chrome_blur_commit: CommitCounter::default(),
             last_chrome_blur_tex_commit: CommitCounter::default(),
+            window_blur_commit: CommitCounter::default(),
+            last_window_blur_tex_commit: CommitCounter::default(),
             last_chrome_overview_state: false,
             closing_ghosts: Vec::new(),
             screencopy_offscreen: None,
@@ -987,6 +1016,8 @@ impl NeonRenderer {
             .unwrap_or([1280.0, 800.0]);
 
         let mut inserted_lower_layers = false;
+        let mut pending_window_blurs: Vec<(WindowId, usize, usize, Rectangle<i32, Logical>, f32, f32)> =
+            Vec::new();
         for node in nodes {
             if !inserted_lower_layers && matches!(node.content, NodeContent::Backdrop { .. }) {
                 for (layer, loc) in &lower_layers {
@@ -1050,7 +1081,11 @@ impl NeonRenderer {
                     seen_windows.insert(*window_id);
 
                     let mut skip_glass_backdrop = *fullscreen;
+                    let mut use_real_window_blur = false;
                     if let Some(window) = resolve_window(*window_id) {
+                        if let WindowSurface::Wayland(s) = window.underlying_surface() {
+                            use_real_window_blur = is_vibrant_window_surface(s.wl_surface());
+                        }
                         if let Some(x11) = window.x11_surface()
                             && (x11.is_decorated()
                                 || x11.is_popup()
@@ -1265,8 +1300,10 @@ impl NeonRenderer {
                         eff_rect
                     };
 
+                    let blur_insert_idx = elements.len();
                     if blur.enabled
                         && !skip_glass_backdrop
+                        && !use_real_window_blur
                         && frame_rect.size.w > 0
                         && frame_rect.size.h > 0
                         && let Some(elem) = self.get_or_update_glass(
@@ -1299,6 +1336,24 @@ impl NeonRenderer {
                             self.get_or_update_shadow(*window_id, frame_rect, shadow, node.opacity)
                     {
                         elements.push(NeonRenderElement::from(elem));
+                    }
+
+                    if use_real_window_blur
+                        && blur.enabled
+                        && !skip_glass_backdrop
+                        && active_blur_strength > 0.01
+                        && ws_slide.is_none()
+                        && frame_rect.size.w > 0
+                        && frame_rect.size.h > 0
+                    {
+                        pending_window_blurs.push((
+                            *window_id,
+                            blur_insert_idx,
+                            elements.len(),
+                            frame_rect,
+                            node.corner_radius,
+                            node.opacity,
+                        ));
                     }
                 }
                 NodeContent::Backdrop {
@@ -1389,6 +1444,65 @@ impl NeonRenderer {
             }
         }
 
+        // Emit real GPU Gaussian backdrop blur strictly behind vibrant/translucent windows
+        // (e.g. NEON Files macOS Finder sidebar) by blurring the live scene underneath them.
+        if !pending_window_blurs.is_empty()
+            && let Some(shaders) = self.shaders.clone()
+        {
+            let stacked_count = pending_window_blurs.len();
+            let win_blur_strength = (active_blur_strength * 1.65).clamp(0.65, 2.0);
+            let win_blur_ttl = if stacked_count > 1 {
+                Duration::ZERO
+            } else {
+                CHROME_BLUR_CACHE_TTL
+            };
+            for (win_id, insert_idx, scene_start_idx, frame_rect, corner_radius, opacity) in
+                pending_window_blurs.into_iter().rev()
+            {
+                if scene_start_idx >= elements.len() || insert_idx > elements.len() {
+                    continue;
+                }
+                if let Some((blur_tex, out_phys, commit, blend_alpha)) =
+                    self.window_blur_targets.render_blurred_scene(
+                        renderer,
+                        output,
+                        &shaders,
+                        &elements[scene_start_idx..],
+                        false,
+                        win_blur_strength,
+                        win_blur_ttl,
+                    )
+                {
+                    if commit != self.last_window_blur_tex_commit {
+                        self.last_window_blur_tex_commit = commit;
+                        self.window_blur_commit.increment();
+                    }
+                    let dst_phys: Rectangle<i32, Physical> =
+                        frame_rect.to_physical_precise_round(scale_f);
+                    let elem_id = self
+                        .blur_element_ids
+                        .entry(format!("winblur:{}", win_id.0))
+                        .or_insert_with(Id::new)
+                        .clone();
+                    let radius_phys = corner_radius * scale_f as f32;
+                    if let Some(blur_elem) = BlurredBackdropElement::new(
+                        elem_id,
+                        self.window_blur_commit,
+                        blur_tex,
+                        out_phys,
+                        dst_phys,
+                        radius_phys,
+                        (radius_phys > 0.5).then(|| shaders.rounded_window.clone()),
+                        (blend_alpha * opacity).clamp(0.0, 1.0),
+                    ) {
+                        elements.insert(insert_idx, NeonRenderElement::from(blur_elem));
+                    }
+                }
+            }
+        } else {
+            self.window_blur_targets.invalidate();
+        }
+
         // Prune cached shader elements for windows that are no longer visible or were closed.
         self.shadow_cache.retain(|id, _| seen_windows.contains(id));
         self.border_cache.retain(|id, _| seen_windows.contains(id));
@@ -1406,7 +1520,8 @@ impl NeonRenderer {
 
         // Prepend `Layer::Top` chrome (Top Bar, Dock, App Drawer) above windows & wallpaper,
         // applying unified GPU backdrop blur behind Top Bar and Dock from `active_blur_strength`.
-        let has_blur_chrome = !has_overview_layer
+        let has_blur_chrome = !blur.android_opaque_chrome
+            && !has_overview_layer
             && top_layers
                 .iter()
                 .any(|(l, _)| matches!(l.namespace(), "neon-panel" | "neon-dock"));
@@ -1439,7 +1554,7 @@ impl NeonRenderer {
                     )
                 })
         } else {
-            if ws_slide.is_some() || active_blur_strength <= 0.01 {
+            if blur.android_opaque_chrome || ws_slide.is_some() || active_blur_strength <= 0.01 {
                 self.chrome_blur_targets.invalidate();
             }
             None
@@ -1529,9 +1644,10 @@ impl NeonRenderer {
         let elements = if chrome_overlays.is_empty() {
             scene_below_overlay
         } else {
-            let has_elevated_blur_dock = chrome_overlays
-                .iter()
-                .any(|(l, _)| l.namespace() == "neon-dock");
+            let has_elevated_blur_dock = !blur.android_opaque_chrome
+                && chrome_overlays
+                    .iter()
+                    .any(|(l, _)| l.namespace() == "neon-dock");
             let elevated_blur = if active_blur_strength > 0.01
                 && has_elevated_blur_dock
                 && ws_slide.is_none()
@@ -1621,7 +1737,8 @@ impl NeonRenderer {
             with_chrome
         };
 
-        let has_island_glass = !self.island_glass_regions.is_empty()
+        let has_island_glass = !blur.android_opaque_chrome
+            && !self.island_glass_regions.is_empty()
             && front_overlays
                 .iter()
                 .any(|(l, _)| l.namespace() == "neon-dynamic-island");
@@ -1651,21 +1768,25 @@ impl NeonRenderer {
             return elements;
         }
 
-        // Pre-compute cached lightweight GPU Gaussian backdrop blur when Quick Settings,
-        // Workspaces Sidebar, Power Menu, or Liquid Glass Dynamic Island is active.
-        let blurred_backdrop = if (!blur_overlays.is_empty() && active_blur_strength > 0.01
+        // Pre-compute cached lightweight GPU Gaussian backdrop blur when a blurred overlay
+        // (e.g. Power Menu, Workspaces Sidebar, macOS Quick Settings/NC) or Liquid Glass
+        // Dynamic Island is active.
+        let has_blurred_overlay = blur_overlays
+            .iter()
+            .any(|(l, _, _, _)| should_blur_layer_surface(l.namespace(), blur.android_opaque_chrome));
+        let blurred_backdrop = if ((has_blurred_overlay && active_blur_strength > 0.01)
             || has_island_glass)
             && let Some(shaders) = self.shaders.clone()
         {
             let heavy = blur_overlays
                 .iter()
                 .any(|(l, _, _, _)| l.namespace() == "neon-power-menu");
-            let strength = if !blur_overlays.is_empty() {
+            let strength = if has_blurred_overlay {
                 active_blur_strength
             } else {
                 active_blur_strength.max(0.55)
             };
-            let ttl = if !blur_overlays.is_empty() {
+            let ttl = if has_blurred_overlay {
                 OVERLAY_BLUR_CACHE_TTL
             } else {
                 CHROME_BLUR_CACHE_TTL
@@ -1684,7 +1805,7 @@ impl NeonRenderer {
                     (tex, out_phys, commit, shaders.rounded_window, blend_alpha)
                 })
         } else {
-            if active_blur_strength <= 0.01 && !has_island_glass {
+            if (!has_blurred_overlay || active_blur_strength <= 0.01) && !has_island_glass {
                 self.blur_targets.invalidate();
             }
             None
@@ -1853,6 +1974,7 @@ impl NeonRenderer {
             let blur_w_logical = geo.size.w - inset * 2;
             let blur_h_logical = geo.size.h - inset * 2;
             if has_committed
+                && should_blur_layer_surface(ns, blur.android_opaque_chrome)
                 && blur_w_logical > 8
                 && blur_h_logical > 8
                 && let Some((ref blur_tex, out_phys, commit, ref rounded_prog, blend_alpha)) =
@@ -2344,9 +2466,37 @@ fn compute_chrome_blur_rect(
     }
 }
 
+/// Returns `true` for desktop apps whose translucent sidebar/chrome expects real behind-window
+/// GPU Gaussian vibrancy blur (matching macOS Finder `NSVisualEffectView`).
+fn is_vibrant_window_app_id(app_id: &str) -> bool {
+    matches!(
+        app_id,
+        "org.gnome.Nautilus" | "org.neonde.files" | "org.neonde.Files"
+    )
+}
+
+fn is_vibrant_window_surface(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok())
+            .and_then(|guard| guard.app_id.as_deref().map(is_vibrant_window_app_id))
+            .unwrap_or(false)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vibrant_window_app_ids_enable_real_backdrop_blur() {
+        assert!(is_vibrant_window_app_id("org.gnome.Nautilus"));
+        assert!(is_vibrant_window_app_id("org.neonde.files"));
+        assert!(!is_vibrant_window_app_id("firefox"));
+        assert!(!is_vibrant_window_app_id("antigravity"));
+    }
 
     #[test]
     fn combined_bottom_blur_rect_trims_headroom_identically_for_top_and_overlay() {
@@ -2379,5 +2529,32 @@ mod tests {
             .expect("top panel must produce a blur rect");
         assert_eq!(rect, geo);
         assert_eq!(radius, 0.0);
+    }
+
+    #[test]
+    fn android_opaque_chrome_skips_chrome_blur_while_keeping_modals_and_macos() {
+        for ns in [
+            "neon-panel",
+            "neon-dock",
+            "neon-quick-settings",
+            "neon-notification-center",
+            "neon-spotlight",
+        ] {
+            assert!(
+                should_blur_layer_surface(ns, false),
+                "macOS mode must keep blur enabled for {ns}"
+            );
+            assert!(
+                !should_blur_layer_surface(ns, true),
+                "Android opaque chrome mode must skip blur for {ns}"
+            );
+        }
+        for modal in ["neon-power-menu", "neon-workspaces-panel"] {
+            assert!(should_blur_layer_surface(modal, false));
+            assert!(
+                should_blur_layer_surface(modal, true),
+                "Android mode must preserve backdrop blur for {modal}"
+            );
+        }
     }
 }

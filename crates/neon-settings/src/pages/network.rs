@@ -272,6 +272,9 @@ fn open_wifi_password_dialog(ctrl: Rc<SettingsController>, ssid: String) {
         .default_width(370)
         .build();
     dialog.add_css_class("neon-settings-window");
+    if ctrl.window.has_css_class("ui-android") {
+        dialog.add_css_class("ui-android");
+    }
 
     let vbox = GtkBox::new(Orientation::Vertical, 12);
     vbox.set_margin_top(18);

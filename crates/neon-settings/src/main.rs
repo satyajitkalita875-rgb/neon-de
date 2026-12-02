@@ -18,17 +18,24 @@ use std::{
 
 use clap::Parser;
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerKey, Image, Label,
-    ListBox, ListBoxRow, Orientation, PolicyType, ScrolledWindow, SearchEntry, SelectionMode,
-    Separator, Stack, StackTransitionType, WindowHandle, gdk, glib, prelude::*,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, EventControllerKey,
+    EventControllerMotion, Image, Label, ListBox, ListBoxRow, Orientation, PolicyType,
+    ScrolledWindow, SearchEntry, SelectionMode, Separator, Stack, StackTransitionType,
+    WindowHandle, cairo, gdk, glib, prelude::*,
 };
 use neon_config::{WindowButtonLayout, default_config_path, load_or_default};
-use neon_ipc::{IpcClient, IpcPayload, IpcRequest, IpcResult, default_socket_path};
+use neon_ipc::{
+    DesktopSnapshot, EventTopic, IpcClient, IpcEvent, IpcPayload, IpcRequest, IpcResult,
+    IpcServerMessage, default_socket_path,
+};
 
 use crate::{
     metadata::search_settings,
     navigation::{ABOUT_CATEGORY, CategoryDef, NavigationHistory, SIDEBAR_CATEGORIES, find_category},
-    state::{SettingsController, apply_system_cursor, apply_window_button_layout},
+    state::{
+        SettingsController, apply_system_cursor, apply_window_button_layout,
+        apply_window_ui_style_class,
+    },
     ui::{
         boxed_card, row_separator, section_heading,
         style::SettingsTheme,
@@ -47,6 +54,9 @@ struct Args {
     /// Override the neon-compositor IPC socket path.
     #[arg(long)]
     ipc_socket: Option<PathBuf>,
+    /// Optional UI style override for live preview/testing (`macos` or `android`).
+    #[arg(long, hide = true)]
+    ui_style: Option<String>,
 }
 
 fn build_nav_badge(icon_name: &str, badge_class: &str) -> GtkBox {
@@ -230,41 +240,279 @@ fn query_fallback_work_area_height_and_id(sock: &PathBuf) -> (i32, Option<u64>) 
     (work_h, find_settings_window_id(&state.windows))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrafficDotKind {
+    Close,
+    Minimize,
+    Maximize,
+}
+
+fn render_supersampled_traffic_dot(
+    kind: TrafficDotKind,
+    size_px: i32,
+    scale: i32,
+    active_window: bool,
+    hovered_group: bool,
+    pressed: bool,
+) -> Option<cairo::ImageSurface> {
+    let pw = (size_px * scale).max(1);
+    let ph = pw;
+    const SS: i32 = 4;
+    let sw = pw * SS;
+    let sh = ph * SS;
+
+    let mut hi = cairo::ImageSurface::create(cairo::Format::ARgb32, sw, sh).ok()?;
+    {
+        let cr = cairo::Context::new(&hi).ok()?;
+        cr.set_antialias(cairo::Antialias::Best);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+
+        let s = f64::from(sw) / f64::from(size_px);
+        cr.scale(s, s);
+
+        let cx = f64::from(size_px) * 0.5;
+        let cy = f64::from(size_px) * 0.5;
+        let radius = 6.0;
+
+        let show_color = active_window || hovered_group;
+        let (r, g, b, rim_r, rim_g, rim_b, glyph_r, glyph_g, glyph_b) = if !show_color {
+            (0.55, 0.56, 0.60, 0.45, 0.46, 0.50, 0.0, 0.0, 0.0)
+        } else {
+            match kind {
+                TrafficDotKind::Close => {
+                    if pressed {
+                        (0.875, 0.294, 0.267, 0.70, 0.20, 0.18, 0.32, 0.02, 0.02)
+                    } else {
+                        (1.000, 0.373, 0.341, 0.85, 0.25, 0.22, 0.34, 0.03, 0.03)
+                    }
+                }
+                TrafficDotKind::Minimize => {
+                    if pressed {
+                        (0.875, 0.631, 0.125, 0.70, 0.48, 0.06, 0.42, 0.24, 0.01)
+                    } else {
+                        (0.996, 0.737, 0.180, 0.85, 0.58, 0.08, 0.45, 0.26, 0.01)
+                    }
+                }
+                TrafficDotKind::Maximize => {
+                    if pressed {
+                        (0.122, 0.659, 0.204, 0.07, 0.50, 0.14, 0.02, 0.30, 0.05)
+                    } else {
+                        (0.157, 0.784, 0.251, 0.10, 0.62, 0.17, 0.03, 0.34, 0.06)
+                    }
+                }
+            }
+        };
+
+        // Mathematically perfect anti-aliased disc
+        cr.new_path();
+        cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgba(r, g, b, if show_color { 1.0 } else { 0.45 });
+        let _ = cr.fill();
+
+        // Subtle inner hairline rim for crisp depth without jagged outer edges
+        if show_color {
+            cr.new_path();
+            cr.arc(cx, cy, radius - 0.35, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(rim_r, rim_g, rim_b, 0.55);
+            cr.set_line_width(0.7);
+            let _ = cr.stroke();
+        }
+
+        // Authentic macOS hover glyphs (×, −, +)
+        if hovered_group {
+            cr.set_source_rgba(glyph_r, glyph_g, glyph_b, 0.86);
+            cr.set_line_width(1.25);
+            cr.new_path();
+            match kind {
+                TrafficDotKind::Close => {
+                    let d = 2.45;
+                    cr.move_to(cx - d, cy - d);
+                    cr.line_to(cx + d, cy + d);
+                    cr.move_to(cx + d, cy - d);
+                    cr.line_to(cx - d, cy + d);
+                }
+                TrafficDotKind::Minimize => {
+                    let d = 3.0;
+                    cr.move_to(cx - d, cy);
+                    cr.line_to(cx + d, cy);
+                }
+                TrafficDotKind::Maximize => {
+                    let d = 2.8;
+                    cr.move_to(cx - d, cy);
+                    cr.line_to(cx + d, cy);
+                    cr.move_to(cx, cy - d);
+                    cr.line_to(cx, cy + d);
+                }
+            }
+            let _ = cr.stroke();
+        }
+    }
+
+    hi.flush();
+    let src_stride = hi.stride() as usize;
+    let src_data = hi.data().ok()?;
+    let mut dst = cairo::ImageSurface::create(cairo::Format::ARgb32, pw, ph).ok()?;
+    let dst_stride = dst.stride() as usize;
+    {
+        let mut dst_data = dst.data().ok()?;
+        let ss = SS as usize;
+        for y in 0..(ph as usize) {
+            for x in 0..(pw as usize) {
+                let (mut b, mut g, mut r, mut a) = (0u32, 0u32, 0u32, 0u32);
+                for sy in 0..ss {
+                    let row = (y * ss + sy) * src_stride;
+                    for sx in 0..ss {
+                        let idx = row + (x * ss + sx) * 4;
+                        b += u32::from(src_data[idx]);
+                        g += u32::from(src_data[idx + 1]);
+                        r += u32::from(src_data[idx + 2]);
+                        a += u32::from(src_data[idx + 3]);
+                    }
+                }
+                let out_idx = y * dst_stride + x * 4;
+                dst_data[out_idx] = ((b + 8) >> 4) as u8;
+                dst_data[out_idx + 1] = ((g + 8) >> 4) as u8;
+                dst_data[out_idx + 2] = ((r + 8) >> 4) as u8;
+                dst_data[out_idx + 3] = ((a + 8) >> 4) as u8;
+            }
+        }
+    }
+    dst.mark_dirty();
+    Some(dst)
+}
+
+fn make_traffic_dot_button(
+    kind: TrafficDotKind,
+    tooltip: &str,
+    window: &ApplicationWindow,
+    hovered_group: &Rc<Cell<bool>>,
+) -> (Button, DrawingArea) {
+    let btn = Button::new();
+    btn.add_css_class("mac-dot");
+    btn.set_size_request(14, 14);
+    btn.set_hexpand(false);
+    btn.set_vexpand(false);
+    btn.set_halign(Align::Center);
+    btn.set_valign(Align::Center);
+    btn.set_tooltip_text(Some(tooltip));
+    btn.set_focusable(false);
+
+    let area = DrawingArea::new();
+    area.set_content_width(14);
+    area.set_content_height(14);
+    area.set_size_request(14, 14);
+    area.set_hexpand(false);
+    area.set_vexpand(false);
+    area.set_halign(Align::Center);
+    area.set_valign(Align::Center);
+    area.set_can_target(false);
+
+    let win_c = window.clone();
+    let hov_c = Rc::clone(hovered_group);
+    let btn_c = btn.clone();
+    area.set_draw_func(move |widget, cr, w, h| {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let scale = widget.scale_factor().clamp(1, 4);
+        let active = win_c.is_active();
+        let hovered = hov_c.get();
+        let pressed = btn_c.state_flags().contains(gtk4::StateFlags::ACTIVE);
+        if let Some(surf) =
+            render_supersampled_traffic_dot(kind, w.min(h), scale, active, hovered, pressed)
+        {
+            let _ = cr.save();
+            let inv = 1.0 / f64::from(scale);
+            cr.scale(inv, inv);
+            let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+            let _ = cr.paint();
+            let _ = cr.restore();
+        }
+    });
+
+    btn.set_child(Some(&area));
+    (btn, area)
+}
+
 fn build_window_controls(
     window: &ApplicationWindow,
     zoom: &VerticalZoomController,
     right_order: bool,
 ) -> GtkBox {
-    let row = GtkBox::new(Orientation::Horizontal, 8);
+    let row = GtkBox::new(Orientation::Horizontal, 7);
     row.set_valign(Align::Center);
+    row.set_halign(Align::Center);
+    row.set_hexpand(false);
+    row.set_vexpand(false);
 
-    let close_btn = Button::new();
-    close_btn.add_css_class("mac-dot");
-    close_btn.add_css_class("mac-dot-close");
-    close_btn.set_tooltip_text(Some("Close"));
+    let hovered_group = Rc::new(Cell::new(false));
+
+    let (close_btn, close_area) =
+        make_traffic_dot_button(TrafficDotKind::Close, "Close", window, &hovered_group);
     {
         let win = window.clone();
         close_btn.connect_clicked(move |_| win.close());
     }
 
-    let min_btn = Button::new();
-    min_btn.add_css_class("mac-dot");
-    min_btn.add_css_class("mac-dot-min");
-    min_btn.set_tooltip_text(Some("Minimize"));
+    let (min_btn, min_area) =
+        make_traffic_dot_button(TrafficDotKind::Minimize, "Minimize", window, &hovered_group);
     {
         let win = window.clone();
         min_btn.connect_clicked(move |_| win.minimize());
     }
 
-    let max_btn = Button::new();
-    max_btn.add_css_class("mac-dot");
-    max_btn.add_css_class("mac-dot-max");
-    max_btn.set_tooltip_text(Some("Maximize Vertically"));
+    let (max_btn, max_area) = make_traffic_dot_button(
+        TrafficDotKind::Maximize,
+        "Maximize Vertically",
+        window,
+        &hovered_group,
+    );
     {
         let win = window.clone();
         let zoom_c = zoom.clone();
         max_btn.connect_clicked(move |_| {
             zoom_c.toggle(&win);
+        });
+    }
+
+    // Hovering anywhere over the 3-dot cluster reveals authentic macOS × / − / + glyphs smoothly.
+    let motion = EventControllerMotion::new();
+    {
+        let hov = Rc::clone(&hovered_group);
+        let a1 = close_area.clone();
+        let a2 = min_area.clone();
+        let a3 = max_area.clone();
+        motion.connect_enter(move |_, _, _| {
+            hov.set(true);
+            a1.queue_draw();
+            a2.queue_draw();
+            a3.queue_draw();
+        });
+    }
+    {
+        let hov = Rc::clone(&hovered_group);
+        let a1 = close_area.clone();
+        let a2 = min_area.clone();
+        let a3 = max_area.clone();
+        motion.connect_leave(move |_| {
+            hov.set(false);
+            a1.queue_draw();
+            a2.queue_draw();
+            a3.queue_draw();
+        });
+    }
+    row.add_controller(motion);
+
+    // Redraw traffic lights cleanly when window focus changes (active vs backdrop)
+    {
+        let a1 = close_area;
+        let a2 = min_area;
+        let a3 = max_area;
+        window.connect_is_active_notify(move |_| {
+            a1.queue_draw();
+            a2.queue_draw();
+            a3.queue_draw();
         });
     }
 
@@ -301,6 +549,7 @@ fn main() {
             })
     });
     let initial_page_arg = args.page;
+    let ui_style_override = args.ui_style;
 
     let app = Application::builder()
         .application_id("org.neonde.settings")
@@ -312,7 +561,10 @@ fn main() {
             return;
         }
 
-        let cfg = load_or_default(&config_path);
+        let mut cfg = load_or_default(&config_path);
+        if let Some(ref style) = ui_style_override {
+            cfg.appearance.ui_style = neon_config::normalize_ui_style(style).to_string();
+        }
         let initial_page = initial_page_arg
             .as_deref()
             .and_then(find_category)
@@ -320,7 +572,11 @@ fn main() {
             .map(|c| c.id.to_string())
             .unwrap_or_else(|| "appearance".to_string());
 
-        let theme = SettingsTheme::install(cfg.appearance.theme, &cfg.appearance.accent_color);
+        let theme = SettingsTheme::install(
+            cfg.appearance.theme,
+            &cfg.appearance.accent_color,
+            &cfg.appearance.ui_style,
+        );
         if let Some(s) = gtk4::Settings::default() {
             let is_light = cfg.appearance.theme == neon_config::ThemeMode::NeonLight;
             let eff_icon = neon_system::portals::resolve_effective_icon_theme(
@@ -343,6 +599,7 @@ fn main() {
             .decorated(false)
             .build();
         window.add_css_class("neon-settings-window");
+        apply_window_ui_style_class(&window, &cfg.appearance.ui_style);
 
         let zoom = VerticalZoomController::new(ipc_socket.clone());
         {
@@ -438,6 +695,7 @@ fn main() {
                 let sep = Separator::new(Orientation::Horizontal);
                 sep.add_css_class("settings-sidebar-sep");
                 let sep_row = ListBoxRow::new();
+                sep_row.add_css_class("settings-sidebar-sep-row");
                 sep_row.set_selectable(false);
                 sep_row.set_activatable(false);
                 sep_row.set_focusable(false);
@@ -892,6 +1150,60 @@ fn main() {
         split.append(&sidebar);
         split.append(&content_pane);
         window.set_child(Some(&split));
+
+        // Subscribe to live compositor DesktopSnapshot updates so UI style changes made
+        // externally (e.g. via IPC or another client) stay live-synced in NEON Settings.
+        if ui_style_override.is_none() {
+            let (snap_tx, snap_rx) = std::sync::mpsc::channel::<DesktopSnapshot>();
+            let sock = ipc_socket.clone();
+            std::thread::spawn(move || {
+                loop {
+                    let Ok(mut client) = IpcClient::connect(&sock) else {
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    };
+                    if let Ok(IpcResult::Ok {
+                        payload: IpcPayload::State { snapshot },
+                    }) = client.request(IpcRequest::GetState)
+                        && snap_tx.send(snapshot).is_err()
+                    {
+                        return;
+                    }
+                    if client.subscribe(vec![EventTopic::Effects]).is_err() {
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+                    let _ = client.set_read_timeout(None);
+                    while let Ok(msg) = client.read_next_message() {
+                        if let IpcServerMessage::Event {
+                            event: IpcEvent::StateChanged { snapshot },
+                            ..
+                        } = msg
+                            && snap_tx.send(snapshot).is_err()
+                        {
+                            return;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            });
+
+            let ctrl_sync = Rc::clone(&ctrl);
+            let win_weak = window.downgrade();
+            glib::timeout_add_local(Duration::from_millis(250), move || {
+                if win_weak.upgrade().is_none() {
+                    return glib::ControlFlow::Break;
+                }
+                let mut latest: Option<DesktopSnapshot> = None;
+                while let Ok(snap) = snap_rx.try_recv() {
+                    latest = Some(snap);
+                }
+                if let Some(snap) = latest {
+                    ctrl_sync.sync_from_snapshot(&snap);
+                }
+                glib::ControlFlow::Continue
+            });
+        }
 
         // Present the window IMMEDIATELY, then build the initial page on the first frame
         // so opening Settings from the Dock or App Drawer feels instantaneous!

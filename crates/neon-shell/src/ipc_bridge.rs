@@ -22,6 +22,7 @@ pub enum ShellIpcUpdate {
     ScreenshotUiRequested,
     ClipboardToggleRequested,
     DynamicIslandToggleRequested,
+    SpotlightToggleRequested,
     DragStateChanged(bool),
     ContextMenuRequested {
         x: i32,
@@ -162,6 +163,14 @@ pub fn start_ipc_bridge(socket_path: PathBuf) -> (IpcCommandSender, Receiver<She
                                             return;
                                         }
                                     }
+                                    IpcEvent::SpotlightToggleRequested => {
+                                        if update_tx
+                                            .send(ShellIpcUpdate::SpotlightToggleRequested)
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
                                     IpcEvent::DragStateChanged { active } => {
                                         if update_tx
                                             .send(ShellIpcUpdate::DragStateChanged(active))
@@ -207,6 +216,7 @@ pub fn start_ipc_bridge(socket_path: PathBuf) -> (IpcCommandSender, Receiver<She
 /// updates take effect immediately without requiring a full session logout.
 fn persist_legacy_appearance_update(req: &IpcRequest) {
     let IpcRequest::UpdateAppearance {
+        ui_style,
         dock_position,
         dock_icon_size,
         dock_height,
@@ -231,7 +241,8 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
         return;
     };
 
-    let has_new_field = dock_position.is_some()
+    let has_new_field = ui_style.is_some()
+        || dock_position.is_some()
         || dock_icon_size.is_some()
         || dock_height.is_some()
         || dock_magnification.is_some()
@@ -254,6 +265,9 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
 
     let cfg_path = neon_config::default_config_path();
     let mut cfg = neon_config::load_or_default(&cfg_path);
+    if let Some(style) = ui_style {
+        cfg.appearance.ui_style = neon_config::normalize_ui_style(style).to_string();
+    }
     if let Some(pos) = dock_position {
         cfg.dock.position = match pos.to_lowercase().as_str() {
             "left" => neon_config::DockPosition::Left,
@@ -366,6 +380,9 @@ pub fn overlay_legacy_appearance(
     }
     if appearance.protocol_rev < 11 {
         appearance.icon_theme = Some(cfg.appearance.icon_theme.clone());
+    }
+    if appearance.protocol_rev < 12 {
+        appearance.ui_style = neon_config::normalize_ui_style(&cfg.appearance.ui_style).into();
     }
 }
 
