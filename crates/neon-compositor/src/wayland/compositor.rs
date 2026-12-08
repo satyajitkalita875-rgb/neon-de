@@ -11,8 +11,8 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, is_sync_subsurface,
-            with_states,
+            CompositorClientState, CompositorHandler, CompositorState, get_parent,
+            is_sync_subsurface, with_states,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
@@ -168,10 +168,27 @@ impl CompositorHandler for NeonState {
                 // Update window metadata size & mapped status once a buffer/geometry is committed.
                 let bbox = window.geometry();
                 let was_mapped = self.wm.get(id).map(|w| w.mapped).unwrap_or(false);
-                let work_area = self.work_area();
-                let recentered =
+                let eff_wa = self.effective_work_area_for(id);
+                let pointer_grabbed = self
+                    .seat
+                    .get_pointer()
+                    .is_some_and(|p| p.is_grabbed());
+                let recentered = if !was_mapped || !pointer_grabbed {
                     self.wm
-                        .update_committed_size(id, to_wm_size(bbox.size), work_area);
+                        .update_committed_size(id, to_wm_size(bbox.size), eff_wa)
+                } else {
+                    // During an active move/resize grab, keep recorded floating size synced
+                    // without fighting the grab's own edge-clamped coordinates.
+                    if let Some(rec) = self.wm.get_mut(id)
+                        && rec.mode.is_floating()
+                        && !bbox.size.is_empty()
+                    {
+                        let wm_sz = to_wm_size(bbox.size);
+                        rec.current_geometry.size = wm_sz;
+                        rec.floating_geometry.size = wm_sz;
+                    }
+                    None
+                };
 
                 if let Some(new_loc) = recentered
                     && self
@@ -181,6 +198,29 @@ impl CompositorHandler for NeonState {
                         .unwrap_or(false)
                 {
                     self.map_preserving_z_order(window.clone(), from_wm_point(new_loc));
+                }
+
+                // If a floating window commits a size exceeding the work area (e.g. an app
+                // restoring an oversized height that extends behind the dock), send a single
+                // clamped configure (guarded by pending size so stubborn clients cannot loop).
+                if !pointer_grabbed
+                    && !bbox.size.is_empty()
+                    && self.wm.get(id).is_some_and(|w| w.mode.is_floating())
+                    && (bbox.size.w > eff_wa.size.w || bbox.size.h > eff_wa.size.h)
+                {
+                    let clamped_wm = eff_wa.clamp_size(to_wm_size(bbox.size));
+                    let clamped_logical = crate::window::from_wm_size(clamped_wm);
+                    let needs_configure = toplevel.with_pending_state(|state| {
+                        if state.size != Some(clamped_logical) {
+                            state.size = Some(clamped_logical);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if needs_configure {
+                        toplevel.send_pending_configure();
+                    }
                 }
 
                 if !was_mapped
@@ -196,6 +236,15 @@ impl CompositorHandler for NeonState {
                     let serial = SERIAL_COUNTER.next_serial();
                     self.focus_window(Some(&window), serial);
                 }
+            }
+        } else if let Some(mut parent) = get_parent(surface) {
+            // Desynchronized child subsurfaces (e.g. Chromium fullscreen exit bubble) must also
+            // refresh their parent window's cached surface tree bounds when mapping/unmapping.
+            while let Some(next_parent) = get_parent(&parent) {
+                parent = next_parent;
+            }
+            if let Some((_, win)) = self.find_window_by_surface(&parent) {
+                win.on_commit();
             }
         }
 
@@ -336,5 +385,6 @@ impl CompositorHandler for NeonState {
 
     fn destroyed(&mut self, _surface: &WlSurface) {
         self.cleanup_dead_windows();
+        self.needs_redraw = true;
     }
 }

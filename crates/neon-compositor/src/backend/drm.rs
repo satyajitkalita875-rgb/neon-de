@@ -27,7 +27,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType,
             compositor::FrameFlags,
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
@@ -39,7 +39,7 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::UdevBackend,
     },
-    desktop::layer_map_for_output,
+    desktop::{layer_map_for_output, utils::OutputPresentationFeedback},
     output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
@@ -50,25 +50,33 @@ use smithay::{
         drm::control::{Device as ControlDevice, connector, crtc},
         input::{DeviceCapability, Libinput},
         rustix::fs::OFlags,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::Display,
     },
-    utils::{DeviceFd, Transform},
+    utils::{DeviceFd, Monotonic, Time, Transform},
     wayland::socket::ListeningSocketSource,
 };
 use tracing::{error, info, warn};
 
 use crate::{
-    input::process_input_event, ipc::IpcServer, state::NeonState, wayland::xwayland::spawn_xwayland,
+    input::process_input_event,
+    ipc::IpcServer,
+    state::{NeonState, output_refresh_interval},
+    wayland::xwayland::spawn_xwayland,
 };
 
 type NeonDrmManager = DrmOutputManager<
     GbmAllocator<DrmDeviceFd>,
     GbmFramebufferExporter<DrmDeviceFd>,
-    (),
+    Option<OutputPresentationFeedback>,
     DrmDeviceFd,
 >;
-type NeonDrmOutput =
-    DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+type NeonDrmOutput = DrmOutput<
+    GbmAllocator<DrmDeviceFd>,
+    GbmFramebufferExporter<DrmDeviceFd>,
+    Option<OutputPresentationFeedback>,
+    DrmDeviceFd,
+>;
 
 /// Configuration for running the bare-metal DRM/KMS backend.
 #[derive(Debug, Clone)]
@@ -482,17 +490,31 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
             .map_err(|err| anyhow::anyhow!("Failed to insert libseat notifier: {err}"))?;
     }
 
-    // 7. Handle DRM VBlank completion notifications (triggers immediate VSync-locked redraw if dirty).
+    // 7. Handle DRM VBlank completion notifications (fires wp_presentation_feedback & triggers
+    //    immediate VSync-locked redraw if dirty).
     {
         let rt_for_drm = Rc::clone(&runtime);
         event_loop
             .handle()
-            .insert_source(drm_notifier, move |event, _meta, state| match event {
+            .insert_source(drm_notifier, move |event, meta, state| match event {
                 DrmEvent::VBlank(crtc_handle) => {
                     let mut rt = rt_for_drm.borrow_mut();
                     if let Some(out) = rt.outputs.get_mut(&crtc_handle) {
-                        if let Err(err) = out.drm_output.frame_submitted() {
-                            warn!(?crtc_handle, ?err, "DRM frame_submitted error");
+                        match out.drm_output.frame_submitted() {
+                            Ok(Some(Some(mut feedback))) => {
+                                let (tp, flags) = resolve_drm_presentation_time(
+                                    meta.as_ref(),
+                                    state.clock.now(),
+                                );
+                                let seq =
+                                    meta.as_ref().map(|m| u64::from(m.sequence)).unwrap_or(0);
+                                let refresh = output_refresh_interval(&out.output);
+                                feedback.presented(tp, refresh, seq, flags);
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                warn!(?crtc_handle, ?err, "DRM frame_submitted error");
+                            }
                         }
                         out.pending_vblank_since = None;
                     }
@@ -926,7 +948,9 @@ fn render_all_drm_outputs(rt: &mut DrmRuntime, state: &mut NeonState) {
                 continue;
             }
             warn!(crtc = ?active.crtc, "DRM VBlank watchdog expired; recovering output swapchain");
-            let _ = active.drm_output.frame_submitted();
+            if let Ok(Some(Some(mut fb))) = active.drm_output.frame_submitted() {
+                fb.discarded();
+            }
             active.pending_vblank_since = None;
         }
 
@@ -992,7 +1016,12 @@ fn render_all_drm_outputs(rt: &mut DrmRuntime, state: &mut NeonState) {
         ) {
             Ok(res) => {
                 if !res.is_empty {
-                    if let Err(err) = active.drm_output.queue_frame(()) {
+                    let mut feedback = state.take_presentation_feedback(&active.output);
+                    if is_locked {
+                        feedback.discarded();
+                    }
+                    let queued_fb = (!is_locked).then_some(feedback);
+                    if let Err(err) = active.drm_output.queue_frame(queued_fb) {
                         warn!(crtc = ?active.crtc, ?err, "Failed to queue DRM frame");
                     } else {
                         active.pending_vblank_since = Some(std::time::Instant::now());
@@ -1000,6 +1029,18 @@ fn render_all_drm_outputs(rt: &mut DrmRuntime, state: &mut NeonState) {
                         state.last_frame_time_us = frame_start.elapsed().as_micros() as u64;
                     }
                 } else {
+                    let mut feedback = state.take_presentation_feedback(&active.output);
+                    if is_locked {
+                        feedback.discarded();
+                    } else {
+                        let refresh = output_refresh_interval(&active.output);
+                        feedback.presented(
+                            now,
+                            refresh,
+                            state.frames_rendered,
+                            wp_presentation_feedback::Kind::Vsync,
+                        );
+                    }
                     state.idle_frames_skipped += 1;
                 }
             }
@@ -1026,5 +1067,61 @@ fn render_all_drm_outputs(rt: &mut DrmRuntime, state: &mut NeonState) {
     // `needs_redraw` so `DrmEvent::VBlank` flips the waiting frame on the very next refresh.
     if deferred_for_vblank && had_pending_redraw {
         state.needs_redraw = true;
+    }
+}
+
+/// Resolves the hardware VBlank presentation timestamp and `wp_presentation_feedback` flags,
+/// safely falling back to the compositor monotonic clock if the driver omits monotonic timing.
+fn resolve_drm_presentation_time(
+    meta: Option<&DrmEventMetadata>,
+    fallback_now: Time<Monotonic>,
+) -> (Time<Monotonic>, wp_presentation_feedback::Kind) {
+    match meta.map(|m| m.time) {
+        Some(DrmEventTime::Monotonic(dur)) if !dur.is_zero() => (
+            Time::<Monotonic>::from(dur),
+            wp_presentation_feedback::Kind::Vsync
+                | wp_presentation_feedback::Kind::HwClock
+                | wp_presentation_feedback::Kind::HwCompletion,
+        ),
+        _ => (
+            fallback_now,
+            wp_presentation_feedback::Kind::Vsync | wp_presentation_feedback::Kind::HwCompletion,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::refresh_from_millihertz;
+    use smithay::wayland::presentation::Refresh;
+
+    #[test]
+    fn resolves_drm_presentation_timestamp_and_refresh_cleanly() {
+        let fallback = Time::<Monotonic>::from(Duration::from_millis(5_000));
+        let hw_meta = DrmEventMetadata {
+            time: DrmEventTime::Monotonic(Duration::from_millis(5_016)),
+            sequence: 42,
+        };
+        let (tp, flags) = resolve_drm_presentation_time(Some(&hw_meta), fallback);
+        assert_eq!(Duration::from(tp), Duration::from_millis(5_016));
+        assert!(flags.contains(wp_presentation_feedback::Kind::Vsync));
+        assert!(flags.contains(wp_presentation_feedback::Kind::HwClock));
+        assert!(flags.contains(wp_presentation_feedback::Kind::HwCompletion));
+
+        let zero_meta = DrmEventMetadata {
+            time: DrmEventTime::Monotonic(Duration::ZERO),
+            sequence: 43,
+        };
+        let (tp_fb, flags_fb) = resolve_drm_presentation_time(Some(&zero_meta), fallback);
+        assert_eq!(Duration::from(tp_fb), Duration::from_millis(5_000));
+        assert!(!flags_fb.contains(wp_presentation_feedback::Kind::HwClock));
+        assert!(flags_fb.contains(wp_presentation_feedback::Kind::Vsync));
+
+        assert_eq!(
+            refresh_from_millihertz(60_000),
+            Refresh::fixed(Duration::from_nanos(16_666_666))
+        );
+        assert_eq!(refresh_from_millihertz(0), Refresh::Unknown);
     }
 }

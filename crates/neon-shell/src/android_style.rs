@@ -252,7 +252,11 @@ pub fn build_android_css(appearance: &AppearanceInfo, motion: &AndroidMotionToke
     let bar_alpha = if high_contrast { 1.0 } else { 0.94 };
     let dock_alpha = if high_contrast { 1.0 } else { 0.96 };
 
-    let shade_bg = hex_to_rgba(&p.surface_container, shade_alpha);
+    let shade_bg = if is_light {
+        hex_to_rgba(&p.surface_container, shade_alpha)
+    } else {
+        hex_to_rgba(&p.surface_container_low, shade_alpha)
+    };
     let status_bar_bg = hex_to_rgba(&p.surface, bar_alpha);
     let dock_capsule_bg = hex_to_rgba(&p.surface_container, dock_alpha);
 
@@ -341,7 +345,7 @@ pub fn build_android_css(appearance: &AppearanceInfo, motion: &AndroidMotionToke
     let d_fast_fx = motion.d_fast_fx;
     let d_def_fx = motion.d_def_fx;
     let d_slow_fx = motion.d_slow_fx;
-    let d_dock_sp = motion.d_dock_sp;
+    let _d_dock_sp = motion.d_dock_sp;
     let d_dock_fx = motion.d_dock_fx;
 
     let surface = &p.surface;
@@ -386,8 +390,24 @@ pub fn build_android_css(appearance: &AppearanceInfo, motion: &AndroidMotionToke
     border: 1px solid {card_border};
     border-radius: 28px;
     padding: 14px;
-    box-shadow: {card_shadow};
+    box-shadow: none;
     color: {on_surface};
+    text-shadow: none;
+}}
+
+.neon-qs-panel-card.ui-android button,
+.neon-qs-panel-card.ui-android button:hover,
+.neon-qs-panel-card.ui-android button:active,
+.neon-qs-panel-card.ui-android button:focus,
+.neon-qs-panel-card.ui-android button:focus-visible,
+.ui-android .neon-qs-panel-card button,
+.ui-android .neon-qs-panel-card button:hover,
+.ui-android .neon-qs-panel-card button:active,
+.ui-android .neon-qs-panel-card button:focus,
+.ui-android .neon-qs-panel-card button:focus-visible {{
+    outline: none;
+    outline-width: 0;
+    outline-style: none;
 }}
 
 .neon-android-qs-page {{
@@ -418,13 +438,13 @@ pub fn build_android_css(appearance: &AppearanceInfo, motion: &AndroidMotionToke
 }}
 
 .neon-android-qs-header {{
-    padding: 2px 4px 4px 4px;
+    padding: 2px 4px 6px 4px;
 }}
 
 .neon-android-qs-clock {{
-    font-size: 20px;
+    font-size: 22px;
     font-weight: 800;
-    letter-spacing: -0.4px;
+    letter-spacing: -0.45px;
     color: {on_surface};
     font-feature-settings: "tnum";
 }}
@@ -440,10 +460,10 @@ pub fn build_android_css(appearance: &AppearanceInfo, motion: &AndroidMotionToke
     background-image: none;
     border: 1px solid {tile_border};
     border-radius: 999px;
-    padding: 4px 11px;
-    min-height: 28px;
+    padding: 5px 12px;
+    min-height: 30px;
     color: {on_surface};
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 700;
     font-feature-settings: "tnum";
     box-shadow: none;
@@ -454,7 +474,7 @@ button.neon-android-qs-circle-action {{
     background-image: none;
     border: 1px solid {tile_border};
     box-shadow: none;
-    border-radius: 999px;
+    border-radius: 17px;
     min-width: 34px;
     min-height: 34px;
     padding: 0;
@@ -462,8 +482,8 @@ button.neon-android-qs-circle-action {{
     color: {on_surface};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-android-qs-circle-action:hover {{
@@ -518,7 +538,9 @@ scale.neon-android-slider > trough,
     background-image: none;
     border: none;
     border-radius: 999px;
+    min-width: 0;
     min-height: 26px;
+    margin: 0;
     padding: 0;
     box-shadow: none;
 }}
@@ -529,7 +551,10 @@ scale.neon-android-slider > trough > highlight,
     background-image: none;
     border: none;
     border-radius: 999px;
+    min-width: 0;
     min-height: 26px;
+    margin: 0;
+    padding: 0;
     box-shadow: none;
 }}
 
@@ -582,8 +607,8 @@ button.neon-android-qs-tile,
     transition: background-color {d_def_fx}ms {m3_def_fx},
                 color {d_def_fx}ms {m3_def_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 /* GTK4 min-height is content-box: 40px + 16px vertical padding + 2px border == 58px,
@@ -640,7 +665,7 @@ button.neon-android-qs-tile.tertiary-active,
 button.neon-android-qs-tile.dropdown-open,
 .neon-android-qs-split-tile.dropdown-open {{
     border-radius: 20px;
-    border-color: {primary};
+    border-color: alpha({primary}, 0.55);
 }}
 
 button.neon-android-qs-tile-main {{
@@ -652,8 +677,8 @@ button.neon-android-qs-tile-main {{
     padding: 8px 6px 8px 14px;
     color: inherit;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-android-qs-split-tile.active button.neon-android-qs-tile-main {{
@@ -693,8 +718,8 @@ button.neon-android-qs-tile-arrow {{
     padding: 0 10px;
     color: inherit;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-android-qs-split-tile.active button.neon-android-qs-tile-arrow {{
@@ -739,7 +764,7 @@ button.neon-android-qs-tile-arrow:active {{
 .neon-android-qs-tile-chevron {{
     color: {on_surface_variant};
     transform: rotate(0deg);
-    transition: transform {d_fast_sp}ms {m3_fast_sp};
+    transition: transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-android-qs-tile-chevron.expanded {{
@@ -767,7 +792,7 @@ button.neon-android-qs-tile.active .neon-android-qs-tile-sub,
     background-image: none;
     border: 1px solid {tile_border};
     border-radius: 24px;
-    padding: 10px 14px;
+    padding: 12px 14px;
     box-shadow: none;
     color: {on_surface};
 }}
@@ -777,9 +802,9 @@ button.neon-android-qs-tile.active .neon-android-qs-tile-sub,
 }}
 
 .neon-android-qs-divider {{
-    background-color: {outline_variant};
+    background-color: alpha({outline_variant}, 0.45);
     min-height: 1px;
-    margin: 6px 0;
+    margin: 7px 2px;
 }}
 
 button.neon-android-qs-chip {{
@@ -787,7 +812,7 @@ button.neon-android-qs-chip {{
     background-image: none;
     border: 1px solid transparent;
     box-shadow: none;
-    border-radius: 999px;
+    border-radius: 13px;
     padding: 3px 11px;
     min-height: 26px;
     font-size: 11px;
@@ -796,8 +821,8 @@ button.neon-android-qs-chip {{
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-android-qs-chip:hover {{
@@ -810,10 +835,10 @@ button.neon-android-qs-chip:active {{
 }}
 
 button.neon-android-qs-chip.dropdown-open {{
-    background-color: {secondary_container};
-    color: {on_secondary_container};
-    border-color: {primary};
-    border-radius: 12px;
+    background-color: {primary_container};
+    color: {on_primary_container};
+    border-color: transparent;
+    border-radius: 11px;
 }}
 
 button.neon-android-qs-mute-btn {{
@@ -821,7 +846,7 @@ button.neon-android-qs-mute-btn {{
     background-image: none;
     border: 1px solid transparent;
     box-shadow: none;
-    border-radius: 999px;
+    border-radius: 16px;
     min-width: 32px;
     min-height: 32px;
     padding: 0;
@@ -829,8 +854,8 @@ button.neon-android-qs-mute-btn {{
     color: {on_surface};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-android-qs-mute-btn:hover {{
@@ -852,11 +877,11 @@ button.neon-android-qs-mute-btn.muted:hover {{
     background-color: {error_container_hover};
 }}
 
-/* Bottom M3 Expressive Power Mode Segmented Pill & Footer Actions */
+/* Bottom M3 Expressive Power Mode Segmented Pill & Sticky Footer Action Bar */
 .neon-android-qs-seg-track {{
     background-color: {surface_container_high};
     background-image: none;
-    border: 1px solid {outline_variant};
+    border: 1px solid {tile_border};
     border-radius: 999px;
     padding: 4px;
     box-shadow: none;
@@ -875,7 +900,7 @@ button.neon-android-qs-seg-btn {{
     color: {on_surface_variant};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-android-qs-seg-btn:hover {{
@@ -888,17 +913,17 @@ button.neon-android-qs-seg-btn:active {{
 }}
 
 button.neon-android-qs-seg-btn.active {{
-    background-color: {secondary_container};
+    background-color: {primary_container};
     background-image: none;
     border-color: transparent;
     box-shadow: none;
-    color: {on_secondary_container};
+    color: {on_primary_container};
     font-weight: 700;
     border-radius: 999px;
 }}
 
 .neon-android-qs-footer {{
-    padding: 2px 2px 0 2px;
+    padding: 4px 2px 0 2px;
 }}
 
 button.neon-android-qs-footer-pill {{
@@ -906,27 +931,27 @@ button.neon-android-qs-footer-pill {{
     background-image: none;
     border: 1px solid {tile_border};
     box-shadow: none;
-    border-radius: 999px;
-    min-height: 36px;
+    border-radius: 19px;
+    min-height: 38px;
     padding: 0 16px;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 600;
     color: {on_surface};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-android-qs-footer-pill:hover {{
     background-color: {secondary_container};
     color: {on_secondary_container};
-    border-radius: 14px;
+    border-radius: 15px;
 }}
 
 button.neon-android-qs-footer-pill:active {{
     transform: scale(0.95);
-    border-radius: 12px;
+    border-radius: 13px;
 }}
 
 button.neon-android-qs-footer-power {{
@@ -934,32 +959,32 @@ button.neon-android-qs-footer-power {{
     background-image: none;
     border: 1px solid transparent;
     box-shadow: none;
-    border-radius: 999px;
-    min-width: 38px;
-    min-height: 36px;
-    padding: 0 12px;
+    border-radius: 19px;
+    min-width: 46px;
+    min-height: 38px;
+    padding: 0 14px;
     color: {on_error_container};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-android-qs-footer-power:hover {{
     background-color: {error_container_hover};
-    border-radius: 14px;
+    border-radius: 15px;
 }}
 
 button.neon-android-qs-footer-power:active {{
     transform: scale(0.93);
-    border-radius: 12px;
+    border-radius: 13px;
 }}
 
 /* Inline M3 Dropdown Drawers & Audio Device Lists inside Android QS */
 .ui-android .neon-qs-dd-drawer {{
     background-color: {surface_container_high};
     background-image: none;
-    border: 1px solid {outline_variant};
-    border-radius: 24px;
+    border: 1px solid {tile_border};
+    border-radius: 22px;
     padding: 10px;
     box-shadow: none;
     color: {on_surface};
@@ -979,7 +1004,7 @@ button.neon-android-qs-footer-power:active {{
 .ui-android .neon-qs-dd-list-wrap,
 .ui-android .neon-qs-device-list {{
     background-color: {surface_container_low};
-    border: 1px solid {outline_variant};
+    border: 1px solid {tile_border};
     border-radius: 18px;
     padding: 5px;
     box-shadow: none;
@@ -1267,8 +1292,8 @@ button.neon-android-dock-drawer-btn {{
     transition: background-color {d_dock_fx}ms {m3_fast_fx},
                 color {d_dock_fx}ms {m3_fast_fx},
                 border-color {d_dock_fx}ms {m3_fast_fx},
-                border-radius {d_dock_sp}ms {m3_fast_sp},
-                transform {d_dock_sp}ms {m3_fast_sp};
+                border-radius {d_dock_fx}ms {m3_fast_fx},
+                transform {d_dock_fx}ms {m3_fast_fx};
 }}
 
 button.neon-android-dock-drawer-btn:hover {{
@@ -1297,8 +1322,8 @@ button.neon-android-dock-drawer-btn:active {{
     background-color: transparent;
     background-image: none;
     transition: background-color {d_dock_fx}ms {m3_fast_fx},
-                border-radius {d_dock_sp}ms {m3_fast_sp},
-                transform {d_dock_sp}ms {m3_fast_sp};
+                border-radius {d_dock_fx}ms {m3_fast_fx},
+                transform {d_dock_fx}ms {m3_fast_fx};
 }}
 
 .ui-android button.neon-dock-item:hover {{
@@ -1311,7 +1336,7 @@ button.neon-android-dock-drawer-btn:active {{
 }}
 
 .ui-android button.neon-dock-item:active .neon-dock-icon-slot {{
-    transform: scale(0.93);
+    transform: translateY(0px) scale(0.93);
 }}
 
 .ui-android button.neon-dock-item.focused {{
@@ -1541,31 +1566,38 @@ button.neon-android-status-pill-btn:active {{
     border: 1px solid {card_border};
     border-radius: 28px;
     padding: 16px;
-    box-shadow: {card_shadow};
+    box-shadow: none;
     color: {on_surface};
+    text-shadow: none;
 }}
 
 .ui-android .neon-nc-weekday {{
-    color: {on_surface_variant};
+    color: {primary};
     font-size: 11px;
     font-weight: 700;
+    letter-spacing: 0.9px;
 }}
 
 .ui-android .neon-nc-date-title {{
     color: {on_surface};
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 800;
+    letter-spacing: -0.35px;
 }}
 
 .ui-android .neon-nc-section-title {{
     color: {on_surface};
     font-size: 14px;
     font-weight: 700;
+    letter-spacing: -0.1px;
 }}
 
 .ui-android .neon-nc-count-pill {{
     background-color: {primary_container};
     color: {on_primary_container};
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0 7px;
 }}
 
 .ui-android button.neon-nc-dnd-btn {{
@@ -1573,12 +1605,14 @@ button.neon-android-status-pill-btn:active {{
     background-image: none;
     border: 1px solid {tile_border};
     box-shadow: none;
-    border-radius: 999px;
+    border-radius: 16px;
+    min-height: 32px;
+    padding: 0 12px;
     color: {on_surface};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .ui-android button.neon-nc-dnd-btn:hover {{
@@ -1589,32 +1623,33 @@ button.neon-android-status-pill-btn:active {{
     background-color: {primary_container};
     color: {on_primary_container};
     border-color: transparent;
-    border-radius: 14px;
+    border-radius: 13px;
     box-shadow: none;
 }}
 
 .ui-android button.neon-nc-clear-btn {{
-    background-color: {secondary_container};
+    background-color: {surface_container_high};
     background-image: none;
-    border: none;
+    border: 1px solid {tile_border};
     box-shadow: none;
-    border-radius: 999px;
-    padding: 0 14px;
-    min-height: 30px;
-    color: {on_secondary_container};
+    border-radius: 14px;
+    padding: 0 12px;
+    min-height: 28px;
+    color: {on_surface_variant};
 }}
 
 .ui-android button.neon-nc-clear-btn:hover {{
-    background-color: {primary_container};
+    background-color: {secondary_container};
     border-color: transparent;
-    color: {on_primary_container};
+    color: {on_secondary_container};
 }}
 
 .ui-android .neon-nc-calendar-card {{
     background-color: {surface_container_high};
     background-image: none;
     border: 1px solid {tile_border};
-    border-radius: 24px;
+    border-radius: 22px;
+    padding: 8px 10px 8px 10px;
     box-shadow: none;
 }}
 
@@ -1628,6 +1663,15 @@ button.neon-android-status-pill-btn:active {{
     color: {on_surface_variant};
 }}
 
+.ui-android button.neon-nc-cal-day {{
+    border-radius: 10px;
+}}
+
+.ui-android button.neon-nc-cal-day.other-month {{
+    color: {on_surface_variant};
+    opacity: 0.34;
+}}
+
 .ui-android button.neon-nc-cal-day:hover,
 .ui-android button.neon-nc-cal-nav-btn:hover,
 .ui-android button.neon-nc-cal-month-btn:hover {{
@@ -1637,7 +1681,8 @@ button.neon-android-status-pill-btn:active {{
 
 .ui-android button.neon-nc-cal-day.today {{
     background-color: {secondary_container};
-    border-color: {primary};
+    border-color: alpha({primary}, 0.72);
+    border-radius: 10px;
     color: {on_secondary_container};
 }}
 
@@ -1646,6 +1691,7 @@ button.neon-android-status-pill-btn:active {{
     background-color: {primary};
     color: {on_primary};
     border-color: transparent;
+    border-radius: 10px;
     box-shadow: none;
 }}
 
@@ -1653,7 +1699,7 @@ button.neon-android-status-pill-btn:active {{
     background-color: {surface_container_high};
     background-image: none;
     border: 1px solid {tile_border};
-    border-radius: 24px;
+    border-radius: 20px;
     padding: 12px 14px;
     box-shadow: none;
     color: {on_surface};
@@ -1661,7 +1707,7 @@ button.neon-android-status-pill-btn:active {{
 
 .ui-android .neon-nc-item:hover {{
     background-color: {surface_container_highest};
-    border-color: {outline_variant};
+    border-color: alpha({outline_variant}, 0.55);
 }}
 
 .ui-android .neon-nc-item.critical {{
@@ -1671,14 +1717,17 @@ button.neon-android-status-pill-btn:active {{
 }}
 
 .ui-android .neon-nc-empty-badge {{
-    background-color: {surface_container_high};
+    background-color: {primary_container};
     border: none;
+    border-radius: 16px;
     box-shadow: none;
-    color: {on_surface_variant};
+    color: {on_primary_container};
 }}
 
 .ui-android .neon-nc-empty-title {{
     color: {on_surface};
+    font-size: 14px;
+    font-weight: 700;
 }}
 
 .ui-android .neon-nc-empty-sub {{
@@ -1690,7 +1739,7 @@ button.neon-android-status-pill-btn:active {{
     background-color: {surface_container_high};
     background-image: none;
     border: 1px solid {card_border};
-    border-radius: 24px;
+    border-radius: 22px;
     padding: 14px 16px;
     color: {on_surface};
     box-shadow: {toast_shadow};
@@ -1719,6 +1768,11 @@ button.neon-android-status-pill-btn:active {{
     box-shadow: none;
 }}
 
+.ui-android .neon-notif-icon-badge.custom-app-icon {{
+    background-color: {surface_container_highest};
+    border-radius: 12px;
+}}
+
 .ui-android .neon-notif-icon-badge.critical {{
     background-color: {error};
     border: none;
@@ -1733,6 +1787,7 @@ button.neon-android-status-pill-btn:active {{
 
 .ui-android .neon-notif-title {{
     color: {on_surface};
+    font-size: 13.5px;
     font-weight: 700;
 }}
 
@@ -1748,14 +1803,37 @@ button.neon-android-status-pill-btn:active {{
     color: {on_error};
 }}
 
+/* Refined ghost-to-tonal Material You dismiss control (zero red hover!) */
 .ui-android button.neon-notif-dismiss-btn {{
-    background-color: {surface_container_highest};
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
     color: {on_surface_variant};
+    opacity: 0.56;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                opacity {d_fast_fx}ms {m3_fast_fx},
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+.ui-android .neon-nc-item:hover button.neon-notif-dismiss-btn,
+.ui-android .neon-toast-card:hover button.neon-notif-dismiss-btn {{
+    background-color: {surface_container_highest};
+    opacity: 0.88;
 }}
 
 .ui-android button.neon-notif-dismiss-btn:hover {{
-    background-color: {error_container};
+    background-color: {secondary_container};
     border-color: transparent;
+    border-radius: 10px;
+    color: {on_secondary_container};
+    opacity: 1.0;
+}}
+
+.ui-android .neon-nc-item.critical button.neon-notif-dismiss-btn:hover,
+.ui-android .neon-toast-card.critical button.neon-notif-dismiss-btn:hover {{
+    background-color: alpha({on_error_container}, 0.16);
     color: {on_error_container};
 }}
 
@@ -1835,8 +1913,8 @@ button.neon-android-status-pill-btn:active {{
     color: {on_surface};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp},
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx},
                 opacity {d_def_fx}ms {m3_fast_fx};
 }}
 
@@ -1845,7 +1923,7 @@ button.neon-android-status-pill-btn:active {{
     background-color: {surface_container_highest};
     border-color: {outline_variant};
     border-radius: 16px;
-    transform: translateY(-2px);
+    transform: translateY(-2px) scale(1.0);
 }}
 
 /* Restart = primary_container expressive squircle */
@@ -2055,8 +2133,8 @@ button.neon-android-status-pill-btn:active {{
     border-radius: 14px;
     padding: 7px 12px;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .ui-android button.neon-spotlight-row:hover:not(.selected) {{
@@ -2161,7 +2239,7 @@ button.neon-android-status-pill-btn:active {{
     font-weight: 500;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .ui-android button.neon-ctx-item:hover,
@@ -2170,7 +2248,7 @@ button.neon-android-status-pill-btn:active {{
 .ui-android button.neon-ctx-item.submenu-open.focused {{
     background-color: {secondary_container};
     color: {on_secondary_container};
-    border-radius: 999px;
+    border-radius: 18px;
 }}
 
 .ui-android button.neon-ctx-item.submenu-open {{
@@ -2400,6 +2478,157 @@ button.neon-dialog-btn.destructive {{
 .ui-android .neon-android-qs-tile.tertiary-active:hover {{
     background-color: {tertiary_container_hover};
     transition: background-color {d_slow_fx}ms {m3_slow_fx};
+}}
+
+/* ===================== FLOATING APP DRAWER (GOOGLE / MATERIAL 3 EXPRESSIVE) ===================== */
+
+.neon-appdrawer-card.ui-android,
+.ui-android .neon-appdrawer-card {{
+    background-color: {shade_bg};
+    background-image: none;
+    border: 1px solid {card_border};
+    border-radius: 28px;
+    padding: 16px 18px 14px 18px;
+    box-shadow: none;
+    color: {on_surface};
+    text-shadow: none;
+}}
+
+.ui-android .neon-appdrawer-search-box {{
+    background-color: {surface_container_highest};
+    background-image: none;
+    border: 1px solid {tile_border};
+    border-radius: 20px;
+    padding: 0 12px 0 16px;
+    min-height: 40px;
+    box-shadow: none;
+}}
+
+.ui-android .neon-appdrawer-search-box:focus-within {{
+    background-color: {surface_container_highest};
+    border-color: {primary};
+}}
+
+.ui-android .neon-appdrawer-search-icon {{
+    color: {on_surface_variant};
+    opacity: 1.0;
+}}
+
+.ui-android entry.neon-appdrawer-search-entry {{
+    color: {on_surface};
+    caret-color: {primary};
+    font-size: 14px;
+    font-weight: 500;
+}}
+
+.ui-android entry.neon-appdrawer-search-entry text placeholder {{
+    color: {on_surface_variant};
+    opacity: 0.90;
+}}
+
+.ui-android button.neon-appdrawer-clear-btn {{
+    background-color: {surface_container_high};
+    color: {on_surface_variant};
+    border-radius: 11px;
+}}
+
+.ui-android button.neon-appdrawer-clear-btn:hover {{
+    background-color: {secondary_container};
+    color: {on_secondary_container};
+}}
+
+.ui-android .neon-appdrawer-count-pill {{
+    background-color: {surface_container_high};
+    border: 1px solid {tile_border};
+    border-radius: 16px;
+    padding: 6px 12px;
+    color: {on_surface_variant};
+    font-size: 11px;
+    font-weight: 700;
+}}
+
+.ui-android button.neon-appdrawer-cat-btn {{
+    background-color: {surface_container_high};
+    background-image: none;
+    border: 1px solid {tile_border};
+    border-radius: 16px;
+    min-height: 28px;
+    padding: 4px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    color: {on_surface_variant};
+    box-shadow: none;
+}}
+
+.ui-android button.neon-appdrawer-cat-btn:hover {{
+    background-color: {surface_container_highest};
+    border-color: {outline_variant};
+    color: {on_surface};
+}}
+
+.ui-android button.neon-appdrawer-cat-btn.active {{
+    background-color: {primary_container};
+    background-image: none;
+    border-color: transparent;
+    border-radius: 10px;
+    color: {on_primary_container};
+    box-shadow: none;
+}}
+
+.ui-android button.neon-appdrawer-cat-btn.active:hover {{
+    background-color: {primary_container_hover};
+    color: {on_primary_container};
+}}
+
+.ui-android .neon-appdrawer-divider {{
+    background-color: {outline_variant};
+    opacity: 0.65;
+    margin: 8px 2px 4px 2px;
+}}
+
+.ui-android .neon-appdrawer-scroller scrollbar slider {{
+    background-color: {outline_variant};
+}}
+
+.ui-android button.neon-appdrawer-tile {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 20px;
+    color: {on_surface};
+}}
+
+.ui-android button.neon-appdrawer-tile:hover {{
+    background-color: {surface_container_high};
+    border-color: {tile_border};
+    transform: translateY(-2px) scale(1.0);
+}}
+
+.ui-android button.neon-appdrawer-tile:active {{
+    background-color: {secondary_container};
+    border-color: transparent;
+    border-radius: 14px;
+    transform: translateY(0px) scale(0.95);
+}}
+
+.ui-android .neon-appdrawer-tile-lbl {{
+    color: {on_surface};
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+
+.ui-android .neon-appdrawer-empty-lbl {{
+    color: {on_surface_variant};
+}}
+
+.ui-android button.neon-appdrawer-reset-btn {{
+    background-color: {primary_container};
+    border-color: transparent;
+    border-radius: 16px;
+    color: {on_primary_container};
+}}
+
+.ui-android button.neon-appdrawer-reset-btn:hover {{
+    background-color: {primary_container_hover};
 }}
 
 /* Unused tonal anchor kept crisp for high-contrast lowest container embeds */

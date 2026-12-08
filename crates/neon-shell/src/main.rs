@@ -99,6 +99,10 @@ struct Cli {
     #[arg(long, hide = true, default_value_t = false)]
     open_workspaces: bool,
 
+    /// Open the floating App Drawer immediately on startup (for automated UI verification).
+    #[arg(long, hide = true, default_value_t = false)]
+    open_overview: bool,
+
     /// Open a specific context menu on startup for automated UI verification
     /// (`desktop`, `desktop-sub`, `file`, `dock`, `dock-app`, `window`, `panel`, `panel-sub`).
     #[arg(long, hide = true)]
@@ -195,6 +199,7 @@ fn main() {
     let open_shot_on_start = cli.open_screenshot_ui;
     let shot_record_mode = cli.screenshot_record_mode;
     let open_ws_on_start = cli.open_workspaces;
+    let open_overview_on_start = cli.open_overview;
     let open_ctx_on_start = cli.open_context_menu.clone();
     let open_polkit_on_start = cli.open_polkit_test;
     let open_notif_on_start = cli.open_notifications;
@@ -707,6 +712,12 @@ fn main() {
             });
         }
         let overview = Overview::build(app, Rc::clone(&shared_apps), ipc_sender, context_menu.clone());
+        if open_overview_on_start {
+            let ov_open = Rc::clone(&overview);
+            glib::timeout_add_local_once(Duration::from_millis(650), move || {
+                ov_open.set_open(true);
+            });
+        }
         {
             let wl_ref = wallpaper_layer.clone();
             let ov_ref = Rc::clone(&overview);
@@ -1003,6 +1014,7 @@ fn main() {
         context_menu.set_ui_style(initial_is_android);
         workspaces_panel.set_ui_style(initial_is_android);
         dynamic_island.set_ui_style(initial_is_android);
+        overview.set_ui_style(initial_is_android);
         let mut last_ui_style_android: Option<bool> = Some(initial_is_android);
 
         let mut legacy_cfg_stamp: Option<(Option<std::time::SystemTime>, u64, u64)> = None;
@@ -1066,6 +1078,9 @@ fn main() {
                         snapshot.appearance.ui_style =
                             neon_config::normalize_ui_style(&snapshot.appearance.ui_style).into();
                     }
+                    if open_overview_on_start {
+                        snapshot.overview_open = true;
+                    }
                     let is_android = snapshot.appearance.ui_style == "android";
                     *latest_windows.borrow_mut() = snapshot.windows.clone();
                     let combined_mode = snapshot
@@ -1096,6 +1111,7 @@ fn main() {
                         context_menu.set_ui_style(is_android);
                         workspaces_panel.set_ui_style(is_android);
                         dynamic_island.set_ui_style(is_android);
+                        overview.set_ui_style(is_android);
                     }
                     wallpaper_layer.update(&snapshot.appearance);
                     quick_settings.update_appearance(&snapshot.appearance);
@@ -1111,9 +1127,19 @@ fn main() {
                     top_panel.update(&snapshot);
                     workspaces_panel.update(&snapshot);
                     dock.update(&snapshot);
-                    overview.update(&snapshot);
 
                     let bar_margin = dock.combined_bar_height() + 10;
+                    let drawer_margin = if combined_mode {
+                        bar_margin + 14
+                    } else if snapshot.appearance.dock_position.eq_ignore_ascii_case("bottom")
+                        && !snapshot.appearance.dock_auto_hide
+                    {
+                        (snapshot.appearance.dock_height as i32).max(56) + 28
+                    } else {
+                        32
+                    };
+                    overview.set_bottom_clearance(drawer_margin);
+                    overview.update(&snapshot);
                     quick_settings.set_anchor_bottom(combined_mode, bar_margin);
                     notification_center.set_anchor_bottom(combined_mode, bar_margin);
                     toast_overlay.set_anchor_bottom(combined_mode, bar_margin);

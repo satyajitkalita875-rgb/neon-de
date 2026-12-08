@@ -506,6 +506,7 @@ impl Dock {
         let android_drawer_icon = QsVectorIcon::new(QsIconKind::AppDrawer, 20);
         let android_drawer_btn = Button::new();
         android_drawer_btn.add_css_class("neon-android-dock-drawer-btn");
+        android_drawer_btn.set_focus_on_click(false);
         android_drawer_btn.set_halign(Align::Center);
         android_drawer_btn.set_valign(Align::Center);
         android_drawer_btn.set_overflow(gtk4::Overflow::Visible);
@@ -588,6 +589,7 @@ impl Dock {
         }
         let activities_btn = Button::new();
         activities_btn.add_css_class("neon-ws-taskview-btn");
+        activities_btn.set_focus_on_click(false);
         activities_btn.set_child(Some(&ws_icon_area));
         activities_btn.set_tooltip_text(Some("Task View & Workspaces (Super+1–0)"));
         {
@@ -2883,6 +2885,7 @@ fn make_widget_dock_button(
 ) -> Button {
     let btn = Button::new();
     btn.add_css_class("neon-dock-item");
+    btn.set_focus_on_click(false);
     btn.set_overflow(gtk4::Overflow::Visible);
     btn.set_halign(Align::Center);
     btn.set_valign(Align::Fill);

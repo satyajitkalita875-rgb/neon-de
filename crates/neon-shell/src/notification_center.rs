@@ -18,8 +18,8 @@ use std::{
 
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerKey,
-    EventControllerScroll, EventControllerScrollFlags, GestureClick, Grid, Label, Orientation,
-    Overflow, PolicyType, ScrolledWindow, gdk, glib, prelude::*,
+    EventControllerScroll, EventControllerScrollFlags, GestureClick, GestureDrag, Grid, Label,
+    Orientation, Overflow, PolicyType, ScrolledWindow, gdk, glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use neon_ipc::{AppearanceInfo, EffectsInfo, IpcRequest, WindowInfo};
@@ -34,8 +34,8 @@ use crate::{
     qs_icons::{QsIconKind, QsVectorIcon},
 };
 
-const NC_WIDTH: i32 = 348;
-const NC_HEIGHT: i32 = 610;
+const NC_WIDTH: i32 = 356;
+const NC_HEIGHT: i32 = 648;
 const CALENDAR_CELLS: usize = 42;
 
 type StateChangeListeners = Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>;
@@ -72,7 +72,7 @@ impl MiniCalendarWidget {
         let today_date = current_local_date();
         let initial_cells = build_calendar_cells(today_date.year, today_date.month);
 
-        let card = GtkBox::new(Orientation::Vertical, 6);
+        let card = GtkBox::new(Orientation::Vertical, 4);
         card.add_css_class("neon-nc-calendar-card");
         card.set_vexpand(false);
         card.set_valign(Align::Start);
@@ -85,6 +85,7 @@ impl MiniCalendarWidget {
         header.set_size_request(-1, 28);
 
         let prev_btn = Button::new();
+        prev_btn.set_focus_on_click(false);
         prev_btn.add_css_class("neon-nc-cal-nav-btn");
         prev_btn.set_size_request(28, 28);
         prev_btn.set_hexpand(false);
@@ -96,6 +97,7 @@ impl MiniCalendarWidget {
         prev_btn.set_child(Some(prev_icon.widget()));
 
         let month_btn = Button::new();
+        month_btn.set_focus_on_click(false);
         month_btn.add_css_class("neon-nc-cal-month-btn");
         month_btn.set_hexpand(true);
         month_btn.set_vexpand(false);
@@ -107,6 +109,7 @@ impl MiniCalendarWidget {
         month_btn.set_child(Some(&month_label));
 
         let next_btn = Button::new();
+        next_btn.set_focus_on_click(false);
         next_btn.add_css_class("neon-nc-cal-nav-btn");
         next_btn.set_size_request(28, 28);
         next_btn.set_hexpand(false);
@@ -147,6 +150,7 @@ impl MiniCalendarWidget {
         let mut cells = Vec::with_capacity(CALENDAR_CELLS);
         for idx in 0..CALENDAR_CELLS {
             let btn = Button::new();
+            btn.set_focus_on_click(false);
             btn.add_css_class("neon-nc-cal-day");
             btn.set_size_request(30, 30);
             btn.set_hexpand(false);
@@ -403,6 +407,7 @@ impl NotificationCenterPanel {
         date_col.append(&date_label);
 
         let dnd_btn = Button::new();
+        dnd_btn.set_focus_on_click(false);
         dnd_btn.add_css_class("neon-nc-dnd-btn");
         dnd_btn.set_valign(Align::Center);
         dnd_btn.set_size_request(82, 28);
@@ -455,6 +460,7 @@ impl NotificationCenterPanel {
         head_spacer.set_hexpand(true);
 
         let clear_btn = Button::new();
+        clear_btn.set_focus_on_click(false);
         clear_btn.add_css_class("neon-nc-clear-btn");
         clear_btn.set_valign(Align::Center);
         clear_btn.set_size_request(-1, 26);
@@ -875,6 +881,45 @@ impl NotificationCenterPanel {
                 row_card.add_css_class("ui-android");
             }
             *card_slot.borrow_mut() = Some(row_card.clone());
+
+            // Android-style horizontal swipe-to-dismiss gesture (left or right > 68px)
+            {
+                let drag = GestureDrag::new();
+                let card_swipe = row_card.clone();
+                let store_swipe = Arc::clone(&self.store);
+                let nc_swipe = self.clone();
+                let dismissed = Rc::new(Cell::new(false));
+                drag.connect_drag_end(move |_, ox, oy| {
+                    if dismissed.get() {
+                        return;
+                    }
+                    if ox.abs() >= 68.0 && ox.abs() > oy.abs() * 1.35 {
+                        dismissed.set(true);
+                        let exit_class = if ox < 0.0 {
+                            "nc-item-exit-left"
+                        } else {
+                            "nc-item-exit"
+                        };
+                        if motion_on
+                            && !card_swipe.has_css_class("nc-item-exit")
+                            && !card_swipe.has_css_class("nc-item-exit-left")
+                        {
+                            card_swipe.add_css_class(exit_class);
+                            let st = Arc::clone(&store_swipe);
+                            let nc_c = nc_swipe.clone();
+                            glib::timeout_add_local_once(Duration::from_millis(180), move || {
+                                st.dismiss(id, 2);
+                                nc_c.refresh_notifications();
+                            });
+                        } else {
+                            store_swipe.dismiss(id, 2);
+                            nc_swipe.refresh_notifications();
+                        }
+                    }
+                });
+                row_card.add_controller(drag);
+            }
+
             self.list_box.append(&row_card);
         }
     }

@@ -1331,6 +1331,7 @@ impl WindowManager {
             }
         }
 
+        let fit_size = work_area.clamp_size(size);
         if was_unmapped && !size.is_empty() {
             if let Some(win) = self.windows.get_mut(&id) {
                 win.mapped = true;
@@ -1338,25 +1339,42 @@ impl WindowManager {
             if is_floating {
                 let target_loc = if let Some(prect) = parent_rect {
                     // Re-center transient dialogs precisely over their parent once real size is known.
-                    work_area.clamp_origin(prect.center_size(size), size)
+                    work_area.clamp_origin(prect.center_size(fit_size), fit_size)
                 } else if !rules_centered {
                     // GNOME/KDE center-first placement using the window's actual committed size,
                     // gently cascading only when another visible floating window is already there.
                     self.compute_floating_placement_excluding(
                         work_area,
-                        size,
+                        fit_size,
                         parent,
                         false,
                         Some(id),
                     )
                 } else {
-                    return None;
+                    let cur_loc = self.windows.get(&id)?.current_geometry.loc;
+                    let clamped = work_area.clamp_origin(cur_loc, fit_size);
+                    if clamped == cur_loc {
+                        return None;
+                    }
+                    clamped
                 };
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.floating_geometry.loc = target_loc;
                     win.current_geometry.loc = target_loc;
                 }
                 return Some(target_loc);
+            }
+        } else if is_floating && !size.is_empty() {
+            // Keep already-mapped floating windows inside `work_area` if the client expands
+            // itself (e.g. sidebars opening or self-resize) or drifted beyond the screen edges.
+            let cur_loc = self.windows.get(&id)?.current_geometry.loc;
+            let clamped = work_area.clamp_origin(cur_loc, fit_size);
+            if clamped != cur_loc {
+                if let Some(win) = self.windows.get_mut(&id) {
+                    win.floating_geometry.loc = clamped;
+                    win.current_geometry.loc = clamped;
+                }
+                return Some(clamped);
             }
         }
         None
@@ -1776,6 +1794,36 @@ impl WindowManager {
         }
     }
 
+    /// Clamps a floating window's geometry strictly inside `work_area` (shrinking oversized
+    /// dimensions and shifting off-screen origins back in bounds). Returns `Some(update)` when
+    /// either origin or size changed.
+    pub fn clamp_floating_window(
+        &mut self,
+        id: WindowId,
+        work_area: Rect,
+    ) -> Option<WindowLayoutUpdate> {
+        let clamped_changed = {
+            let win = self.windows.get_mut(&id)?;
+            if !win.mode.is_floating() {
+                return None;
+            }
+            let cur = win.current_geometry;
+            let clamped = work_area.clamp_rect(cur);
+            if clamped == cur {
+                false
+            } else {
+                win.current_geometry = clamped;
+                win.floating_geometry = clamped;
+                true
+            }
+        };
+        if clamped_changed {
+            self.layout_update_for(id, work_area)
+        } else {
+            None
+        }
+    }
+
     fn sync_geometry_for_mode(&mut self, id: WindowId, work_area: Rect) {
         let snap_gap = self.snap_gap;
         let Some(win) = self.windows.get_mut(&id) else {
@@ -1784,6 +1832,7 @@ impl WindowManager {
 
         match &win.mode {
             WindowMode::Floating => {
+                win.floating_geometry = work_area.clamp_rect(win.floating_geometry);
                 win.current_geometry = win.floating_geometry;
             }
             WindowMode::Tiled => {}
@@ -2234,5 +2283,36 @@ mod tests {
         let b_max = wm.set_maximized(browser.id, true, work_area).unwrap();
         assert_eq!(b_max.target_location, Some(Point::new(0, 32)));
         assert_eq!(b_max.configure_size, Some(Size::new(1920, 996)));
+    }
+
+    #[test]
+    fn floating_windows_stay_clamped_on_self_resize_unmaximize_and_work_area_shrink() {
+        let mut wm = WindowManager::default();
+        let wa = Rect::new(Point::new(0, 0), Size::new(1920, 1028));
+
+        let win = wm.register_window(wa, None);
+        wm.update_committed_size(win.id, Size::new(584, 900), wa);
+        wm.set_floating_location(win.id, Point::new(1300, 120));
+
+        // 1. Mapped client grows taller so y + h = 120 + 992 = 1112 > 1028 -> pulls upward!
+        let adjusted = wm
+            .update_committed_size(win.id, Size::new(584, 992), wa)
+            .expect("growing floating window overflowing bottom must reposition in bounds");
+        assert_eq!(adjusted, Point::new(1300, 36));
+        assert!(adjusted.y + 992 <= 1028);
+
+        // 2. Unmaximizing clamps stale off-screen floating_geometry strictly inside work_area.
+        wm.set_floating_location(win.id, Point::new(-18, 103));
+        wm.set_maximized(win.id, true, wa);
+        let restored = wm.set_maximized(win.id, false, wa).unwrap();
+        assert_eq!(restored.target_location, Some(Point::new(0, 36)));
+
+        // 3. Shrinking work_area (e.g. dock/panel becomes always-visible) clamps & shrinks oversized window.
+        let smaller_wa = Rect::new(Point::new(0, 27), Size::new(1920, 950));
+        let clamped_up = wm
+            .clamp_floating_window(win.id, smaller_wa)
+            .expect("work_area shrink must clamp oversized floating window");
+        assert_eq!(clamped_up.target_location, Some(Point::new(0, 27)));
+        assert_eq!(clamped_up.configure_size, Some(Size::new(584, 950)));
     }
 }

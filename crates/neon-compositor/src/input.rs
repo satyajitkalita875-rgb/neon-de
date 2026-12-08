@@ -950,13 +950,21 @@ fn handle_pointer_button_raw(
                                     .map(|s| s.w)
                                     .unwrap_or(old_size.w)
                                     .max(200);
+                                let new_h = update
+                                    .configure_size
+                                    .map(|s| s.h)
+                                    .unwrap_or(old_size.h)
+                                    .max(120);
                                 let ratio_x = ((pos.x - old_loc.x as f64) / old_size.w as f64)
                                     .clamp(0.12, 0.88);
-                                let new_x = (pos.x - new_w as f64 * ratio_x).round() as i32;
-                                let new_y =
-                                    (pos.y - 24.0).round().max(work_area.loc.y as f64) as i32;
-                                let adjusted: smithay::utils::Point<i32, smithay::utils::Logical> =
-                                    (new_x, new_y).into();
+                                let raw_x = (pos.x - new_w as f64 * ratio_x).round() as i32;
+                                let raw_y = (pos.y - 24.0).round() as i32;
+                                let drag_bounds = state.drag_bounds_for(id);
+                                let adjusted = crate::grabs::clamp_move_location(
+                                    (raw_x, raw_y).into(),
+                                    (new_w, new_h).into(),
+                                    drag_bounds,
+                                );
                                 state.space.map_element(window.clone(), adjusted, true);
                                 state
                                     .wm

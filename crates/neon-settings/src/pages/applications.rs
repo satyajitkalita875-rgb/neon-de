@@ -7,7 +7,10 @@ use gtk4::{
     Align, Box as GtkBox, Button, DropDown, Orientation, ScrolledWindow, SearchEntry, Spinner,
     StringList, prelude::*,
 };
-use neon_system::apps::{self, InstalledApp};
+use neon_system::{
+    apps::{self, InstalledApp},
+    portals,
+};
 
 use crate::{
     state::SettingsController,
@@ -82,7 +85,7 @@ fn render_apps(root: &GtkBox, ctrl: Rc<SettingsController>, data: AppsData) {
             "File Manager",
             &["inode/directory"],
             &data.default_files,
-            &["FileManager", "System"],
+            &["FileManager"],
         ),
         (
             "Terminal",
@@ -143,7 +146,13 @@ fn render_apps(root: &GtkBox, ctrl: Rc<SettingsController>, data: AppsData) {
                 let role = role_name.clone();
                 let m = mimes_owned.clone();
                 run_async(
-                    move || apps::set_default_mime_app(&desktop_id, &m),
+                    move || {
+                        apps::set_default_mime_app(&desktop_id, &m)?;
+                        if m.contains(&"inode/directory") {
+                            portals::sync_file_chooser_portal(Some(&desktop_id), true);
+                        }
+                        Ok::<(), String>(())
+                    },
                     move |res| match res {
                         Ok(()) => ctrl_done.set_status_ok(&format!("Updated default {role}")),
                         Err(e) => ctrl_done.set_status_err(&format!("Failed: {e}")),

@@ -365,6 +365,7 @@ pub fn build_notification_icon_badge(
         glyph.widget().set_vexpand(true);
         badge.append(glyph.widget());
     } else if let Some(img) = resolve_custom_app_icon(item, icon_size) {
+        badge.add_css_class("custom-app-icon");
         img.set_hexpand(true);
         img.set_vexpand(true);
         badge.append(&img);
@@ -381,9 +382,10 @@ pub fn build_notification_icon_badge(
     badge
 }
 
-/// Builds a true 1:1 circular `22×22` dismiss button with a 4× supersampled Lucide `Close` glyph.
+/// Builds a clean, focus-ring-free dismiss button with a 4× supersampled Lucide `Close` glyph.
 pub fn build_dismiss_button(tooltip: &str) -> Button {
     let btn = Button::new();
+    btn.set_focus_on_click(false);
     btn.add_css_class("neon-notif-dismiss-btn");
     btn.set_size_request(22, 22);
     btn.set_hexpand(false);
@@ -476,6 +478,7 @@ where
 
     // Clickable summary + body -> triggers D-Bus ActionInvoked + FocusWindow
     let body_btn = Button::new();
+    body_btn.set_focus_on_click(false);
     body_btn.add_css_class("neon-notif-body-btn");
     let body_col = GtkBox::new(Orientation::Vertical, 2);
     let summary = Label::new(Some(&item.summary));
@@ -514,6 +517,7 @@ where
         act_row.add_css_class("neon-notif-actions-row");
         for (idx, act) in actions.into_iter().enumerate() {
             let abtn = Button::new();
+            abtn.set_focus_on_click(false);
             abtn.add_css_class("neon-notif-action-btn");
             if idx == 0 {
                 abtn.add_css_class("primary");
@@ -1058,7 +1062,7 @@ mod tests {
         // Notification Center outer card must stay 24px radius to match neon-renderer blur
         assert!(css.contains(".neon-nc-panel-card {\n"));
         assert!(css.contains("border-radius: 24px;"));
-        // Dismiss button must be true 1:1 22x22 circle with zero horizontal padding
+        // Dismiss button must be true 1:1 22x22 circle with zero horizontal padding and zero red hover
         let dismiss_pos = css
             .find("button.neon-notif-dismiss-btn {")
             .expect("dismiss button rule present");
@@ -1067,6 +1071,32 @@ mod tests {
         assert!(dismiss_block.contains("min-height: 22px;"));
         assert!(dismiss_block.contains("padding: 0;"));
         assert!(dismiss_block.contains("border-radius: 999px;"));
+        let dismiss_hover_pos = css
+            .find("button.neon-notif-dismiss-btn:hover {")
+            .expect("dismiss button hover rule present");
+        let dismiss_hover_block = &css[dismiss_hover_pos..dismiss_hover_pos + 180];
+        assert!(
+            !dismiss_hover_block.contains("239, 68, 68"),
+            "dismiss button hover must not use harsh red fill"
+        );
+
+        let android_css = crate::style::build_shell_css(
+            &neon_ipc::AppearanceInfo {
+                ui_style: "android".into(),
+                ..Default::default()
+            },
+            &neon_ipc::EffectsInfo::default(),
+        );
+        let android_dis_pos = android_css
+            .find(".ui-android button.neon-notif-dismiss-btn:hover {")
+            .expect("android dismiss hover rule present");
+        let android_dis_block = &android_css[android_dis_pos..android_dis_pos + 220];
+        assert!(
+            !android_dis_block.contains("239, 68, 68")
+                && !android_dis_block.contains("#93000a")
+                && !android_dis_block.contains("error"),
+            "Android dismiss button hover must use calm tonal surface, not red"
+        );
         // Toast stack provides shadow breathing room so floating shadow never clips
         assert!(css.contains(".neon-toast-stack {"));
         assert!(css.contains(".neon-toast-progress {"));

@@ -110,6 +110,7 @@ pub fn should_blur_layer_surface(namespace: &str, android_opaque_chrome: bool) -
             | "neon-dock"
             | "neon-quick-settings"
             | "neon-notification-center"
+            | "neon-overview"
             | "neon-spotlight"
     )
 }
@@ -548,7 +549,7 @@ impl NeonRenderer {
                 }
                 OverlayAnim::PendingOpen { .. } => unreachable!(),
             },
-            "neon-screencast-picker" | "neon-screenshot-bar" => match anim {
+            "neon-screencast-picker" | "neon-screenshot-bar" | "neon-overview" => match anim {
                 OverlayAnim::Opening { started } => {
                     let elapsed = started.elapsed().as_secs_f32() * speed;
                     const DUR: f32 = 0.34;
@@ -915,7 +916,7 @@ impl NeonRenderer {
                             );
                             blur_ov.insert(idx, (layer.clone(), geo, 10.0_f32, 22i32));
                         }
-                        "neon-quick-settings" | "neon-notification-center" => {
+                        "neon-quick-settings" | "neon-notification-center" | "neon-overview" => {
                             blur_ov.push((layer.clone(), geo, 24.0_f32, 0i32));
                         }
                         "neon-dock-preview" => {
@@ -935,6 +936,7 @@ impl NeonRenderer {
                         }
                         "neon-quick-settings-backdrop"
                         | "neon-notification-center-backdrop"
+                        | "neon-overview-backdrop"
                         | "neon-workspaces-backdrop"
                         | "neon-screencast-picker-backdrop"
                         | "neon-context-menu-backdrop"
@@ -2538,6 +2540,7 @@ mod tests {
             "neon-dock",
             "neon-quick-settings",
             "neon-notification-center",
+            "neon-overview",
             "neon-spotlight",
         ] {
             assert!(

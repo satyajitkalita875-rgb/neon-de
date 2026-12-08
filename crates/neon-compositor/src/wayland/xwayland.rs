@@ -402,8 +402,11 @@ impl XwmHandler for NeonState {
             if size.w <= 0 || size.h <= 0 {
                 size = (640, 480).into();
             }
-            let wm_size = to_wm_size(size);
             let eff_wa = self.effective_work_area_for(id);
+            if !is_splash && !is_client_pos {
+                size = from_wm_size(eff_wa.clamp_size(to_wm_size(size)));
+            }
+            let wm_size = to_wm_size(size);
 
             let mut loc: Point<i32, Logical> = if is_splash {
                 from_wm_point(output_full.clamp_origin(output_full.center_size(wm_size), wm_size))
@@ -637,11 +640,13 @@ impl XwmHandler for NeonState {
                     if let Some(h) = h {
                         geo.size.h = h as i32;
                     }
-                    if self.ssd_windows.contains(id) {
-                        let min_y = self.work_area().loc.y + neon_scene::MACOS_TITLEBAR_HEIGHT;
-                        if geo.loc.y < min_y {
-                            geo.loc.y = min_y;
-                        }
+                    if !is_client_positioned_type(&window) {
+                        let eff_wa = self.effective_work_area_for(*id);
+                        let clamped = eff_wa.clamp_rect(to_wm_rect(geo));
+                        geo = Rectangle::new(
+                            from_wm_point(clamped.loc),
+                            from_wm_size(clamped.size),
+                        );
                     }
                     if let Some(rec) = self.wm.get_mut(*id) {
                         rec.current_geometry = to_wm_rect(geo);

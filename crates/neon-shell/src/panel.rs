@@ -1329,28 +1329,28 @@ pub(crate) fn draw_network_status_icon(
     match kind {
         ConnectionKind::Wifi => {
             let cx = 9.0;
-            let cy = 12.6;
-            let a_start = -PI * 0.74;
-            let a_end = -PI * 0.26;
+            let cy = 12.4;
+            let a_start = -132.0_f64.to_radians();
+            let a_end = -48.0_f64.to_radians();
             cr.set_line_cap(gtk4::cairo::LineCap::Round);
-            cr.set_line_width(1.65);
+            cr.set_line_width(1.7);
 
-            // Outer arc (>= 68% strength)
-            cr.set_source_rgba(r, g, b, if strength >= 68 { 0.96 } else { 0.28 });
+            // Outer arc (>= 67% strength)
+            cr.set_source_rgba(r, g, b, if strength >= 67 { 0.96 } else { 0.26 });
             cr.new_sub_path();
-            cr.arc(cx, cy, 10.2, a_start, a_end);
+            cr.arc(cx, cy, 9.6, a_start, a_end);
             let _ = cr.stroke();
 
-            // Middle arc (>= 36% strength)
-            cr.set_source_rgba(r, g, b, if strength >= 36 { 0.96 } else { 0.28 });
+            // Middle arc (>= 34% strength)
+            cr.set_source_rgba(r, g, b, if strength >= 34 { 0.96 } else { 0.26 });
             cr.new_sub_path();
-            cr.arc(cx, cy, 7.0, a_start, a_end);
+            cr.arc(cx, cy, 6.5, a_start, a_end);
             let _ = cr.stroke();
 
             // Inner arc (connected)
-            cr.set_source_rgba(r, g, b, if strength >= 1 { 0.96 } else { 0.36 });
+            cr.set_source_rgba(r, g, b, if strength >= 1 { 0.96 } else { 0.34 });
             cr.new_sub_path();
-            cr.arc(cx, cy, 3.85, a_start, a_end);
+            cr.arc(cx, cy, 3.55, a_start, a_end);
             let _ = cr.stroke();
 
             // Crisp base dot
@@ -1440,24 +1440,24 @@ pub(crate) fn draw_bluetooth_status_icon(
 
     let cx = 7.5;
     cr.set_source_rgba(r, g, b, 0.96);
-    cr.set_line_width(1.42);
+    cr.set_line_width(1.36);
     cr.set_line_cap(gtk4::cairo::LineCap::Round);
     cr.set_line_join(gtk4::cairo::LineJoin::Round);
 
-    // Classic Bluetooth rune
-    cr.move_to(cx - 3.0, 4.7);
-    cr.line_to(cx + 3.2, 9.9);
-    cr.line_to(cx, 13.0);
-    cr.line_to(cx, 2.0);
-    cr.line_to(cx + 3.2, 5.1);
-    cr.line_to(cx - 3.0, 10.3);
+    // Sleek Material Symbols Bluetooth rune
+    cr.move_to(cx - 2.6, 4.9);
+    cr.line_to(cx + 2.7, 9.9);
+    cr.line_to(cx, 12.7);
+    cr.line_to(cx, 2.3);
+    cr.line_to(cx + 2.7, 5.1);
+    cr.line_to(cx - 2.6, 10.1);
     let _ = cr.stroke();
 
     // Twin connected-device indicator dots (left & right)
     cr.new_sub_path();
-    cr.arc(1.8, 7.5, 1.15, 0.0, 2.0 * PI);
+    cr.arc(1.9, 7.5, 1.1, 0.0, 2.0 * PI);
     cr.new_sub_path();
-    cr.arc(13.2, 7.5, 1.15, 0.0, 2.0 * PI);
+    cr.arc(13.1, 7.5, 1.1, 0.0, 2.0 * PI);
     let _ = cr.fill();
 
     let _ = cr.restore();

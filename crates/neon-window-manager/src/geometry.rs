@@ -61,14 +61,44 @@ impl Rect {
         Point::new(cx, cy)
     }
 
-    /// Clamps a window's origin so that it stays reasonably visible inside `self`.
+    /// Clamps a window's size so it fits within `self` without collapsing empty sizes.
+    pub fn clamp_size(self, child_size: Size) -> Size {
+        if child_size.is_empty() {
+            return child_size;
+        }
+        Size::new(
+            child_size.w.min(self.size.w.max(1)),
+            child_size.h.min(self.size.h.max(1)),
+        )
+    }
+
+    /// Clamps a window's origin so that it stays completely inside `self`.
     pub fn clamp_origin(self, origin: Point, child_size: Size) -> Point {
-        let max_x = (self.loc.x + self.size.w - child_size.w.max(160)).max(self.loc.x);
-        let max_y = (self.loc.y + self.size.h - child_size.h.max(100)).max(self.loc.y);
+        let eff_w = if child_size.w <= 0 {
+            160
+        } else {
+            child_size.w
+        }
+        .min(self.size.w.max(1));
+        let eff_h = if child_size.h <= 0 {
+            100
+        } else {
+            child_size.h
+        }
+        .min(self.size.h.max(1));
+        let max_x = (self.loc.x + self.size.w - eff_w).max(self.loc.x);
+        let max_y = (self.loc.y + self.size.h - eff_h).max(self.loc.y);
         Point::new(
             origin.x.clamp(self.loc.x, max_x),
             origin.y.clamp(self.loc.y, max_y),
         )
+    }
+
+    /// Clamps both size and origin of `rect` so the entire rectangle lies strictly inside `self`.
+    pub fn clamp_rect(self, rect: Rect) -> Rect {
+        let size = self.clamp_size(rect.size);
+        let loc = self.clamp_origin(rect.loc, size);
+        Rect::new(loc, size)
     }
 }
 
@@ -215,5 +245,20 @@ mod tests {
         let r35 = SnapRegion::RightOneThird.target_rect(area, 8);
         assert_eq!(r35.loc.x, l65.loc.x + l65.size.w + 8);
         assert_eq!(r35.loc.x + r35.size.w + 8, 1280);
+    }
+
+    #[test]
+    fn clamp_rect_constrains_offscreen_and_oversized_windows_inside_work_area() {
+        let wa = Rect::new(Point::new(0, 0), Size::new(1920, 1028));
+
+        // Window sticking off left edge and below bottom dock
+        let off = Rect::new(Point::new(-18, 103), Size::new(583, 991));
+        let clamped = wa.clamp_rect(off);
+        assert_eq!(clamped, Rect::new(Point::new(0, 37), Size::new(583, 991)));
+        assert!(clamped.loc.y + clamped.size.h <= 1028);
+
+        // Oversized window taller & wider than work_area shrinks to fit cleanly
+        let huge = Rect::new(Point::new(-50, 200), Size::new(2100, 1200));
+        assert_eq!(wa.clamp_rect(huge), Rect::new(Point::new(0, 0), Size::new(1920, 1028)));
     }
 }

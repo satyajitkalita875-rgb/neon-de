@@ -49,12 +49,12 @@ use crate::{
 
 const QS_WIDTH: i32 = 324;
 const ANDROID_QS_WIDTH: i32 = 356;
-/// Scrollable body viewport height bounds for the Android Quick Settings shade (below the
-/// sticky header) so it never collapses under `resizable(false)` and expanded inline drawers
-/// never overlap the bottom taskbar or scroll the clock header off-screen.
-const ANDROID_QS_MIN_HEIGHT_WITH_BRIGHTNESS: i32 = 490;
-const ANDROID_QS_MIN_HEIGHT_NO_BRIGHTNESS: i32 = 430;
-const ANDROID_QS_MAX_HEIGHT: i32 = 610;
+/// Scrollable body viewport height bounds for the Android Quick Settings shade (between the
+/// sticky clock/battery header and sticky Settings/Power footer) so it never collapses under
+/// `resizable(false)` and expanded inline drawers open smoothly without clipping the brightness bar.
+const ANDROID_QS_MIN_HEIGHT_WITH_BRIGHTNESS: i32 = 460;
+const ANDROID_QS_MIN_HEIGHT_NO_BRIGHTNESS: i32 = 420;
+const ANDROID_QS_MAX_HEIGHT: i32 = 600;
 
 pub(crate) fn qs_card_width(is_android: bool) -> i32 {
     if is_android {
@@ -71,6 +71,8 @@ pub(crate) fn qs_view_page_name(is_android: bool) -> &'static str {
 type StateChangeListeners = Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>;
 type VoidCallback = Rc<RefCell<Option<Box<dyn Fn()>>>>;
 type AudioDeviceSig = Vec<(u32, String, bool)>;
+type WifiListSig = Vec<(String, bool, u8, bool)>;
+type BtListSig = Vec<(String, String, bool, bool)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveConnDropdown {
@@ -117,11 +119,13 @@ pub struct QuickSettingsPanel {
     header_title_lbl: Label,
     // Connectivity Row: 2×1 Split Pills with spring-flip dropdown chevrons
     wifi_pill: GtkBox,
+    wifi_icon: QsCircleBadge,
     wifi_main_btn: Button,
     wifi_sub: Label,
     wifi_arrow_icon: QsVectorIcon,
     wifi_enabled_state: Rc<Cell<bool>>,
     bt_pill: GtkBox,
+    bt_icon: QsCircleBadge,
     bt_main_btn: Button,
     bt_sub: Label,
     bt_arrow_icon: QsVectorIcon,
@@ -133,6 +137,7 @@ pub struct QuickSettingsPanel {
     conn_dd_revealer: Revealer,
     conn_dd_card: GtkBox,
     conn_dd_stack: Stack,
+    wifi_dd_head_icon: QsCircleBadge,
     wifi_dd_switch: Switch,
     wifi_dd_status: Label,
     wifi_dd_list: GtkBox,
@@ -140,10 +145,13 @@ pub struct QuickSettingsPanel {
     wifi_pw_revealer: Revealer,
     wifi_pw_entry: PasswordEntry,
     wifi_pw_ssid: Rc<RefCell<Option<String>>>,
+    last_wifi_sig: Rc<RefCell<Option<WifiListSig>>>,
+    bt_dd_head_icon: QsCircleBadge,
     bt_dd_switch: Switch,
     bt_dd_status: Label,
     bt_dd_list: GtkBox,
     bt_rescan_icon: QsVectorIcon,
+    last_bt_sig: Rc<RefCell<Option<BtListSig>>>,
     bg_tx: mpsc::Sender<DropdownBgEvent>,
     bg_rx: Rc<RefCell<mpsc::Receiver<DropdownBgEvent>>>,
     bg_poll_active: Rc<Cell<bool>>,
@@ -195,6 +203,7 @@ pub struct QuickSettingsPanel {
     pm_perf_btn: Button,
     // Android 16 / Material 3 Expressive Quick Settings Shade widgets
     android_scroller: ScrolledWindow,
+    android_scroll_gen: Rc<Cell<u64>>,
     android_clock_lbl: Label,
     android_date_lbl: Label,
     android_battery_pill: GtkBox,
@@ -204,10 +213,12 @@ pub struct QuickSettingsPanel {
     android_brightness_scale: Scale,
     android_brightness_pct: Label,
     android_wifi_tile: GtkBox,
+    android_wifi_icon: QsVectorIcon,
     android_wifi_main_btn: Button,
     android_wifi_sub: Label,
     android_wifi_chevron: QsVectorIcon,
     android_bt_tile: GtkBox,
+    android_bt_icon: QsVectorIcon,
     android_bt_main_btn: Button,
     android_bt_sub: Label,
     android_bt_chevron: QsVectorIcon,
@@ -308,6 +319,9 @@ impl QuickSettingsPanel {
         let (bg_tx, bg_rx) = mpsc::channel::<DropdownBgEvent>();
         let last_sinks_sig: Rc<RefCell<AudioDeviceSig>> = Rc::new(RefCell::new(Vec::new()));
         let last_sources_sig: Rc<RefCell<AudioDeviceSig>> = Rc::new(RefCell::new(Vec::new()));
+        let last_wifi_sig: Rc<RefCell<Option<WifiListSig>>> = Rc::new(RefCell::new(None));
+        let last_bt_sig: Rc<RefCell<Option<BtListSig>>> = Rc::new(RefCell::new(None));
+        let android_scroll_gen = Rc::new(Cell::new(0u64));
 
         // Outer frosted-glass Control Center card (single unified surface — no separate pages)
         let card = GtkBox::new(Orientation::Vertical, 0);
@@ -344,7 +358,7 @@ impl QuickSettingsPanel {
         let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
         header_spacer.set_hexpand(true);
 
-        let power_menu_btn = Button::new();
+        let power_menu_btn = new_qs_button();
         power_menu_btn.add_css_class("neon-qs-header-power-btn");
         power_menu_btn.set_tooltip_text(Some("Power Menu"));
         let pm_btn_inner = GtkBox::new(Orientation::Horizontal, 5);
@@ -369,7 +383,7 @@ impl QuickSettingsPanel {
         conn_row.set_homogeneous(true);
         conn_row.set_hexpand(true);
 
-        let (wifi_pill, wifi_main_btn, wifi_sub, wifi_arrow_btn, wifi_arrow_icon) =
+        let (wifi_pill, wifi_icon, wifi_main_btn, wifi_sub, wifi_arrow_btn, wifi_arrow_icon) =
             build_split_connectivity_pill(QsIconKind::Wifi { strength: 100 }, "Wi-Fi", "Checking…");
         {
             let sys_tx_w = sys_tx.clone();
@@ -379,7 +393,7 @@ impl QuickSettingsPanel {
             });
         }
 
-        let (bt_pill, bt_main_btn, bt_sub, bt_arrow_btn, bt_arrow_icon) =
+        let (bt_pill, bt_icon, bt_main_btn, bt_sub, bt_arrow_btn, bt_arrow_icon) =
             build_split_connectivity_pill(QsIconKind::Bluetooth, "Bluetooth", "Checking…");
         {
             let sys_tx_b = sys_tx.clone();
@@ -396,7 +410,7 @@ impl QuickSettingsPanel {
         // Inline Material 3 Expressive Dropdown Drawer expanding smoothly right inside Control Center
         let conn_dd_revealer = Revealer::new();
         conn_dd_revealer.set_transition_type(RevealerTransitionType::SlideDown);
-        conn_dd_revealer.set_transition_duration(320);
+        conn_dd_revealer.set_transition_duration(230);
         conn_dd_revealer.set_reveal_child(false);
 
         let conn_dd_wrap = GtkBox::new(Orientation::Vertical, 0);
@@ -409,21 +423,27 @@ impl QuickSettingsPanel {
         conn_dd_stack.set_hhomogeneous(true);
         conn_dd_stack.set_vhomogeneous(false);
         conn_dd_stack.set_transition_type(StackTransitionType::Crossfade);
-        conn_dd_stack.set_transition_duration(180);
+        conn_dd_stack.set_transition_duration(150);
 
         // --- Inline Wi-Fi Dropdown Body ---
         let wifi_dd_body = GtkBox::new(Orientation::Vertical, 6);
-        let (wifi_dd_head, wifi_rescan_btn, wifi_rescan_icon, wifi_dd_switch, wifi_dd_status) =
-            build_inline_dd_header(
-                QsIconKind::Wifi { strength: 100 },
-                "Wi-Fi",
-                "Scanning nearby networks…",
-            );
+        let (
+            wifi_dd_head,
+            wifi_dd_head_icon,
+            wifi_rescan_btn,
+            wifi_rescan_icon,
+            wifi_dd_switch,
+            wifi_dd_status,
+        ) = build_inline_dd_header(
+            QsIconKind::Wifi { strength: 100 },
+            "Wi-Fi",
+            "Scanning nearby networks…",
+        );
         wifi_dd_body.append(&wifi_dd_head);
 
         let wifi_pw_revealer = Revealer::new();
         wifi_pw_revealer.set_transition_type(RevealerTransitionType::SlideDown);
-        wifi_pw_revealer.set_transition_duration(220);
+        wifi_pw_revealer.set_transition_duration(190);
         wifi_pw_revealer.set_reveal_child(false);
 
         let wifi_pw_box = GtkBox::new(Orientation::Horizontal, 6);
@@ -433,7 +453,7 @@ impl QuickSettingsPanel {
         wifi_pw_entry.set_hexpand(true);
         wifi_pw_entry.set_show_peek_icon(true);
         wifi_pw_entry.set_placeholder_text(Some("Wi-Fi Password"));
-        let wifi_pw_connect_btn = Button::with_label("Connect");
+        let wifi_pw_connect_btn = new_qs_label_button("Connect");
         wifi_pw_connect_btn.add_css_class("neon-qs-pw-connect-btn");
         wifi_pw_box.append(&wifi_pw_entry);
         wifi_pw_box.append(&wifi_pw_connect_btn);
@@ -443,7 +463,7 @@ impl QuickSettingsPanel {
         let wifi_list_wrap = GtkBox::new(Orientation::Vertical, 0);
         wifi_list_wrap.add_css_class("neon-qs-dd-list-wrap");
         let wifi_scroller = ScrolledWindow::builder()
-            .min_content_height(108)
+            .min_content_height(48)
             .max_content_height(184)
             .propagate_natural_height(true)
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -456,14 +476,20 @@ impl QuickSettingsPanel {
 
         // --- Inline Bluetooth Dropdown Body ---
         let bt_dd_body = GtkBox::new(Orientation::Vertical, 6);
-        let (bt_dd_head, bt_rescan_btn, bt_rescan_icon, bt_dd_switch, bt_dd_status) =
-            build_inline_dd_header(QsIconKind::Bluetooth, "Bluetooth", "Loading devices…");
+        let (
+            bt_dd_head,
+            bt_dd_head_icon,
+            bt_rescan_btn,
+            bt_rescan_icon,
+            bt_dd_switch,
+            bt_dd_status,
+        ) = build_inline_dd_header(QsIconKind::Bluetooth, "Bluetooth", "Loading devices…");
         bt_dd_body.append(&bt_dd_head);
 
         let bt_list_wrap = GtkBox::new(Orientation::Vertical, 0);
         bt_list_wrap.add_css_class("neon-qs-dd-list-wrap");
         let bt_scroller = ScrolledWindow::builder()
-            .min_content_height(108)
+            .min_content_height(48)
             .max_content_height(184)
             .propagate_natural_height(true)
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -568,7 +594,7 @@ impl QuickSettingsPanel {
         mute_icon.widget().set_valign(Align::Center);
         mute_icon.widget().set_hexpand(true);
         mute_icon.widget().set_vexpand(true);
-        let mute_btn = Button::new();
+        let mute_btn = new_qs_button();
         mute_btn.add_css_class("neon-cc-inline-icon-btn");
         mute_btn.set_size_request(24, 24);
         mute_btn.set_hexpand(false);
@@ -609,11 +635,14 @@ impl QuickSettingsPanel {
 
         let out_dev_revealer = Revealer::new();
         out_dev_revealer.set_transition_type(RevealerTransitionType::SlideDown);
-        out_dev_revealer.set_transition_duration(280);
+        out_dev_revealer.set_transition_duration(220);
         out_dev_revealer.set_reveal_child(false);
+        let out_dev_wrap = GtkBox::new(Orientation::Vertical, 0);
+        out_dev_wrap.set_margin_top(6);
         let out_dev_list = GtkBox::new(Orientation::Vertical, 3);
         out_dev_list.add_css_class("neon-qs-device-list");
-        out_dev_revealer.set_child(Some(&out_dev_list));
+        out_dev_wrap.append(&out_dev_list);
+        out_dev_revealer.set_child(Some(&out_dev_wrap));
 
         let macos_out_dd_slot = GtkBox::new(Orientation::Vertical, 0);
         macos_out_dd_slot.append(&out_dev_revealer);
@@ -654,7 +683,7 @@ impl QuickSettingsPanel {
         mic_mute_icon.widget().set_valign(Align::Center);
         mic_mute_icon.widget().set_hexpand(true);
         mic_mute_icon.widget().set_vexpand(true);
-        let mic_mute_btn = Button::new();
+        let mic_mute_btn = new_qs_button();
         mic_mute_btn.add_css_class("neon-cc-inline-icon-btn");
         mic_mute_btn.set_size_request(24, 24);
         mic_mute_btn.set_hexpand(false);
@@ -695,11 +724,14 @@ impl QuickSettingsPanel {
 
         let in_dev_revealer = Revealer::new();
         in_dev_revealer.set_transition_type(RevealerTransitionType::SlideDown);
-        in_dev_revealer.set_transition_duration(280);
+        in_dev_revealer.set_transition_duration(220);
         in_dev_revealer.set_reveal_child(false);
+        let in_dev_wrap = GtkBox::new(Orientation::Vertical, 0);
+        in_dev_wrap.set_margin_top(6);
         let in_dev_list = GtkBox::new(Orientation::Vertical, 3);
         in_dev_list.add_css_class("neon-qs-device-list");
-        in_dev_revealer.set_child(Some(&in_dev_list));
+        in_dev_wrap.append(&in_dev_list);
+        in_dev_revealer.set_child(Some(&in_dev_wrap));
 
         let macos_in_dd_slot = GtkBox::new(Orientation::Vertical, 0);
         macos_in_dd_slot.append(&in_dev_revealer);
@@ -903,25 +935,9 @@ impl QuickSettingsPanel {
         android_battery_pill.append(android_battery_icon.widget());
         android_battery_pill.append(&android_battery_lbl);
 
-        let android_header_settings_btn = Button::new();
-        android_header_settings_btn.add_css_class("neon-android-qs-circle-action");
-        android_header_settings_btn.set_size_request(34, 34);
-        android_header_settings_btn.set_valign(Align::Center);
-        android_header_settings_btn.set_tooltip_text(Some("Settings"));
-        let android_settings_ic = QsVectorIcon::new(QsIconKind::SettingsGear, 16);
-        android_header_settings_btn.set_child(Some(android_settings_ic.widget()));
-
-        let android_header_power_btn = Button::new();
-        android_header_power_btn.add_css_class("neon-android-qs-circle-action");
-        android_header_power_btn.set_size_request(34, 34);
-        android_header_power_btn.set_valign(Align::Center);
-        android_header_power_btn.set_tooltip_text(Some("Power Menu"));
-        let android_power_ic = QsVectorIcon::new(QsIconKind::Power, 15);
-        android_header_power_btn.set_child(Some(android_power_ic.widget()));
-
+        // Keep top sticky header uncluttered (Clock/Date + Battery pill); dedicated Settings
+        // and Power controls live once in the sticky bottom Android 16 action bar.
         android_header_actions.append(&android_battery_pill);
-        android_header_actions.append(&android_header_settings_btn);
-        android_header_actions.append(&android_header_power_btn);
 
         android_header.append(&android_datetime);
         android_header.append(&android_header_actions);
@@ -989,6 +1005,7 @@ impl QuickSettingsPanel {
 
         let (
             android_wifi_tile,
+            android_wifi_icon,
             android_wifi_main_btn,
             android_wifi_sub,
             android_wifi_arrow_btn,
@@ -1004,6 +1021,7 @@ impl QuickSettingsPanel {
 
         let (
             android_bt_tile,
+            android_bt_icon,
             android_bt_main_btn,
             android_bt_sub,
             android_bt_arrow_btn,
@@ -1195,7 +1213,7 @@ impl QuickSettingsPanel {
         android_out_row.set_valign(Align::Center);
 
         let android_mute_icon = QsVectorIcon::new(QsIconKind::SpeakerHigh, 17);
-        let android_mute_btn = Button::new();
+        let android_mute_btn = new_qs_button();
         android_mute_btn.add_css_class("neon-android-qs-mute-btn");
         android_mute_btn.set_size_request(32, 32);
         android_mute_btn.set_valign(Align::Center);
@@ -1277,7 +1295,7 @@ impl QuickSettingsPanel {
         android_in_row.set_valign(Align::Center);
 
         let android_mic_mute_icon = QsVectorIcon::new(QsIconKind::Mic, 17);
-        let android_mic_mute_btn = Button::new();
+        let android_mic_mute_btn = new_qs_button();
         android_mic_mute_btn.add_css_class("neon-android-qs-mute-btn");
         android_mic_mute_btn.set_size_request(32, 32);
         android_mic_mute_btn.set_valign(Align::Center);
@@ -1364,39 +1382,8 @@ impl QuickSettingsPanel {
         android_pm_track.append(&android_pm_perf_btn);
         android_page.append(&android_pm_track);
 
-        // 6. Compact Footer Row: Settings pill (left) + Power button (right)
-        let android_footer = GtkBox::new(Orientation::Horizontal, 8);
-        android_footer.add_css_class("neon-android-qs-footer");
-        android_footer.set_valign(Align::Center);
-
-        let android_footer_settings_btn = Button::new();
-        android_footer_settings_btn.add_css_class("neon-android-qs-footer-pill");
-        android_footer_settings_btn.set_tooltip_text(Some("Open NEON Settings"));
-        let footer_set_inner = GtkBox::new(Orientation::Horizontal, 6);
-        footer_set_inner.set_valign(Align::Center);
-        let footer_set_ic = QsVectorIcon::new(QsIconKind::SettingsGear, 14);
-        let footer_set_lbl = Label::new(Some("Settings"));
-        footer_set_inner.append(footer_set_ic.widget());
-        footer_set_inner.append(&footer_set_lbl);
-        android_footer_settings_btn.set_child(Some(&footer_set_inner));
-
-        let android_footer_spacer = GtkBox::new(Orientation::Horizontal, 0);
-        android_footer_spacer.set_hexpand(true);
-
-        let android_footer_power_btn = Button::new();
-        android_footer_power_btn.add_css_class("neon-android-qs-footer-power");
-        android_footer_power_btn.set_tooltip_text(Some("Power Menu"));
-        let footer_pwr_ic = QsVectorIcon::new(QsIconKind::Power, 15);
-        android_footer_power_btn.set_child(Some(footer_pwr_ic.widget()));
-
-        android_footer.append(&android_footer_settings_btn);
-        android_footer.append(&android_footer_spacer);
-        android_footer.append(&android_footer_power_btn);
-        android_page.append(&android_footer);
-
-        // Wrap the Android shade in a natural-height overlay ScrolledWindow capped cleanly at
-        // `ANDROID_QS_MAX_HEIGHT` so expanded Wi-Fi/Bluetooth/Audio drawers never overlap the
-        // bottom taskbar or squish dropdown rows on 768p–900p screens.
+        // Wrap the scrollable Android body between the sticky top header and sticky bottom footer
+        // so expanded Wi-Fi/Bluetooth/Audio drawers never scroll header or footer off-screen.
         let android_scroller = ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -1412,6 +1399,36 @@ impl QuickSettingsPanel {
         android_scroller.set_overlay_scrolling(true);
         android_scroller.set_child(Some(&android_page));
         android_root.append(&android_scroller);
+
+        // 6. Sticky Footer Action Bar (single Settings pill left + single Power button right)
+        let android_footer = GtkBox::new(Orientation::Horizontal, 8);
+        android_footer.add_css_class("neon-android-qs-footer");
+        android_footer.set_valign(Align::Center);
+
+        let android_footer_settings_btn = new_qs_button();
+        android_footer_settings_btn.add_css_class("neon-android-qs-footer-pill");
+        android_footer_settings_btn.set_tooltip_text(Some("Open NEON Settings"));
+        let footer_set_inner = GtkBox::new(Orientation::Horizontal, 7);
+        footer_set_inner.set_valign(Align::Center);
+        let footer_set_ic = QsVectorIcon::new(QsIconKind::SettingsGear, 15);
+        let footer_set_lbl = Label::new(Some("Settings"));
+        footer_set_inner.append(footer_set_ic.widget());
+        footer_set_inner.append(&footer_set_lbl);
+        android_footer_settings_btn.set_child(Some(&footer_set_inner));
+
+        let android_footer_spacer = GtkBox::new(Orientation::Horizontal, 0);
+        android_footer_spacer.set_hexpand(true);
+
+        let android_footer_power_btn = new_qs_button();
+        android_footer_power_btn.add_css_class("neon-android-qs-footer-power");
+        android_footer_power_btn.set_tooltip_text(Some("Power Menu"));
+        let footer_pwr_ic = QsVectorIcon::new(QsIconKind::Power, 16);
+        android_footer_power_btn.set_child(Some(footer_pwr_ic.widget()));
+
+        android_footer.append(&android_footer_settings_btn);
+        android_footer.append(&android_footer_spacer);
+        android_footer.append(&android_footer_power_btn);
+        android_root.append(&android_footer);
 
         // Live-switchable Stack ("macos" Control Center <-> "android" M3 Expressive Shade)
         let view_stack = Stack::new();
@@ -1446,11 +1463,13 @@ impl QuickSettingsPanel {
             header_battery_lbl,
             header_title_lbl,
             wifi_pill,
+            wifi_icon,
             wifi_main_btn,
             wifi_sub,
             wifi_arrow_icon,
             wifi_enabled_state,
             bt_pill,
+            bt_icon,
             bt_main_btn,
             bt_sub,
             bt_arrow_icon,
@@ -1461,6 +1480,7 @@ impl QuickSettingsPanel {
             conn_dd_revealer,
             conn_dd_card,
             conn_dd_stack,
+            wifi_dd_head_icon,
             wifi_dd_switch,
             wifi_dd_status,
             wifi_dd_list,
@@ -1468,10 +1488,13 @@ impl QuickSettingsPanel {
             wifi_pw_revealer,
             wifi_pw_entry,
             wifi_pw_ssid,
+            last_wifi_sig,
+            bt_dd_head_icon,
             bt_dd_switch,
             bt_dd_status,
             bt_dd_list,
             bt_rescan_icon,
+            last_bt_sig,
             bg_tx,
             bg_rx: Rc::new(RefCell::new(bg_rx)),
             bg_poll_active: Rc::new(Cell::new(false)),
@@ -1519,6 +1542,7 @@ impl QuickSettingsPanel {
             pm_balanced_btn,
             pm_perf_btn,
             android_scroller,
+            android_scroll_gen,
             android_clock_lbl,
             android_date_lbl,
             android_battery_pill,
@@ -1528,10 +1552,12 @@ impl QuickSettingsPanel {
             android_brightness_scale,
             android_brightness_pct,
             android_wifi_tile,
+            android_wifi_icon,
             android_wifi_main_btn,
             android_wifi_sub,
             android_wifi_chevron,
             android_bt_tile,
+            android_bt_icon,
             android_bt_main_btn,
             android_bt_sub,
             android_bt_chevron,
@@ -1566,12 +1592,8 @@ impl QuickSettingsPanel {
             toast_overlay,
         };
 
-        // Wire Power Menu buttons (macOS + Android header & footer)
-        for btn in [
-            &power_menu_btn,
-            &android_header_power_btn,
-            &android_footer_power_btn,
-        ] {
+        // Wire Power Menu buttons (macOS header + single Android sticky footer)
+        for btn in [&power_menu_btn, &android_footer_power_btn] {
             let p = panel.clone();
             let pm = power_menu.clone();
             btn.connect_clicked(move |_| {
@@ -1580,10 +1602,10 @@ impl QuickSettingsPanel {
             });
         }
 
-        // Wire Android Settings buttons (header gear + footer pill -> launches neon-settings cleanly reaped)
-        for btn in [&android_header_settings_btn, &android_footer_settings_btn] {
+        // Wire single Android Settings pill (launches neon-settings cleanly reaped)
+        {
             let p = panel.clone();
-            btn.connect_clicked(move |_| {
+            android_footer_settings_btn.connect_clicked(move |_| {
                 p.close_immediate();
                 launch_sibling_binary("neon-settings");
             });
@@ -1640,18 +1662,20 @@ impl QuickSettingsPanel {
             });
         }
 
-        // Wire inline dropdown Rescan buttons with M3 spring spin feedback
+        // Wire inline dropdown Rescan buttons with forward-only 360° CSS keyframes spin feedback
         {
             let p = panel.clone();
+            let spin_gen = Rc::new(Cell::new(0u64));
             wifi_rescan_btn.connect_clicked(move |_| {
-                trigger_spin_feedback(&p.wifi_rescan_icon, p.motion_enabled.get());
+                trigger_spin_feedback(&p.wifi_rescan_icon, &spin_gen, p.motion_enabled.get());
                 p.load_wifi_networks(true);
             });
         }
         {
             let p = panel.clone();
+            let spin_gen = Rc::new(Cell::new(0u64));
             bt_rescan_btn.connect_clicked(move |_| {
-                trigger_spin_feedback(&p.bt_rescan_icon, p.motion_enabled.get());
+                trigger_spin_feedback(&p.bt_rescan_icon, &spin_gen, p.motion_enabled.get());
                 p.load_bluetooth_devices(true);
             });
         }
@@ -1661,6 +1685,7 @@ impl QuickSettingsPanel {
             let p = panel.clone();
             panel.wifi_dd_switch.connect_state_set(move |_, active| {
                 if !p.syncing.get() {
+                    *p.last_wifi_sig.borrow_mut() = None;
                     p.wifi_enabled_state.set(active);
                     p.sys_tx.send(SystemAction::SetWifiEnabled(active));
                     if active {
@@ -1683,6 +1708,7 @@ impl QuickSettingsPanel {
             let p = panel.clone();
             panel.bt_dd_switch.connect_state_set(move |_, active| {
                 if !p.syncing.get() {
+                    *p.last_bt_sig.borrow_mut() = None;
                     p.bt_powered_state.set(active);
                     p.sys_tx.send(SystemAction::SetBluetoothPowered(active));
                     if active {
@@ -1877,11 +1903,11 @@ impl QuickSettingsPanel {
                 (base / self.speed_scale.get()).round().clamp(60.0, 600.0) as u32
             }
         };
-        self.conn_dd_revealer.set_transition_duration(scale(320.0));
-        self.conn_dd_stack.set_transition_duration(scale(180.0));
-        self.wifi_pw_revealer.set_transition_duration(scale(220.0));
-        self.out_dev_revealer.set_transition_duration(scale(280.0));
-        self.in_dev_revealer.set_transition_duration(scale(280.0));
+        self.conn_dd_revealer.set_transition_duration(scale(230.0));
+        self.conn_dd_stack.set_transition_duration(scale(150.0));
+        self.wifi_pw_revealer.set_transition_duration(scale(190.0));
+        self.out_dev_revealer.set_transition_duration(scale(220.0));
+        self.in_dev_revealer.set_transition_duration(scale(220.0));
     }
 
     /// Switches Quick Settings anchor between Top-Right and Bottom-Right (Combined Taskbar mode).
@@ -2013,6 +2039,8 @@ impl QuickSettingsPanel {
     }
 
     fn collapse_audio_dropdowns_immediate(&self) {
+        self.android_scroll_gen
+            .set(self.android_scroll_gen.get().wrapping_add(1));
         let prev_out = self.out_dev_revealer.transition_duration();
         let prev_in = self.in_dev_revealer.transition_duration();
         self.out_dev_revealer.set_transition_duration(0);
@@ -2021,6 +2049,8 @@ impl QuickSettingsPanel {
         self.in_dev_revealer.set_reveal_child(false);
         self.out_dev_revealer.set_transition_duration(prev_out);
         self.in_dev_revealer.set_transition_duration(prev_in);
+        self.out_dev_list.remove_css_class("dd-entering");
+        self.in_dev_list.remove_css_class("dd-entering");
         self.out_dev_chevron.remove_css_class("expanded");
         self.in_dev_chevron.remove_css_class("expanded");
         self.out_dev_btn.remove_css_class("dropdown-open");
@@ -2040,6 +2070,7 @@ impl QuickSettingsPanel {
             android_target_btn,
             android_target_chev,
             other_rev,
+            other_list,
             other_btn,
             other_chev,
             android_other_btn,
@@ -2053,6 +2084,7 @@ impl QuickSettingsPanel {
                 &self.android_out_dev_btn,
                 &self.android_out_dev_chevron,
                 &self.in_dev_revealer,
+                &self.in_dev_list,
                 &self.in_dev_btn,
                 &self.in_dev_chevron,
                 &self.android_in_dev_btn,
@@ -2067,6 +2099,7 @@ impl QuickSettingsPanel {
                 &self.android_in_dev_btn,
                 &self.android_in_dev_chevron,
                 &self.out_dev_revealer,
+                &self.out_dev_list,
                 &self.out_dev_btn,
                 &self.out_dev_chevron,
                 &self.android_out_dev_btn,
@@ -2077,7 +2110,17 @@ impl QuickSettingsPanel {
         if open {
             // Keep Control Center compact: close connectivity & opposite audio dropdown cleanly
             self.close_conn_dropdown(false);
-            other_rev.set_reveal_child(false);
+            if other_rev.reveals_child() {
+                if self.motion_enabled.get() {
+                    let close_dur =
+                        ((160.0 / self.speed_scale.get()).round() as u32).clamp(70, 260);
+                    other_rev.set_transition_duration(close_dur);
+                } else {
+                    other_rev.set_transition_duration(0);
+                }
+                other_list.remove_css_class("dd-entering");
+                other_rev.set_reveal_child(false);
+            }
             other_btn.remove_css_class("dropdown-open");
             other_chev.remove_css_class("expanded");
             android_other_btn.remove_css_class("dropdown-open");
@@ -2087,25 +2130,35 @@ impl QuickSettingsPanel {
             target_chev.add_css_class("expanded");
             android_target_btn.add_css_class("dropdown-open");
             android_target_chev.add_css_class("expanded");
-            if self.motion_enabled.get() {
-                let dur = ((280.0 / self.speed_scale.get()).round() as u32).clamp(110, 480);
+            let open_dur = if self.motion_enabled.get() {
+                let dur = ((220.0 / self.speed_scale.get()).round() as u32).clamp(100, 360);
                 target_rev.set_transition_duration(dur);
                 trigger_drawer_spring_entrance(target_list.upcast_ref());
                 cascade_box_rows(target_list);
-            }
+                dur
+            } else {
+                target_rev.set_transition_duration(0);
+                0
+            };
             target_rev.set_reveal_child(true);
             if self.is_android.get() {
-                let scroller = self.android_scroller.clone();
-                glib::timeout_add_local_once(Duration::from_millis(160), move || {
-                    let adj = scroller.vadjustment();
-                    let target = (adj.upper() - adj.page_size()).max(0.0);
-                    adj.set_value(target);
-                });
+                smooth_scroll_android_drawer_to_reveal(
+                    &self.android_scroller,
+                    target_rev.upcast_ref(),
+                    &self.android_scroll_gen,
+                    open_dur,
+                    self.motion_enabled.get(),
+                );
             }
         } else {
+            self.android_scroll_gen
+                .set(self.android_scroll_gen.get().wrapping_add(1));
+            target_list.remove_css_class("dd-entering");
             if self.motion_enabled.get() {
-                let dur = ((190.0 / self.speed_scale.get()).round() as u32).clamp(80, 340);
+                let dur = ((170.0 / self.speed_scale.get()).round() as u32).clamp(75, 280);
                 target_rev.set_transition_duration(dur);
+            } else {
+                target_rev.set_transition_duration(0);
             }
             target_rev.set_reveal_child(false);
             target_btn.remove_css_class("dropdown-open");
@@ -2133,6 +2186,8 @@ impl QuickSettingsPanel {
         self.android_bt_tile.remove_css_class("dropdown-open");
         self.android_wifi_chevron.remove_css_class("expanded");
         self.android_bt_chevron.remove_css_class("expanded");
+        self.conn_dd_card.remove_css_class("dd-entering");
+        self.conn_dd_card.remove_css_class("dd-morph");
         self.wifi_pw_revealer.set_reveal_child(false);
         *self.wifi_pw_ssid.borrow_mut() = None;
 
@@ -2143,8 +2198,10 @@ impl QuickSettingsPanel {
             self.conn_dd_revealer.set_transition_duration(prev);
         } else {
             if self.motion_enabled.get() {
-                let dur = ((205.0 / self.speed_scale.get()).round() as u32).clamp(85, 360);
+                let dur = ((175.0 / self.speed_scale.get()).round() as u32).clamp(80, 290);
                 self.conn_dd_revealer.set_transition_duration(dur);
+            } else {
+                self.conn_dd_revealer.set_transition_duration(0);
             }
             self.conn_dd_revealer.set_reveal_child(false);
         }
@@ -2159,13 +2216,28 @@ impl QuickSettingsPanel {
             return;
         }
 
-        // Collapse audio device drawers so the inline Control Center stays compact
-        self.out_dev_revealer.set_reveal_child(false);
+        // Collapse audio device drawers smoothly so Control Center stays compact
+        let close_audio_dur = if self.motion_enabled.get() {
+            ((160.0 / self.speed_scale.get()).round() as u32).clamp(70, 260)
+        } else {
+            0
+        };
+        if self.out_dev_revealer.reveals_child() {
+            self.out_dev_revealer
+                .set_transition_duration(close_audio_dur);
+            self.out_dev_list.remove_css_class("dd-entering");
+            self.out_dev_revealer.set_reveal_child(false);
+        }
         self.out_dev_btn.remove_css_class("dropdown-open");
         self.out_dev_chevron.remove_css_class("expanded");
         self.android_out_dev_btn.remove_css_class("dropdown-open");
         self.android_out_dev_chevron.remove_css_class("expanded");
-        self.in_dev_revealer.set_reveal_child(false);
+        if self.in_dev_revealer.reveals_child() {
+            self.in_dev_revealer
+                .set_transition_duration(close_audio_dur);
+            self.in_dev_list.remove_css_class("dd-entering");
+            self.in_dev_revealer.set_reveal_child(false);
+        }
         self.in_dev_btn.remove_css_class("dropdown-open");
         self.in_dev_chevron.remove_css_class("expanded");
         self.android_in_dev_btn.remove_css_class("dropdown-open");
@@ -2174,6 +2246,7 @@ impl QuickSettingsPanel {
         *self.wifi_pw_ssid.borrow_mut() = None;
 
         let already_revealed = self.conn_dd_revealer.reveals_child();
+        let prev_target = self.active_conn_dd.get();
         self.active_conn_dd.set(target);
 
         match target {
@@ -2191,8 +2264,22 @@ impl QuickSettingsPanel {
                 self.wifi_dd_switch.set_active(self.wifi_enabled_state.get());
                 self.syncing.set(false);
                 self.conn_dd_stack.set_visible_child_name("wifi");
+                if prev_target != ActiveConnDropdown::Wifi {
+                    *self.last_wifi_sig.borrow_mut() = None;
+                }
+                // Show cached networks immediately without flashing, then gently refresh in background
                 self.load_wifi_networks(false);
-                self.load_wifi_networks(true);
+                if self.wifi_enabled_state.get() {
+                    let p = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(450), move || {
+                        if p.is_open.get()
+                            && p.active_conn_dd.get() == ActiveConnDropdown::Wifi
+                            && p.wifi_enabled_state.get()
+                        {
+                            p.load_wifi_networks(true);
+                        }
+                    });
+                }
             }
             ActiveConnDropdown::Bluetooth => {
                 self.bt_pill.add_css_class("dropdown-open");
@@ -2208,6 +2295,9 @@ impl QuickSettingsPanel {
                 self.bt_dd_switch.set_active(self.bt_powered_state.get());
                 self.syncing.set(false);
                 self.conn_dd_stack.set_visible_child_name("bluetooth");
+                if prev_target != ActiveConnDropdown::Bluetooth {
+                    *self.last_bt_sig.borrow_mut() = None;
+                }
                 self.load_bluetooth_devices(false);
             }
             ActiveConnDropdown::None => unreachable!(),
@@ -2215,18 +2305,27 @@ impl QuickSettingsPanel {
 
         if self.motion_enabled.get() {
             if !already_revealed {
-                let dur = ((320.0 / self.speed_scale.get()).round() as u32).clamp(120, 520);
+                let dur = ((230.0 / self.speed_scale.get()).round() as u32).clamp(110, 380);
                 self.conn_dd_revealer.set_transition_duration(dur);
                 trigger_drawer_spring_entrance(self.conn_dd_card.upcast_ref());
             } else {
-                // Subtle M3 Expressive morph pulse when switching Wi-Fi <-> Bluetooth in-place
+                // Smooth subtle morph settle when switching Wi-Fi <-> Bluetooth in-place
                 let card = self.conn_dd_card.clone();
                 card.add_css_class("dd-morph");
-                card.add_tick_callback(|w, _| {
-                    w.remove_css_class("dd-morph");
-                    glib::ControlFlow::Break
+                let ticks = Rc::new(Cell::new(0u8));
+                card.add_tick_callback(move |w, _| {
+                    let n = ticks.get().saturating_add(1);
+                    ticks.set(n);
+                    if n >= 2 {
+                        w.remove_css_class("dd-morph");
+                        glib::ControlFlow::Break
+                    } else {
+                        glib::ControlFlow::Continue
+                    }
                 });
             }
+        } else {
+            self.conn_dd_revealer.set_transition_duration(0);
         }
         self.conn_dd_revealer.set_reveal_child(true);
     }
@@ -2321,8 +2420,9 @@ impl QuickSettingsPanel {
                 if self.active_conn_dd.get() != ActiveConnDropdown::Wifi {
                     return;
                 }
-                clear_box(&self.wifi_dd_list);
                 if !self.wifi_enabled_state.get() {
+                    *self.last_wifi_sig.borrow_mut() = None;
+                    clear_box(&self.wifi_dd_list);
                     self.wifi_dd_status.set_text("Wi-Fi is turned off");
                     append_placeholder(&self.wifi_dd_list, "Turn on Wi-Fi to view networks");
                     return;
@@ -2332,13 +2432,31 @@ impl QuickSettingsPanel {
                     aps.len(),
                     if aps.len() == 1 { "" } else { "s" }
                 ));
+                let sig: WifiListSig = aps
+                    .iter()
+                    .map(|ap| {
+                        (
+                            ap.ssid.clone(),
+                            ap.in_use,
+                            ap.strength / 25,
+                            !ap.security.eq_ignore_ascii_case("open"),
+                        )
+                    })
+                    .collect();
+                let had_rows = self.last_wifi_sig.borrow().is_some();
+                if self.last_wifi_sig.borrow().as_ref() == Some(&sig) {
+                    return;
+                }
+                *self.last_wifi_sig.borrow_mut() = Some(sig);
+
+                clear_box(&self.wifi_dd_list);
                 if aps.is_empty() {
                     append_placeholder(&self.wifi_dd_list, "No nearby Wi-Fi networks found");
                     return;
                 }
-                let animate = self.motion_enabled.get();
+                let animate = self.motion_enabled.get() && !had_rows;
                 for (idx, ap) in aps.into_iter().enumerate() {
-                    let row_btn = Button::new();
+                    let row_btn = new_qs_button();
                     row_btn.add_css_class("neon-qs-dd-item");
                     if ap.in_use {
                         row_btn.add_css_class("connected");
@@ -2459,8 +2577,9 @@ impl QuickSettingsPanel {
                 if self.active_conn_dd.get() != ActiveConnDropdown::Bluetooth {
                     return;
                 }
-                clear_box(&self.bt_dd_list);
                 if !self.bt_powered_state.get() {
+                    *self.last_bt_sig.borrow_mut() = None;
+                    clear_box(&self.bt_dd_list);
                     self.bt_dd_status.set_text("Bluetooth is turned off");
                     append_placeholder(&self.bt_dd_list, "Turn on Bluetooth to view devices");
                     return;
@@ -2470,6 +2589,17 @@ impl QuickSettingsPanel {
                     devs.len(),
                     if devs.len() == 1 { "" } else { "s" }
                 ));
+                let sig: BtListSig = devs
+                    .iter()
+                    .map(|d| (d.object_path.clone(), d.name.clone(), d.connected, d.paired))
+                    .collect();
+                let had_rows = self.last_bt_sig.borrow().is_some();
+                if self.last_bt_sig.borrow().as_ref() == Some(&sig) {
+                    return;
+                }
+                *self.last_bt_sig.borrow_mut() = Some(sig);
+
+                clear_box(&self.bt_dd_list);
                 if devs.is_empty() {
                     append_placeholder(
                         &self.bt_dd_list,
@@ -2477,9 +2607,9 @@ impl QuickSettingsPanel {
                     );
                     return;
                 }
-                let animate = self.motion_enabled.get();
+                let animate = self.motion_enabled.get() && !had_rows;
                 for (idx, dev) in devs.into_iter().enumerate() {
-                    let row_btn = Button::new();
+                    let row_btn = new_qs_button();
                     row_btn.add_css_class("neon-qs-dd-item");
                     if dev.connected {
                         row_btn.add_css_class("connected");
@@ -2623,7 +2753,7 @@ impl QuickSettingsPanel {
         };
 
         for dev in devices {
-            let btn = Button::new();
+            let btn = new_qs_button();
             btn.add_css_class("neon-qs-device-item");
             if dev.is_default {
                 btn.add_css_class("active");
@@ -2790,25 +2920,33 @@ impl QuickSettingsPanel {
             self.android_battery_pill.set_visible(false);
         }
 
-        // Wi-Fi tile + inline dropdown switch (macOS + Android)
+        // Wi-Fi tile + inline dropdown switch & live signal/off icon (macOS + Android)
         self.wifi_enabled_state.set(snap.network.wifi_enabled);
         self.wifi_main_btn.set_sensitive(snap.network.available);
         self.android_wifi_main_btn.set_sensitive(snap.network.available);
         self.wifi_dd_switch.set_active(snap.network.wifi_enabled);
         if snap.network.wifi_enabled {
+            let strength = snap.network.wifi_strength.unwrap_or(100);
+            let wifi_kind = QsIconKind::Wifi { strength };
+            self.wifi_icon.set_kind(wifi_kind);
+            self.android_wifi_icon.set_kind(wifi_kind);
+            self.wifi_dd_head_icon.set_kind(wifi_kind);
             self.wifi_pill.add_css_class("active");
             self.android_wifi_tile.add_css_class("active");
             let sub = snap.network.primary_name.as_deref().unwrap_or("On");
             self.wifi_sub.set_text(sub);
             self.android_wifi_sub.set_text(sub);
         } else {
+            self.wifi_icon.set_kind(QsIconKind::WifiOff);
+            self.android_wifi_icon.set_kind(QsIconKind::WifiOff);
+            self.wifi_dd_head_icon.set_kind(QsIconKind::WifiOff);
             self.wifi_pill.remove_css_class("active");
             self.android_wifi_tile.remove_css_class("active");
             self.wifi_sub.set_text("Off");
             self.android_wifi_sub.set_text("Off");
         }
 
-        // Bluetooth tile + inline dropdown switch (macOS + Android)
+        // Bluetooth tile + inline dropdown switch & live on/connected/off icon (macOS + Android)
         self.bt_powered_state.set(snap.bluetooth.powered);
         self.bt_main_btn.set_sensitive(snap.bluetooth.available);
         self.android_bt_main_btn.set_sensitive(snap.bluetooth.available);
@@ -2823,6 +2961,14 @@ impl QuickSettingsPanel {
                 .filter(|d| d.connected)
                 .map(|d| d.name.as_str())
                 .collect();
+            let bt_kind = if connected.is_empty() {
+                QsIconKind::Bluetooth
+            } else {
+                QsIconKind::BluetoothConnected
+            };
+            self.bt_icon.set_kind(bt_kind);
+            self.android_bt_icon.set_kind(bt_kind);
+            self.bt_dd_head_icon.set_kind(bt_kind);
             let sub = match connected.len() {
                 0 => "On".to_string(),
                 1 => connected[0].to_string(),
@@ -2831,6 +2977,9 @@ impl QuickSettingsPanel {
             self.bt_sub.set_text(&sub);
             self.android_bt_sub.set_text(&sub);
         } else {
+            self.bt_icon.set_kind(QsIconKind::BluetoothOff);
+            self.android_bt_icon.set_kind(QsIconKind::BluetoothOff);
+            self.bt_dd_head_icon.set_kind(QsIconKind::BluetoothOff);
             self.bt_pill.remove_css_class("active");
             self.android_bt_tile.remove_css_class("active");
             self.bt_sub.set_text("Off");
@@ -2946,23 +3095,120 @@ impl QuickSettingsPanel {
     }
 }
 
-/// Triggers the M3 Expressive Default Spatial bounce-in (`translateY(-10px) scale(0.95) -> 1.0`).
+/// Triggers a clean, zero-overshoot smooth entrance (`translateY(-4px) scale(0.99) -> 1.0`),
+/// waiting 2 paint frames so GTK4 commits frame 0 inside a newly-revealed `GtkRevealer` first.
 fn trigger_drawer_spring_entrance(widget: &gtk4::Widget) {
     widget.add_css_class("dd-entering");
-    widget.add_tick_callback(|w, _| {
-        w.remove_css_class("dd-entering");
-        glib::ControlFlow::Break
+    let ticks = Rc::new(Cell::new(0u8));
+    widget.add_tick_callback(move |w, _| {
+        let n = ticks.get().saturating_add(1);
+        ticks.set(n);
+        if n >= 2 {
+            w.remove_css_class("dd-entering");
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
     });
 }
 
-/// Applies staggered M3 Expressive waterfall entrance to a single dropdown list row.
+/// Applies subtle, monotonic staggered entrance to a dropdown list row and cleans up its
+/// `dd-stagger-*` delay class immediately after arrival so subsequent hover/click has 0ms lag.
 fn stagger_dd_row(btn: &Button, idx: usize) {
     let slot = idx.min(5);
-    btn.add_css_class(&format!("dd-stagger-{slot}"));
+    let stagger_class = format!("dd-stagger-{slot}");
+    for i in 0..=5 {
+        btn.remove_css_class(&format!("dd-stagger-{i}"));
+    }
+    btn.add_css_class(&stagger_class);
     btn.add_css_class("dd-row-enter");
-    btn.add_tick_callback(|w, _| {
-        w.remove_css_class("dd-row-enter");
-        glib::ControlFlow::Break
+    let ticks = Rc::new(Cell::new(0u8));
+    btn.add_tick_callback(move |w, _| {
+        let n = ticks.get().saturating_add(1);
+        ticks.set(n);
+        if n >= 2 {
+            w.remove_css_class("dd-row-enter");
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+    let btn_cleanup = btn.clone();
+    let cleanup_ms = 260 + (slot as u64) * 20;
+    glib::timeout_add_local_once(Duration::from_millis(cleanup_ms), move || {
+        btn_cleanup.remove_css_class(&stagger_class);
+    });
+}
+
+/// Smoothly follows an expanding Android audio dropdown on the GTK frame clock, scrolling
+/// ONLY the minimum distance required to keep the dropdown visible (never jumping abruptly
+/// or chopping off the brightness slider when content already fits in the viewport).
+fn smooth_scroll_android_drawer_to_reveal(
+    scroller: &ScrolledWindow,
+    revealer: &gtk4::Widget,
+    scroll_gen: &Rc<Cell<u64>>,
+    duration_ms: u32,
+    motion_enabled: bool,
+) {
+    let token = scroll_gen.get().wrapping_add(1);
+    scroll_gen.set(token);
+
+    let scroller_c = scroller.clone();
+    let rev_c = revealer.clone();
+    let gen_c = Rc::clone(scroll_gen);
+    let total_us = (f64::from(duration_ms.max(120)) + 40.0) * 1000.0;
+    let start_us: Rc<Cell<Option<i64>>> = Rc::new(Cell::new(None));
+
+    scroller.add_tick_callback(move |sc, clock| {
+        if gen_c.get() != token {
+            return glib::ControlFlow::Break;
+        }
+        let now_us = clock.frame_time();
+        let origin_us = match start_us.get() {
+            Some(t) => t,
+            None => {
+                start_us.set(Some(now_us));
+                now_us
+            }
+        };
+        let elapsed_us = (now_us - origin_us).max(0) as f64;
+        let adj = scroller_c.vadjustment();
+        let max_scroll = (adj.upper() - adj.page_size()).max(0.0);
+
+        if max_scroll > 0.5
+            && let Some(content) = scroller_c.child()
+            && let Some(bounds) = rev_c.compute_bounds(&content)
+        {
+            let needed_bottom = f64::from(bounds.y() + bounds.height()) + 12.0;
+            let visible_bottom = adj.value() + adj.page_size();
+            if needed_bottom > visible_bottom {
+                let desired = (needed_bottom - adj.page_size()).clamp(0.0, max_scroll);
+                if !motion_enabled {
+                    adj.set_value(desired);
+                    return glib::ControlFlow::Break;
+                }
+                let next = adj.value() + (desired - adj.value()) * 0.28;
+                adj.set_value(next.min(desired));
+            }
+        }
+
+        if elapsed_us >= total_us {
+            // Final settle on the last tick
+            if max_scroll > 0.5
+                && let Some(content) = scroller_c.child()
+                && let Some(bounds) = rev_c.compute_bounds(&content)
+            {
+                let needed_bottom = f64::from(bounds.y() + bounds.height()) + 12.0;
+                if needed_bottom > adj.value() + adj.page_size() {
+                    let desired = (needed_bottom - adj.page_size()).clamp(0.0, max_scroll);
+                    adj.set_value(desired);
+                }
+            }
+            let _ = sc;
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
     });
 }
 
@@ -2979,19 +3225,43 @@ fn cascade_box_rows(bx: &GtkBox) {
     }
 }
 
-/// Triggers a crisp 360° M3 Expressive spring spin on a Refresh/Scan icon.
-fn trigger_spin_feedback(icon: &QsVectorIcon, motion_enabled: bool) {
+/// Creates a Quick Settings button that never grabs GTK4 keyboard focus on pointer click
+/// (eliminating rectangular focus-ring flashes behind circular and pill buttons).
+fn new_qs_button() -> Button {
+    let btn = Button::new();
+    btn.set_focus_on_click(false);
+    btn
+}
+
+/// Creates a labeled Quick Settings button with pointer click-focus rings disabled.
+fn new_qs_label_button(label: &str) -> Button {
+    let btn = Button::with_label(label);
+    btn.set_focus_on_click(false);
+    btn
+}
+
+/// Triggers a clean forward-only 360° CSS keyframes spin (`@keyframes neon-qs-spin-360`, 480ms)
+/// on a Refresh/Scan icon with a generation guard so repeated clicks restart cleanly without rewind.
+fn trigger_spin_feedback(icon: &QsVectorIcon, spin_gen: &Rc<Cell<u64>>, motion_enabled: bool) {
     if !motion_enabled {
         return;
     }
+    let next = spin_gen.get().wrapping_add(1);
+    spin_gen.set(next);
     let w = icon.widget().clone();
     w.remove_css_class("spinning");
-    w.add_tick_callback(|w_inner, _| {
-        w_inner.add_css_class("spinning");
+    let gen_tick = Rc::clone(spin_gen);
+    w.add_tick_callback(move |w_inner, _| {
+        if gen_tick.get() == next {
+            w_inner.add_css_class("spinning");
+        }
         glib::ControlFlow::Break
     });
-    glib::timeout_add_local_once(Duration::from_millis(520), move || {
-        w.remove_css_class("spinning");
+    let gen_done = Rc::clone(spin_gen);
+    glib::timeout_add_local_once(Duration::from_millis(500), move || {
+        if gen_done.get() == next {
+            w.remove_css_class("spinning");
+        }
     });
 }
 
@@ -3038,12 +3308,12 @@ fn build_split_connectivity_pill(
     icon_kind: QsIconKind,
     title: &str,
     subtitle: &str,
-) -> (GtkBox, Button, Label, Button, QsVectorIcon) {
+) -> (GtkBox, QsCircleBadge, Button, Label, Button, QsVectorIcon) {
     let pill = GtkBox::new(Orientation::Horizontal, 0);
     pill.add_css_class("neon-qs-split-pill");
     pill.set_hexpand(true);
 
-    let main_btn = Button::new();
+    let main_btn = new_qs_button();
     main_btn.add_css_class("neon-qs-split-main");
     main_btn.set_hexpand(true);
 
@@ -3077,7 +3347,7 @@ fn build_split_connectivity_pill(
     let sep = Separator::new(Orientation::Vertical);
     sep.add_css_class("neon-qs-split-sep");
 
-    let arrow_btn = Button::new();
+    let arrow_btn = new_qs_button();
     arrow_btn.add_css_class("neon-qs-split-arrow");
     arrow_btn.set_tooltip_text(Some(&format!("Expand {title} dropdown")));
     let arrow_icon = QsVectorIcon::new(QsIconKind::ChevronDown, 12);
@@ -3089,7 +3359,7 @@ fn build_split_connectivity_pill(
     pill.append(&sep);
     pill.append(&arrow_btn);
 
-    (pill, main_btn, sub_lbl, arrow_btn, arrow_icon)
+    (pill, icon_circle, main_btn, sub_lbl, arrow_btn, arrow_icon)
 }
 
 /// Builds the compact inline dropdown header (`[Icon] Title / Status ... [Scan] [Switch]`).
@@ -3097,7 +3367,7 @@ fn build_inline_dd_header(
     icon_kind: QsIconKind,
     title: &str,
     initial_status: &str,
-) -> (GtkBox, Button, QsVectorIcon, Switch, Label) {
+) -> (GtkBox, QsCircleBadge, Button, QsVectorIcon, Switch, Label) {
     let head = GtkBox::new(Orientation::Horizontal, 8);
     head.add_css_class("neon-qs-dd-header");
     head.set_valign(Align::Center);
@@ -3122,7 +3392,7 @@ fn build_inline_dd_header(
     title_stack.append(&title_lbl);
     title_stack.append(&status_lbl);
 
-    let rescan_btn = Button::new();
+    let rescan_btn = new_qs_button();
     rescan_btn.add_css_class("neon-qs-dd-icon-btn");
     rescan_btn.set_size_request(28, 28);
     rescan_btn.set_hexpand(false);
@@ -3150,12 +3420,12 @@ fn build_inline_dd_header(
     head.append(&title_stack);
     head.append(&rescan_btn);
     head.append(&sw);
-    (head, rescan_btn, rescan_ic, sw, status_lbl)
+    (head, badge, rescan_btn, rescan_ic, sw, status_lbl)
 }
 
 /// Builds a compact clickable device dropdown pill (`Built-in Audio ▾`).
 fn build_device_dropdown_pill(initial_text: &str) -> (Button, Label, QsVectorIcon) {
-    let btn = Button::new();
+    let btn = new_qs_button();
     btn.add_css_class("neon-qs-device-btn");
     btn.set_valign(Align::Center);
 
@@ -3187,7 +3457,7 @@ fn build_hyperos_circle_tile(
     col.set_valign(Align::Center);
     col.set_hexpand(true);
 
-    let btn = Button::new();
+    let btn = new_qs_button();
     btn.add_css_class("neon-qs-circle-btn");
     btn.set_size_request(44, 44);
     btn.set_hexpand(false);
@@ -3244,7 +3514,7 @@ fn build_dd_icon_circle(kind: QsIconKind, connected: bool) -> QsCircleBadge {
 }
 
 fn build_power_seg_btn(label: &str) -> Button {
-    let btn = Button::with_label(label);
+    let btn = new_qs_label_button(label);
     btn.add_css_class("neon-qs-seg-btn");
     btn.set_hexpand(true);
     btn
@@ -3305,19 +3575,19 @@ fn build_android_split_tile(
     icon_kind: QsIconKind,
     title: &str,
     subtitle: &str,
-) -> (GtkBox, Button, Label, Button, QsVectorIcon) {
+) -> (GtkBox, QsVectorIcon, Button, Label, Button, QsVectorIcon) {
     let tile = GtkBox::new(Orientation::Horizontal, 0);
     tile.add_css_class("neon-android-qs-split-tile");
     tile.set_hexpand(true);
 
-    let main_btn = Button::new();
+    let main_btn = new_qs_button();
     main_btn.add_css_class("neon-android-qs-tile-main");
     main_btn.set_hexpand(true);
 
     let main_row = GtkBox::new(Orientation::Horizontal, 9);
     main_row.set_valign(Align::Center);
 
-    let icon = QsVectorIcon::new(icon_kind, 19);
+    let icon = QsVectorIcon::new(icon_kind, 20);
     icon.add_css_class("neon-android-qs-tile-icon");
 
     let text = GtkBox::new(Orientation::Vertical, 1);
@@ -3344,7 +3614,7 @@ fn build_android_split_tile(
     let sep = Separator::new(Orientation::Vertical);
     sep.add_css_class("neon-qs-split-sep");
 
-    let arrow_btn = Button::new();
+    let arrow_btn = new_qs_button();
     arrow_btn.add_css_class("neon-android-qs-tile-arrow");
     arrow_btn.set_tooltip_text(Some(&format!("Expand {title} drawer")));
     let chevron = QsVectorIcon::new(QsIconKind::ChevronDown, 13);
@@ -3356,7 +3626,7 @@ fn build_android_split_tile(
     tile.append(&sep);
     tile.append(&arrow_btn);
 
-    (tile, main_btn, sub_lbl, arrow_btn, chevron)
+    (tile, icon, main_btn, sub_lbl, arrow_btn, chevron)
 }
 
 /// Builds a Material 3 Expressive 2-column quick-toggle tile (`[Icon Title/Sub]`).
@@ -3365,7 +3635,7 @@ fn build_android_toggle_tile(
     title: &str,
     subtitle: &str,
 ) -> (Button, QsVectorIcon, Label) {
-    let btn = Button::new();
+    let btn = new_qs_button();
     btn.add_css_class("neon-android-qs-tile");
     btn.set_hexpand(true);
 
@@ -3401,7 +3671,7 @@ fn build_android_toggle_tile(
 
 /// Builds an Android Material 3 Expressive tonal device selector chip (`Speakers ▾`).
 fn build_android_device_chip(initial_text: &str) -> (Button, Label, QsVectorIcon) {
-    let btn = Button::new();
+    let btn = new_qs_button();
     btn.add_css_class("neon-android-qs-chip");
     btn.set_valign(Align::Center);
 
@@ -3423,7 +3693,7 @@ fn build_android_device_chip(initial_text: &str) -> (Button, Label, QsVectorIcon
 }
 
 fn build_android_power_seg_btn(label: &str) -> Button {
-    let btn = Button::with_label(label);
+    let btn = new_qs_label_button(label);
     btn.add_css_class("neon-android-qs-seg-btn");
     btn.set_hexpand(true);
     btn
@@ -3471,13 +3741,14 @@ mod tests {
         assert!(css.contains("button.neon-qs-dd-item.dd-row-enter {"));
         assert!(css.contains(".neon-qs-split-pill.dropdown-open {"));
         assert!(css.contains("button.neon-qs-device-btn.dropdown-open {"));
-        // Uses official Material 3 Expressive spring curves for chevron & drawer motion
+        // Monotonic smooth deceleration curves on chevron & inline dropdown drawer (zero overshoot clipping)
         let chev_pos = css.find(".neon-qs-chevron {").expect("chevron rule");
         let chev_block = &css[chev_pos..chev_pos + 160];
-        assert!(chev_block.contains("cubic-bezier(0.42, 1.67, 0.21, 0.90)"));
+        assert!(chev_block.contains("cubic-bezier(0.31, 0.94, 0.34, 1.00)"));
+        assert!(css.contains("@keyframes neon-qs-spin-360"));
         let drawer_pos = css.find(".neon-qs-dd-drawer {").expect("drawer rule");
         let drawer_block = &css[drawer_pos..drawer_pos + 420];
-        assert!(drawer_block.contains("cubic-bezier(0.38, 1.21, 0.22, 1.00)"));
+        assert!(drawer_block.contains("cubic-bezier(0.20, 0.90, 0.25, 1.00)"));
         // Separate sub-page menu rules fully removed
         assert!(!css.contains(".neon-qs-subpage-card"));
         assert!(!css.contains("button.neon-qs-back-btn"));

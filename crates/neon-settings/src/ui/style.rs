@@ -367,6 +367,7 @@ searchentry.settings-search:focus-within {{
     font-size: 13px;
     font-weight: 500;
     min-height: 24px;
+    transform: translateX(0px) scale(1.0);
     transition: background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
                 color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
                 border-radius 220ms cubic-bezier(0.34, 0.80, 0.34, 1.00),
@@ -375,11 +376,11 @@ searchentry.settings-search:focus-within {{
 
 .settings-nav-row:hover {{
     background-color: {row_hover};
-    transform: translateX(2px);
+    transform: translateX(2px) scale(1.0);
 }}
 
 .settings-nav-row:active {{
-    transform: scale(0.97);
+    transform: translateX(0px) scale(0.97);
 }}
 
 .settings-nav-row:selected {{

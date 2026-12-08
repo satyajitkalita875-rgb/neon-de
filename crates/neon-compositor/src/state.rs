@@ -23,7 +23,10 @@ use neon_window_manager::tiling::TilingLayout as WmTilingLayout;
 use neon_workspaces::{WorkspaceId, WorkspacePolicy};
 use smithay::{
     backend::allocator::{Format, dmabuf::Dmabuf},
-    desktop::{PopupManager, Space, Window, WindowSurfaceType, layer_map_for_output},
+    desktop::{
+        PopupManager, Space, Window, WindowSurfaceType, layer_map_for_output,
+        utils::OutputPresentationFeedback,
+    },
     input::{
         Seat, SeatState,
         keyboard::XkbConfig,
@@ -32,7 +35,10 @@ use smithay::{
     output::{Mode as OutputMode, Output, Scale as OutputScale},
     reexports::{
         calloop::{LoopHandle, LoopSignal},
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::{
+            wp::presentation_time::server::wp_presentation_feedback,
+            xdg::shell::server::xdg_toplevel,
+        },
         wayland_server::{
             Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
@@ -44,13 +50,13 @@ use smithay::{
         Transform,
     },
     wayland::{
-        compositor::{CompositorClientState, CompositorState, with_states},
+        compositor::{CompositorClientState, CompositorState, SurfaceData, with_states},
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
         fractional_scale::{FractionalScaleManagerState, with_fractional_scale},
         output::OutputManagerState,
         pointer_gestures::PointerGesturesState,
-        presentation::PresentationState,
+        presentation::{PresentationState, Refresh},
         seat::WaylandFocus,
         selection::{data_device::DataDeviceState, wlr_data_control::DataControlState},
         session_lock::SessionLockManagerState,
@@ -1036,19 +1042,7 @@ impl NeonState {
             .and_then(|fallback_id| self.output_handles.get(&fallback_id).cloned());
 
         // Clamp/migrate all active windows safely into the surviving work area so none are stranded.
-        let work_area = self.work_area();
-        for wid in self.wm.all_window_ids() {
-            if let Some(rec) = self.wm.get(wid).cloned() {
-                let clamped =
-                    work_area.clamp_origin(rec.current_geometry.loc, rec.current_geometry.size);
-                self.wm.set_floating_location(wid, clamped);
-                if let Some(window) = self.find_window_by_id(wid)
-                    && rec.is_visible_on(self.wm.active_workspace_id())
-                {
-                    self.map_preserving_z_order(window, from_wm_point(clamped));
-                }
-            }
-        }
+        self.clamp_floating_windows_to_work_area();
         self.relayout_non_floating_windows();
         true
     }
@@ -1165,9 +1159,10 @@ impl NeonState {
             }
         }
 
-        // Also protect the bottom dock zone whenever a bottom dock is Always Visible so maximized
-        // and tiled apps never overlap the floating dock or combined taskbar.
-        if self.config.dock.position == DockPosition::Bottom
+        // Also protect the bottom dock zone whenever a bottom dock or combined taskbar is
+        // Always Visible so maximized, tiled, and floating apps never overlap it.
+        if (self.config.dock.position == DockPosition::Bottom
+            || self.config.panel.mode == neon_config::PanelMode::CombinedBottom)
             && !self.config.dock.auto_hide
             && !self.config.dock.intelligent_hide
             && self.last_dock_exclusive > 0
@@ -1194,12 +1189,31 @@ impl NeonState {
             return false;
         }
         let active_ws = self.wm.active_workspace_id();
-        self.space
+        let Some(mut cur) = self
+            .space
             .elements()
             .rev()
             .filter_map(|w| window_id(w).and_then(|id| self.wm.get(id)))
             .find(|rec| rec.is_visible_on(active_ws))
-            .is_some_and(|rec| rec.mode.is_fullscreen())
+        else {
+            return false;
+        };
+        for _ in 0..8 {
+            if cur.mode.is_fullscreen() {
+                return true;
+            }
+            let Some(parent_id) = cur.parent else {
+                break;
+            };
+            let Some(parent) = self.wm.get(parent_id) else {
+                break;
+            };
+            if !parent.is_visible_on(active_ws) {
+                break;
+            }
+            cur = parent;
+        }
+        false
     }
 
     /// Moves or maps `window` to `loc` in `self.space` WITHOUT disturbing existing window Z-order.
@@ -1324,6 +1338,7 @@ impl NeonState {
                         "neon-context-menu" => fg.insert(0, layer.clone()),
                         "neon-quick-settings-backdrop"
                         | "neon-notification-center-backdrop"
+                        | "neon-overview-backdrop"
                         | "neon-workspaces-backdrop"
                         | "neon-screencast-picker-backdrop"
                         | "neon-context-menu-backdrop"
@@ -1929,6 +1944,76 @@ impl NeonState {
         wa
     }
 
+    /// Computes interactive move/resize containment bounds for `id`.
+    ///
+    /// On single-output setups this equals `effective_work_area_for(id)` so windows can never
+    /// drift off-screen or behind an always-visible Top Bar / Dock. On multi-output setups this
+    /// spans the union of all mapped outputs so windows can still be dragged across monitors.
+    pub fn drag_bounds_for(&self, id: WindowId) -> WmRect {
+        let eff_wa = self.effective_work_area_for(id);
+        let output_geos: Vec<Rectangle<i32, Logical>> = self
+            .output_handles
+            .values()
+            .filter_map(|o| self.space.output_geometry(o))
+            .collect();
+        if output_geos.len() <= 1 {
+            return eff_wa;
+        }
+        let mut min_x = eff_wa.loc.x;
+        let mut min_y = eff_wa.loc.y;
+        let mut max_x = eff_wa.loc.x + eff_wa.size.w;
+        let mut max_y = eff_wa.loc.y + eff_wa.size.h;
+        for g in output_geos {
+            min_x = min_x.min(g.loc.x);
+            min_y = min_y.min(g.loc.y);
+            max_x = max_x.max(g.loc.x + g.size.w);
+            max_y = max_y.max(g.loc.y + g.size.h);
+        }
+        if self.ssd_windows.contains(&id) {
+            min_y += MACOS_TITLEBAR_HEIGHT;
+        }
+        WmRect::new(
+            neon_window_manager::geometry::Point::new(min_x, min_y),
+            neon_window_manager::geometry::Size::new((max_x - min_x).max(200), (max_y - min_y).max(200)),
+        )
+    }
+
+    /// Clamps a single floating window inside its effective work area, updating Space and
+    /// configuring oversized dimensions back in bounds.
+    pub fn clamp_floating_window_to_work_area(&mut self, id: WindowId) {
+        let eff_wa = self.effective_work_area_for(id);
+        let Some(update) = self.wm.clamp_floating_window(id, eff_wa) else {
+            return;
+        };
+        if let Some(window) = self.find_window_by_id(id)
+            && let Some(x11) = window.x11_surface()
+            && let (Some(loc), Some(sz)) = (update.target_location, update.configure_size)
+        {
+            let _ = x11.configure(Rectangle::new(from_wm_point(loc), from_wm_size(sz)));
+        }
+        self.apply_layout_update(&update);
+        self.needs_redraw = true;
+    }
+
+    /// Pulls all floating windows back inside their effective work area (used when panels,
+    /// dock visibility/height, or display resolution/scale changes).
+    pub fn clamp_floating_windows_to_work_area(&mut self) {
+        let floating_ids: Vec<WindowId> = self
+            .wm
+            .all_window_ids()
+            .into_iter()
+            .filter(|&id| {
+                self.wm
+                    .get(id)
+                    .map(|r| r.mode.is_floating() && !r.mode.is_minimized())
+                    .unwrap_or(false)
+            })
+            .collect();
+        for id in floating_ids {
+            self.clamp_floating_window_to_work_area(id);
+        }
+    }
+
     /// Hit-tests `pos` against front-to-back SSD macOS titlebars and traffic-light controls.
     pub fn ssd_titlebar_hit_test(
         &self,
@@ -2482,6 +2567,10 @@ impl NeonState {
                     && let Some(ws_id) = self.wm.get(dragged_id).map(|w| w.workspace_id)
                 {
                     self.relayout_auto_tiling_for_workspace(ws_id);
+                } else {
+                    // Ensure a dropped floating window finishes cleanly inside the work area
+                    // (also prevents multi-monitor drag drops from straddling off-screen).
+                    self.clamp_floating_window_to_work_area(dragged_id);
                 }
             }
         }
@@ -2582,17 +2671,24 @@ impl NeonState {
         let Some(updated) = self.wm.get(id).cloned() else {
             return false;
         };
-        let target_x = x.unwrap_or(updated.current_geometry.loc.x);
-        let target_y = y.unwrap_or(updated.current_geometry.loc.y);
-        let target_w = width
+        let raw_x = x.unwrap_or(updated.current_geometry.loc.x);
+        let raw_y = y.unwrap_or(updated.current_geometry.loc.y);
+        let raw_w = width
             .unwrap_or(updated.current_geometry.size.w)
             .clamp(120, 7680);
-        let target_h = height
+        let raw_h = height
             .unwrap_or(updated.current_geometry.size.h)
             .clamp(80, 4320);
 
-        let target_loc: Point<i32, Logical> = (target_x, target_y).into();
-        let target_size: Size<i32, Logical> = (target_w, target_h).into();
+        let bounds = self.drag_bounds_for(id);
+        let clamped_rect = bounds.clamp_rect(WmRect::new(
+            neon_window_manager::geometry::Point::new(raw_x, raw_y),
+            neon_window_manager::geometry::Size::new(raw_w, raw_h),
+        ));
+        let target_w = clamped_rect.size.w;
+        let target_h = clamped_rect.size.h;
+        let target_loc: Point<i32, Logical> = from_wm_point(clamped_rect.loc);
+        let target_size: Size<i32, Logical> = from_wm_size(clamped_rect.size);
         let size_changed =
             target_w != updated.current_geometry.size.w || target_h != updated.current_geometry.size.h;
 
@@ -2638,8 +2734,12 @@ impl NeonState {
             return false;
         };
         let logical = out.logical_size();
-        let top_pad = if out.primary && self.config.panel.visible && !self.config.panel.smart_hide {
-            31
+        let top_pad = if out.primary
+            && self.config.panel.visible
+            && self.config.panel.mode == neon_config::PanelMode::TopAndDock
+            && !self.config.panel.smart_hide
+        {
+            self.last_panel_height.max(27)
         } else {
             0
         };
@@ -3092,6 +3192,9 @@ impl NeonState {
                 self.apply_layout_update(&update);
             }
         }
+        // Keep floating windows inside the updated work area as well so changing dock/panel
+        // height, mode, or display geometry never strands windows off-screen or behind chrome.
+        self.clamp_floating_windows_to_work_area();
     }
 
     /// Spawns a Wayland client process wired strictly to NEON DE's Wayland & IPC sockets.
@@ -3326,6 +3429,39 @@ impl NeonState {
         if lost_focus {
             self.focus_topmost_window(SERIAL_COUNTER.next_serial());
         }
+    }
+
+    /// Collects pending `wp_presentation_feedback` callbacks from all mapped windows (including
+    /// subsurfaces and XDG popups) and layer-shell surfaces on `output`.
+    pub fn take_presentation_feedback(&self, output: &Output) -> OutputPresentationFeedback {
+        let mut feedback = OutputPresentationFeedback::new(output);
+        let primary_out = |_: &WlSurface, _: &SurfaceData| Some(output.clone());
+        let flags = |_: &WlSurface, _: &SurfaceData| wp_presentation_feedback::Kind::empty();
+        for window in self.space.elements() {
+            window.take_presentation_feedback(&mut feedback, primary_out, flags);
+        }
+        for layer in layer_map_for_output(output).layers() {
+            layer.take_presentation_feedback(&mut feedback, primary_out, flags);
+        }
+        feedback
+    }
+}
+
+/// Computes the `wp_presentation` refresh period for an [`Output`]'s active mode.
+pub fn output_refresh_interval(output: &Output) -> Refresh {
+    output
+        .current_mode()
+        .map(|mode| refresh_from_millihertz(mode.refresh))
+        .unwrap_or(Refresh::Unknown)
+}
+
+/// Converts a mode refresh rate in millihertz (e.g. `60052`) into a `wp_presentation` [`Refresh`].
+pub fn refresh_from_millihertz(refresh_mhz: i32) -> Refresh {
+    if refresh_mhz > 0 {
+        let period_ns = 1_000_000_000_000u64 / (refresh_mhz as u64);
+        Refresh::fixed(Duration::from_nanos(period_ns.max(1)))
+    } else {
+        Refresh::Unknown
     }
 }
 

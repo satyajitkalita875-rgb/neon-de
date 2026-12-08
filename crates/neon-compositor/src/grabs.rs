@@ -1,7 +1,7 @@
 //! Interactive floating window move and resize pointer grabs.
 
 use bitflags::bitflags;
-use neon_window_manager::tiling::TilingDivider;
+use neon_window_manager::{geometry::Rect as WmRect, tiling::TilingDivider};
 use neon_workspaces::WorkspaceId;
 use smithay::{
     desktop::Window,
@@ -14,13 +14,87 @@ use smithay::{
     },
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
     utils::{Logical, Point, Rectangle, Size},
+    wayland::{compositor::with_states, shell::xdg::SurfaceCachedState},
 };
 
 use crate::{
     state::NeonState,
     wayland::seat::FocusTarget,
-    window::{to_wm_point, to_wm_size, window_id},
+    window::{from_wm_point, to_wm_point, to_wm_size, window_id},
 };
+
+/// Clamps an interactive move origin so the window stays completely inside `bounds`.
+pub fn clamp_move_location(
+    loc: Point<i32, Logical>,
+    win_size: Size<i32, Logical>,
+    bounds: WmRect,
+) -> Point<i32, Logical> {
+    from_wm_point(bounds.clamp_origin(to_wm_point(loc), to_wm_size(win_size)))
+}
+
+/// Computes an interactive resize rectangle clamped against all four edges of `bounds` while
+/// honoring the client's `min_size` (so shrinking from the LEFT/TOP edge past `min_size` never
+/// shoves the window past its opposite anchor edge or off-screen).
+pub fn compute_clamped_resize(
+    initial_rect: Rectangle<i32, Logical>,
+    edges: ResizeEdge,
+    delta: Point<f64, Logical>,
+    min_size: Size<i32, Logical>,
+    bounds: WmRect,
+) -> Rectangle<i32, Logical> {
+    let b_left = bounds.loc.x;
+    let b_top = bounds.loc.y;
+    let b_right = bounds.loc.x + bounds.size.w.max(160);
+    let b_bottom = bounds.loc.y + bounds.size.h.max(100);
+
+    let min_w = min_size.w.max(160).min((b_right - b_left).max(160));
+    let min_h = min_size.h.max(100).min((b_bottom - b_top).max(100));
+
+    let mut new_x = initial_rect.loc.x;
+    let mut new_y = initial_rect.loc.y;
+    let mut new_w = initial_rect.size.w;
+    let mut new_h = initial_rect.size.h;
+
+    if edges.contains(ResizeEdge::RIGHT) {
+        let max_w = (b_right - initial_rect.loc.x).max(min_w);
+        new_w = ((initial_rect.size.w as f64 + delta.x).round() as i32).clamp(min_w, max_w);
+    } else if edges.contains(ResizeEdge::LEFT) {
+        let right_edge = (initial_rect.loc.x + initial_rect.size.w).min(b_right);
+        let raw_x = (initial_rect.loc.x as f64 + delta.x).round() as i32;
+        let max_x = (right_edge - min_w).max(b_left);
+        new_x = raw_x.clamp(b_left, max_x);
+        new_w = (right_edge - new_x).max(min_w);
+    }
+
+    if edges.contains(ResizeEdge::BOTTOM) {
+        let max_h = (b_bottom - initial_rect.loc.y).max(min_h);
+        new_h = ((initial_rect.size.h as f64 + delta.y).round() as i32).clamp(min_h, max_h);
+    } else if edges.contains(ResizeEdge::TOP) {
+        let bottom_edge = (initial_rect.loc.y + initial_rect.size.h).min(b_bottom);
+        let raw_y = (initial_rect.loc.y as f64 + delta.y).round() as i32;
+        let max_y = (bottom_edge - min_h).max(b_top);
+        new_y = raw_y.clamp(b_top, max_y);
+        new_h = (bottom_edge - new_y).max(min_h);
+    }
+
+    Rectangle::new((new_x, new_y).into(), (new_w.max(min_w), new_h.max(min_h)).into())
+}
+
+fn surface_min_size(window: &Window) -> Size<i32, Logical> {
+    if let Some(toplevel) = window.toplevel() {
+        return with_states(toplevel.wl_surface(), |states| {
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let min = cached.current().min_size;
+            (min.w.max(0), min.h.max(0)).into()
+        });
+    }
+    if let Some(x11) = window.x11_surface()
+        && let Some(min) = x11.min_size()
+    {
+        return (min.w.max(0), min.h.max(0)).into();
+    }
+    (0, 0).into()
+}
 
 /// Interactive floating & tiled window move grab.
 pub struct MoveSurfaceGrab {
@@ -86,12 +160,21 @@ impl PointerGrab<NeonState> for MoveSurfaceGrab {
                             .map(|s| s.w)
                             .unwrap_or(old_size.w)
                             .max(200);
+                        let new_h = update
+                            .configure_size
+                            .map(|s| s.h)
+                            .unwrap_or(old_size.h)
+                            .max(120);
                         let ratio_x = ((event.location.x - old_loc.x as f64) / old_size.w as f64)
                             .clamp(0.12, 0.88);
-                        let new_x = (event.location.x - new_w as f64 * ratio_x).round() as i32;
-                        let new_y =
-                            (event.location.y - 16.0).round().max(work_area.loc.y as f64) as i32;
-                        let adjusted: Point<i32, Logical> = (new_x, new_y).into();
+                        let raw_x = (event.location.x - new_w as f64 * ratio_x).round() as i32;
+                        let raw_y = (event.location.y - 16.0).round() as i32;
+                        let drag_bounds = data.drag_bounds_for(id);
+                        let adjusted = clamp_move_location(
+                            (raw_x, raw_y).into(),
+                            (new_w, new_h).into(),
+                            drag_bounds,
+                        );
                         data.space.map_element(self.window.clone(), adjusted, true);
                         data.wm.set_floating_location(id, to_wm_point(adjusted));
                         if let Some(x11) = self.window.x11_surface() {
@@ -111,19 +194,33 @@ impl PointerGrab<NeonState> for MoveSurfaceGrab {
 
         let new_location = self.initial_window_location.to_f64() + delta;
         let mut rounded: Point<i32, Logical> = new_location.to_i32_round();
-        // Prevent dragging a window's top edge above/under the Top Bar when Top Bar auto-hide is off.
+        // Keep floating windows strictly inside the work area / display bounds while dragging
+        // (edge-snap still reads `event.location` directly so snapping at screen edges is unaffected).
         if let Some(id) = window_id(&self.window) {
-            let min_y = data.effective_work_area_for(id).loc.y;
-            if rounded.y < min_y {
-                rounded.y = min_y;
-            }
             let is_tiled = data
                 .wm
                 .get(id)
                 .map(|w| w.mode.is_tiled())
                 .unwrap_or(false);
+            let drag_bounds = data.drag_bounds_for(id);
             if !is_tiled {
+                let win_size = {
+                    let wm_sz = data
+                        .wm
+                        .get(id)
+                        .map(|w| w.current_geometry.size)
+                        .filter(|s| !s.is_empty());
+                    let geo_sz = self.window.geometry().size;
+                    if let Some(sz) = wm_sz {
+                        (sz.w, sz.h).into()
+                    } else {
+                        geo_sz
+                    }
+                };
+                rounded = clamp_move_location(rounded, win_size, drag_bounds);
                 data.wm.set_floating_location(id, to_wm_point(rounded));
+            } else if rounded.y < drag_bounds.loc.y {
+                rounded.y = drag_bounds.loc.y;
             }
             data.update_drag_snap(id, event.location);
         }
@@ -346,34 +443,15 @@ impl PointerGrab<NeonState> for ResizeSurfaceGrab {
         handle.motion(data, None, event);
 
         let delta = event.location - self.start_data.location;
-        let mut new_w = self.initial_rect.size.w;
-        let mut new_h = self.initial_rect.size.h;
-        let mut new_x = self.initial_rect.loc.x;
-        let mut new_y = self.initial_rect.loc.y;
-
-        if self.edges.contains(ResizeEdge::RIGHT) {
-            new_w = (self.initial_rect.size.w as f64 + delta.x) as i32;
-        } else if self.edges.contains(ResizeEdge::LEFT) {
-            new_w = (self.initial_rect.size.w as f64 - delta.x) as i32;
-            new_x = self.initial_rect.loc.x + (self.initial_rect.size.w - new_w.max(160));
-        }
-
-        if self.edges.contains(ResizeEdge::BOTTOM) {
-            new_h = (self.initial_rect.size.h as f64 + delta.y) as i32;
-        } else if self.edges.contains(ResizeEdge::TOP) {
-            new_h = (self.initial_rect.size.h as f64 - delta.y) as i32;
-            new_y = self.initial_rect.loc.y + (self.initial_rect.size.h - new_h.max(100));
-            if let Some(id) = window_id(&self.window) {
-                let min_y = data.effective_work_area_for(id).loc.y;
-                if new_y < min_y {
-                    let clamp_delta = min_y - new_y;
-                    new_y = min_y;
-                    new_h -= clamp_delta;
-                }
-            }
-        }
-
-        let clamped_size: Size<i32, Logical> = (new_w.max(160), new_h.max(100)).into();
+        let bounds = window_id(&self.window)
+            .map(|id| data.drag_bounds_for(id))
+            .unwrap_or_else(|| data.work_area());
+        let min_sz = surface_min_size(&self.window);
+        let target_rect =
+            compute_clamped_resize(self.initial_rect, self.edges, delta, min_sz, bounds);
+        let new_x = target_rect.loc.x;
+        let new_y = target_rect.loc.y;
+        let clamped_size = target_rect.size;
         self.last_window_size = clamped_size;
 
         if self.edges.intersects(ResizeEdge::LEFT | ResizeEdge::TOP) {
@@ -392,12 +470,11 @@ impl PointerGrab<NeonState> for ResizeSurfaceGrab {
             });
             toplevel.send_pending_configure();
         } else if let Some(x11) = self.window.x11_surface() {
-            let target_rect = Rectangle::new((new_x, new_y).into(), clamped_size);
             let _ = x11.configure(target_rect);
             if let Some(id) = window_id(&self.window) {
-                let work_area = data.work_area();
+                let eff_wa = data.effective_work_area_for(id);
                 data.wm
-                    .update_committed_size(id, to_wm_size(clamped_size), work_area);
+                    .update_committed_size(id, to_wm_size(clamped_size), eff_wa);
                 data.wm
                     .set_floating_location(id, to_wm_point((new_x, new_y).into()));
             }
@@ -695,5 +772,82 @@ impl PointerGrab<NeonState> for TileSplitResizeGrab {
         data.hovering_tile_divider = false;
         data.cursor_status = CursorImageStatus::Named(CursorIcon::Default);
         data.needs_redraw = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neon_window_manager::geometry::{Point as WmPoint, Size as WmSize};
+
+    #[test]
+    fn clamp_move_location_keeps_window_within_all_four_work_area_edges() {
+        let wa = WmRect::new(WmPoint::new(0, 27), WmSize::new(1920, 1001));
+        let win_sz: Size<i32, Logical> = (600, 900).into();
+
+        // Off-left and off-top
+        assert_eq!(clamp_move_location((-40, 5).into(), win_sz, wa), (0, 27).into());
+        // Off-right and off-bottom (behind dock)
+        assert_eq!(
+            clamp_move_location((1600, 300).into(), win_sz, wa),
+            (1320, 128).into()
+        );
+        // Strictly inside stays untouched
+        assert_eq!(clamp_move_location((400, 80).into(), win_sz, wa), (400, 80).into());
+    }
+
+    #[test]
+    fn compute_clamped_resize_clamps_all_edges_and_respects_min_size_anchor() {
+        let wa = WmRect::new(WmPoint::new(0, 27), WmSize::new(1920, 1001));
+        let initial = Rectangle::new((1200, 100).into(), (600, 800).into());
+        let min_sz: Size<i32, Logical> = (580, 400).into();
+
+        // Shrinking LEFT edge rightward past client min_width (580) must stop at anchor right_edge - 580
+        // and NEVER shove the window past its right edge or off-screen.
+        let left_shrink = compute_clamped_resize(
+            initial,
+            ResizeEdge::LEFT,
+            (500.0, 0.0).into(),
+            min_sz,
+            wa,
+        );
+        assert_eq!(left_shrink.loc.x, 1220);
+        assert_eq!(left_shrink.size.w, 580);
+        assert_eq!(left_shrink.loc.x + left_shrink.size.w, 1800);
+
+        // Expanding LEFT edge past x = 0 stops at wa.loc.x = 0.
+        let left_expand = compute_clamped_resize(
+            initial,
+            ResizeEdge::LEFT,
+            (-2000.0, 0.0).into(),
+            min_sz,
+            wa,
+        );
+        assert_eq!(left_expand.loc.x, 0);
+        assert_eq!(left_expand.size.w, 1800);
+
+        // Expanding RIGHT + BOTTOM past work_area stops cleanly at wa right/bottom.
+        let br_expand = compute_clamped_resize(
+            initial,
+            ResizeEdge::BOTTOM_RIGHT,
+            (500.0, 500.0).into(),
+            min_sz,
+            wa,
+        );
+        assert_eq!(br_expand.loc, (1200, 100).into());
+        assert_eq!(br_expand.loc.x + br_expand.size.w, 1920);
+        assert_eq!(br_expand.loc.y + br_expand.size.h, 1028);
+
+        // Shrinking TOP edge downward past min_height stops at bottom_edge - min_h.
+        let top_shrink = compute_clamped_resize(
+            initial,
+            ResizeEdge::TOP,
+            (0.0, 700.0).into(),
+            min_sz,
+            wa,
+        );
+        assert_eq!(top_shrink.loc.y, 500);
+        assert_eq!(top_shrink.size.h, 400);
+        assert_eq!(top_shrink.loc.y + top_shrink.size.h, 900);
     }
 }

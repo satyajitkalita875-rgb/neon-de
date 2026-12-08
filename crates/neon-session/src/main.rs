@@ -252,8 +252,11 @@ fn run_session(cli: Cli) -> Result<ExitCode> {
             .env("XCURSOR_THEME", &cursor_theme)
             .env("XCURSOR_SIZE", &cursor_size)
             .status();
-        // Refresh XDG Desktop Portals so ScreenCast (xdg-desktop-portal-wlr for OBS/WebRTC)
-        // binds cleanly to the live WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP=NEON-DE.
+        // Ensure NEON Files FileChooser portal backend and neon-de-portals.conf are registered
+        // before restarting XDG Desktop Portals so ScreenCast (wlr) and FileChooser (NEON Files)
+        // bind cleanly to the live WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP=NEON-DE.
+        let default_files = neon_system::apps::query_default_mime_app("inode/directory");
+        neon_system::portals::sync_file_chooser_portal(default_files.as_deref(), false);
         let _ = Command::new("systemctl")
             .args([
                 "--user",

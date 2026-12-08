@@ -25,6 +25,7 @@ use smithay::{
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::Display,
         winit::{dpi::LogicalSize, window::Window as WinitWindow},
     },
@@ -34,7 +35,10 @@ use smithay::{
 use tracing::{error, info, warn};
 
 use crate::{
-    input::process_input_event, ipc::IpcServer, state::NeonState, wayland::xwayland::spawn_xwayland,
+    input::process_input_event,
+    ipc::IpcServer,
+    state::{NeonState, output_refresh_interval},
+    wayland::xwayland::spawn_xwayland,
 };
 
 /// Configuration for running the nested `winit` backend.
@@ -591,7 +595,15 @@ fn render_frame(
     }
 
     let now = state.clock.now();
+    let mut feedback = state.take_presentation_feedback(output);
     if !is_locked {
+        let refresh = output_refresh_interval(output);
+        feedback.presented(
+            now,
+            refresh,
+            state.frames_rendered,
+            wp_presentation_feedback::Kind::empty(),
+        );
         for window in state.space.elements() {
             window.send_frame(output, now, Some(Duration::ZERO), |_, _| {
                 Some(output.clone())
@@ -602,5 +614,7 @@ fn render_frame(
                 Some(output.clone())
             });
         }
+    } else {
+        feedback.discarded();
     }
 }

@@ -224,32 +224,32 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
     let dock_hop_tf = if dock_motion_on {
         "translateY(-7px) scale(1.08)"
     } else {
-        "none"
+        "translateY(0px) scale(1.0)"
     };
     let dock_hop_tb_flush_tf = if dock_motion_on {
         "translateY(-3px) scale(1.06)"
     } else {
-        "none"
+        "translateY(0px) scale(1.0)"
     };
     let dock_hop_v_tf = if dock_motion_on {
-        "scale(1.08)"
+        "translateY(0px) scale(1.08)"
     } else {
-        "none"
+        "translateY(0px) scale(1.0)"
     };
     let dock_enter_tf = if dock_motion_on {
         "translateY(8px) scale(0.78)"
     } else {
-        "none"
+        "translateY(0px) scale(1.0)"
     };
     let dock_active_mag_tf = if dock_motion_on {
-        "scale(0.92)"
+        "translateY(0px) scale(0.92)"
     } else {
-        "none"
+        "translateY(0px) scale(1.0)"
     };
     let dock_active_tf = if dock_motion_on {
-        "scale(0.92)"
+        "translateY(0px) scale(0.92)"
     } else {
-        "none"
+        "translateY(0px) scale(1.0)"
     };
     let dock_enter_op = if dock_motion_on { "0" } else { "1" };
 
@@ -348,7 +348,7 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
         tahoe_card_hover,
         tahoe_blur_filter,
         launchpad_blur_filter,
-        scrim_bg,
+        _scrim_bg,
         fg_primary,
         fg_muted,
         border_glass,
@@ -515,9 +515,33 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
         )
     };
 
+    // Unified Liquid Glass surface alpha for floating overlays (App Drawer, Quick Settings,
+    // Notification Center) coupled directly to the user's Dock & Top Bar transparency so all
+    // shell surfaces share the exact same translucent frosted-glass look while preserving
+    // crystal-clear legibility over busy desktop windows.
+    let chrome_t = ((appearance.panel_transparency + appearance.dock_transparency) * 0.5)
+        .clamp(0.0, 1.0);
+    let glass_overlay_a_light = if high_contrast {
+        1.0
+    } else if reduce_blur {
+        (0.88 + chrome_t * 0.10).clamp(0.88, 0.98)
+    } else {
+        (0.46 + chrome_t * 0.42).clamp(0.46, 0.92)
+    };
+    let glass_overlay_a_dark = if high_contrast {
+        1.0
+    } else if reduce_blur {
+        (0.86 + chrome_t * 0.10).clamp(0.86, 0.98)
+    } else {
+        (0.28 + chrome_t * 0.48).clamp(0.28, 0.86)
+    };
+
     let (
         qs_panel_bg,
         qs_panel_grad,
+        qs_panel_border,
+        qs_panel_shadow,
+        qs_text_shadow,
         qs_inner_bg,
         qs_pill_bg,
         qs_pill_hover,
@@ -526,32 +550,34 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
     ) = if is_light {
         (
             if high_contrast {
-                "#FFFFFF"
-            } else if reduce_blur {
-                "rgba(248, 250, 255, 0.96)"
+                "#FFFFFF".to_string()
             } else {
-                "rgba(248, 250, 255, 0.84)"
+                format!("rgba(246, 248, 253, {glass_overlay_a_light:.2})")
             },
             "none",
-            if high_contrast { "#F1F5F9" } else { "rgba(15, 23, 42, 0.045)" },
-            if high_contrast { "#E2E8F0" } else { "rgba(15, 23, 42, 0.06)" },
-            "rgba(15, 23, 42, 0.11)",
+            border_glass,
+            if high_contrast { "none" } else { specular_inset },
+            "none",
+            if high_contrast { "#F1F5F9" } else { "rgba(255, 255, 255, 0.46)" },
+            if high_contrast { "#E2E8F0" } else { "rgba(255, 255, 255, 0.56)" },
+            "rgba(255, 255, 255, 0.80)",
             "#FFFFFF",
             if high_contrast { "rgba(15, 23, 42, 0.56)" } else { "rgba(15, 23, 42, 0.28)" },
         )
     } else {
         (
             if high_contrast {
-                "#0B1120"
-            } else if reduce_blur {
-                "rgba(18, 20, 27, 0.96)"
+                "#0B1120".to_string()
             } else {
-                "rgba(20, 23, 33, 0.78)"
+                format!("rgba(16, 18, 26, {glass_overlay_a_dark:.2})")
             },
             "none",
-            if high_contrast { "#111827" } else { "rgba(255, 255, 255, 0.048)" },
-            if high_contrast { "#1E293B" } else { "rgba(255, 255, 255, 0.075)" },
-            "rgba(255, 255, 255, 0.13)",
+            border_glass,
+            if high_contrast { "none" } else { specular_inset },
+            "0 1px 2px rgba(0, 0, 0, 0.30)",
+            if high_contrast { "#111827" } else { "rgba(255, 255, 255, 0.085)" },
+            if high_contrast { "#1E293B" } else { "rgba(255, 255, 255, 0.115)" },
+            "rgba(255, 255, 255, 0.19)",
             "#FFFFFF",
             if high_contrast { "rgba(4, 7, 14, 0.78)" } else { "rgba(4, 7, 14, 0.52)" },
         )
@@ -660,31 +686,31 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
         shot_shutter_ring_hover,
     ) = if is_light {
         (
-            "rgba(255, 255, 255, 0.80)",
+            "rgba(255, 255, 255, 0.64)",
+            "rgba(255, 255, 255, 0.56)",
+            "rgba(255, 255, 255, 0.68)",
+            "rgba(255, 255, 255, 0.88)",
             "rgba(255, 255, 255, 0.72)",
-            "rgba(255, 255, 255, 0.82)",
-            "rgba(255, 255, 255, 0.95)",
-            "rgba(15, 23, 42, 0.085)",
-            "rgba(15, 23, 42, 0.13)",
-            "rgba(15, 23, 42, 0.07)",
-            "0 1px 2px rgba(15, 23, 42, 0.04)",
-            "0 1px 2px rgba(15, 23, 42, 0.04)",
-            "0 1px 3px rgba(15, 23, 42, 0.05)",
+            "rgba(255, 255, 255, 0.88)",
+            "rgba(15, 23, 42, 0.075)",
+            "0 1px 2px rgba(15, 23, 42, 0.05)",
+            "0 1px 2px rgba(15, 23, 42, 0.05)",
+            "0 1px 3px rgba(15, 23, 42, 0.06)",
             "rgba(15, 23, 42, 0.34)",
             "rgba(15, 23, 42, 0.58)",
         )
     } else {
         (
-            "rgba(255, 255, 255, 0.075)",
-            "rgba(255, 255, 255, 0.055)",
-            "rgba(255, 255, 255, 0.085)",
-            "rgba(255, 255, 255, 0.145)",
-            "rgba(255, 255, 255, 0.09)",
+            "rgba(255, 255, 255, 0.12)",
+            "rgba(255, 255, 255, 0.095)",
             "rgba(255, 255, 255, 0.13)",
-            "rgba(255, 255, 255, 0.10)",
-            "0 1px 2px rgba(0, 0, 0, 0.10)",
-            "0 1px 2px rgba(0, 0, 0, 0.10)",
-            "0 1px 3px rgba(0, 0, 0, 0.12)",
+            "rgba(255, 255, 255, 0.21)",
+            "rgba(255, 255, 255, 0.18)",
+            "rgba(255, 255, 255, 0.28)",
+            "rgba(255, 255, 255, 0.13)",
+            "0 1px 2px rgba(0, 0, 0, 0.12)",
+            "0 1px 2px rgba(0, 0, 0, 0.12)",
+            "0 1px 3px rgba(0, 0, 0, 0.14)",
             "rgba(255, 255, 255, 0.82)",
             "#FFFFFF",
         )
@@ -1344,6 +1370,21 @@ button.neon-cc-toggle-btn.active {{
     margin: 5px 0;
 }}
 
+window.neon-dock-window button,
+window.neon-dock-window button:hover,
+window.neon-dock-window button:active,
+window.neon-dock-window button:focus,
+window.neon-dock-window button:focus-visible,
+window.neon-panel-window button,
+window.neon-panel-window button:hover,
+window.neon-panel-window button:active,
+window.neon-panel-window button:focus,
+window.neon-panel-window button:focus-visible {{
+    outline: none;
+    outline-width: 0;
+    outline-style: none;
+}}
+
 button.neon-dock-item {{
     background-image: none;
     background-color: transparent;
@@ -1355,6 +1396,7 @@ button.neon-dock-item {{
     min-width: 24px;
     min-height: 24px;
     color: {fg_primary};
+    transform: translateY(0px) scale(1.0);
     transition: transform 200ms cubic-bezier(0.22, 1.0, 0.36, 1.0),
                 opacity {d_dock_fx}ms {m3_fast_fx},
                 background-color {d_dock_fx}ms {m3_fast_fx};
@@ -1362,6 +1404,7 @@ button.neon-dock-item {{
 
 .neon-dock-icon-slot {{
     padding: 6px 5px;
+    transform: translateY(0px) scale(1.0);
     transition: transform {d_dock_wave}ms cubic-bezier(0.22, 1.0, 0.36, 1.0);
 }}
 
@@ -1827,12 +1870,13 @@ button.neon-cc-power-btn {{
     padding: 6px 4px;
     min-height: 40px;
     color: {fg_primary};
+    transform: translateY(0px) scale(1.0);
     transition: background-color 150ms ease, color 150ms ease, transform 130ms ease;
 }}
 
 button.neon-cc-power-btn:hover {{
     background-color: {cc_badge_idle};
-    transform: translateY(-1px);
+    transform: translateY(-1px) scale(1.0);
 }}
 
 button.neon-cc-power-btn.danger:hover {{
@@ -1841,7 +1885,7 @@ button.neon-cc-power-btn.danger:hover {{
 }}
 
 button.neon-cc-power-btn:active {{
-    transform: scale(0.95);
+    transform: translateY(0px) scale(0.95);
 }}
 
 .neon-cc-power-lbl {{
@@ -1967,149 +2011,266 @@ button.neon-pill-button:hover {{
     background-color: {tahoe_card_hover};
 }}
 
-/* ===================== MACOS LAUNCHPAD (MATERIAL 3 EXPRESSIVE MOTION) ===================== */
+/* ===================== FLOATING APP DRAWER (MACOS GOLDEN GATE) ===================== */
 
-.neon-launchpad-overlay {{
-    /* M3 Expressive Default Effects (zero bounce on backdrop opacity) */
-    transition: opacity {d_ov_fx_def}ms {m3_def_fx};
+.neon-overview-backdrop {{
+    background-color: rgba(0, 0, 0, 0.004);
 }}
 
-.neon-launchpad-overlay.lp-closed {{
-    opacity: 0;
-}}
-
-.neon-launchpad-overlay.lp-open {{
+.neon-appdrawer-card {{
+    background-color: {qs_panel_bg};
+    background-image: {qs_panel_grad};
+    border: 1px solid {qs_panel_border};
+    border-radius: 24px;
+    padding: 16px 18px 14px 18px;
+    box-shadow: {qs_panel_shadow};
+    color: {fg_primary};
+    text-shadow: {qs_text_shadow};
     opacity: 1;
-}}
-
-.neon-launchpad-blur-bg {{
-    filter: none;
-    transform: none;
-}}
-
-.neon-launchpad-scrim {{
-    background-color: {scrim_bg};
-    padding: 26px 64px 98px 64px;
-    color: #FFFFFF;
-}}
-
-.neon-launchpad-content {{
-    /* Exit: M3 Expressive Slow Effects (clean zero-bounce retreat) */
+    transform: translateY(0px) scale(1.0);
     transition: transform {d_ov_lp_out}ms {m3_slow_fx},
                 opacity {d_ov_fx_in}ms {m3_def_fx};
 }}
 
-.neon-launchpad-overlay.lp-closed .neon-launchpad-content {{
+.neon-appdrawer-card.ad-closed {{
     opacity: 0;
-    transform: scale(0.92) translateY(18px);
+    transform: translateY(16px) scale(0.95);
 }}
 
-.neon-launchpad-overlay.lp-open .neon-launchpad-content {{
+.neon-appdrawer-card.ad-open {{
     opacity: 1;
-    transform: scale(1.0) translateY(0px);
-    /* Enter: M3 Expressive Default Spatial (organic overshoot) + Fast Effects opacity */
+    transform: translateY(0px) scale(1.0);
     transition: transform {d_ov_in}ms {m3_def_sp},
                 opacity {d_ov_fx_in}ms {m3_fast_fx};
 }}
 
-.neon-launchpad-search {{
+.neon-appdrawer-card button,
+.neon-appdrawer-card button:hover,
+.neon-appdrawer-card button:active,
+.neon-appdrawer-card button:focus,
+.neon-appdrawer-card button:focus-visible {{
+    outline: none;
+    outline-width: 0;
+    outline-style: none;
+}}
+
+.neon-appdrawer-header {{
+    padding: 0 2px 10px 2px;
+}}
+
+.neon-appdrawer-search-box {{
+    background-color: {qs_glass_pill_bg};
     background-image: none;
-    background-color: rgba(255, 255, 255, 0.12);
-    color: #FFFFFF;
-    caret-color: #FFFFFF;
-    border: 1px solid rgba(255, 255, 255, 0.30);
-    border-radius: 10px;
-    padding: 4px 14px;
-    font-size: 13px;
-    min-width: 256px;
-    min-height: 28px;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.22);
-    transition: background-color 180ms ease, border-color 180ms ease;
+    border: 1px solid {qs_glass_border};
+    border-radius: 14px;
+    padding: 0 10px 0 12px;
+    min-height: 36px;
+    box-shadow: {qs_pill_shadow};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx};
 }}
 
-.neon-launchpad-search:focus-within {{
-    background-color: rgba(255, 255, 255, 0.18);
-    border-color: rgba(255, 255, 255, 0.58);
+.neon-appdrawer-search-box:focus-within {{
+    background-color: {qs_pill_hover};
+    border-color: alpha({accent}, 0.58);
 }}
 
-.neon-launchpad-search text placeholder {{
-    color: rgba(255, 255, 255, 0.68);
+.neon-appdrawer-search-icon {{
+    color: {fg_muted};
+    opacity: 0.85;
 }}
 
-button.neon-launchpad-ghost-btn {{
-    background-image: none;
-    background-color: rgba(255, 255, 255, 0.10);
-    color: rgba(255, 255, 255, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    box-shadow: none;
-    border-radius: 999px;
-    padding: 4px 13px;
-    min-height: 24px;
-    font-size: 11px;
-    font-weight: 600;
-    transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
-}}
-
-button.neon-launchpad-ghost-btn:hover {{
-    background-color: rgba(255, 255, 255, 0.20);
-    color: #FFFFFF;
-    border-color: rgba(255, 255, 255, 0.38);
-}}
-
-button.neon-launchpad-tile {{
-    background-image: none;
+entry.neon-appdrawer-search-entry {{
     background-color: transparent;
+    background-image: none;
     border: none;
     box-shadow: none;
     outline: none;
-    border-radius: 22px;
-    padding: 8px 10px;
-    min-width: 112px;
-    min-height: 108px;
-    color: #FFFFFF;
-    transition: transform {d_fast_sp}ms {m3_fast_sp}, background-color {d_fast_fx}ms {m3_fast_fx};
+    color: {fg_primary};
+    caret-color: {accent};
+    font-size: 13.5px;
+    font-weight: 500;
+    min-height: 34px;
+    padding: 0;
 }}
 
-button.neon-launchpad-tile:hover {{
-    background-color: rgba(255, 255, 255, 0.13);
-    transform: translateY(-2px) scale(1.10);
+entry.neon-appdrawer-search-entry text placeholder {{
+    color: {fg_muted};
+    opacity: 0.78;
 }}
 
-button.neon-launchpad-tile:active {{
+button.neon-appdrawer-clear-btn {{
+    background-color: {qs_pill_hover};
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    border-radius: 11px;
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    color: {fg_muted};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-appdrawer-clear-btn:hover {{
+    background-color: {qs_glass_circle_hover_bg};
+    color: {fg_primary};
+}}
+
+button.neon-appdrawer-clear-btn:active {{
     transform: scale(0.90);
 }}
 
-.neon-launchpad-label {{
-    color: #FFFFFF;
-    font-size: 12px;
-    font-weight: 500;
-    text-shadow: 0 1px 5px rgba(0, 0, 0, 0.72);
+.neon-appdrawer-count-pill {{
+    background-color: {qs_glass_pill_bg};
+    border: 1px solid {qs_glass_border};
+    border-radius: 12px;
+    padding: 5px 11px;
+    box-shadow: {qs_pill_shadow};
+    font-size: 11px;
+    font-weight: 600;
+    color: {fg_muted};
+    font-feature-settings: "tnum";
 }}
 
-button.neon-page-dot {{
+.neon-appdrawer-cats-scroller {{
+    background-color: transparent;
+}}
+
+.neon-appdrawer-cats-row {{
+    padding: 0 2px 2px 2px;
+}}
+
+button.neon-appdrawer-cat-btn {{
     background-image: none;
-    background-color: rgba(255, 255, 255, 0.36);
-    border: none;
-    box-shadow: none;
-    border-radius: 999px;
-    min-width: 8px;
-    min-height: 8px;
-    padding: 0;
+    background-color: {qs_glass_pill_bg};
+    border: 1px solid {qs_glass_border};
+    box-shadow: {qs_pill_shadow};
+    border-radius: 13px;
+    padding: 4px 12px;
+    min-height: 26px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: {fg_muted};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                min-width {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
-button.neon-page-dot:hover {{
-    background-color: rgba(255, 255, 255, 0.72);
-    transform: scale(1.22);
+button.neon-appdrawer-cat-btn:hover {{
+    background-color: {qs_pill_hover};
+    border-color: {qs_glass_border_strong};
+    color: {fg_primary};
 }}
 
-button.neon-page-dot.active {{
-    background-color: #FFFFFF;
-    min-width: 18px;
-    min-height: 8px;
-    transform: scale(1.06);
+button.neon-appdrawer-cat-btn:active {{
+    transform: scale(0.95);
+}}
+
+button.neon-appdrawer-cat-btn.active {{
+    background-color: {accent_mid};
+    background-image: none;
+    border-color: transparent;
+    color: {qs_active_fg};
+    box-shadow: {qs_active_shadow};
+}}
+
+button.neon-appdrawer-cat-btn.active:hover {{
+    background-color: {accent_hover};
+    color: {qs_active_fg};
+}}
+
+.neon-appdrawer-divider {{
+    background-color: {border_subtle};
+    min-height: 1px;
+    margin: 9px 2px 4px 2px;
+}}
+
+.neon-appdrawer-scroller {{
+    background-color: transparent;
+}}
+
+.neon-appdrawer-scroller scrollbar {{
+    background-color: transparent;
+    border: none;
+}}
+
+.neon-appdrawer-scroller scrollbar slider {{
+    background-color: {qs_pill_hover};
+    border-radius: 999px;
+    min-width: 4px;
+    min-height: 28px;
+    margin: 2px;
+}}
+
+.neon-appdrawer-grid-wrap {{
+    padding: 6px 2px 6px 2px;
+}}
+
+button.neon-appdrawer-tile {{
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: 16px;
+    padding: 8px 6px 6px 6px;
+    min-width: 100px;
+    min-height: 76px;
+    color: {fg_primary};
+    transform: translateY(0px) scale(1.0);
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-appdrawer-tile:hover {{
+    background-color: {qs_pill_hover};
+    border-color: {qs_glass_border};
+    transform: translateY(-2px) scale(1.0);
+}}
+
+button.neon-appdrawer-tile:active {{
+    background-color: {qs_pill_bg};
+    transform: translateY(0px) scale(0.95);
+}}
+
+.neon-appdrawer-tile-lbl {{
+    color: {fg_primary};
+    font-size: 11.5px;
+    font-weight: 500;
+}}
+
+.neon-appdrawer-empty-lbl {{
+    color: {fg_muted};
+    font-size: 13px;
+    font-weight: 600;
+}}
+
+button.neon-appdrawer-reset-btn {{
+    background-image: none;
+    background-color: {qs_pill_bg};
+    border: 1px solid {qs_glass_border};
+    box-shadow: none;
+    border-radius: 14px;
+    padding: 6px 16px;
+    font-size: 12px;
+    font-weight: 600;
+    color: {fg_primary};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-appdrawer-reset-btn:hover {{
+    background-color: {qs_pill_hover};
+}}
+
+button.neon-appdrawer-reset-btn:active {{
+    transform: scale(0.95);
 }}
 
 button.neon-workspace-card {{
@@ -2293,7 +2454,7 @@ button.neon-close-button:hover {{
 }}
 
 .neon-ws-desk-col:hover {{
-    transform: translateY(-2px);
+    transform: translateY(-2px) scale(1.0);
 }}
 
 .neon-ws-desk-col.ws-desk-removing:hover {{
@@ -2301,7 +2462,7 @@ button.neon-close-button:hover {{
 }}
 
 .neon-ws-desk-col.drop-target {{
-    transform: scale(1.06);
+    transform: translateY(0px) scale(1.06);
 }}
 
 .neon-ws-desk-ring {{
@@ -2400,15 +2561,16 @@ button.neon-close-button:hover {{
 
 .neon-ws-add-col {{
     padding: 1px;
+    transform: translateY(0px) scale(1.0);
     transition: transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
 }}
 
 .neon-ws-add-col:hover {{
-    transform: translateY(-2px);
+    transform: translateY(-2px) scale(1.0);
 }}
 
 .neon-ws-add-col.drop-target {{
-    transform: scale(1.06);
+    transform: translateY(0px) scale(1.06);
 }}
 
 .neon-ws-add-ring {{
@@ -2585,7 +2747,7 @@ button.neon-ws-vec-circle-btn {{
 
 .neon-ws-mc-overlay.ws-open .neon-ws-expose-card.dragging-source {{
     opacity: 0.20;
-    transform: scale(0.95);
+    transform: translateY(0px) scale(0.95);
     transition-delay: 0ms;
 }}
 
@@ -2815,11 +2977,12 @@ button.neon-ws-vec-circle-btn {{
     color: {notif_crit_fg};
 }}
 
-/* True 1:1 22×22 Circular Dismiss Button (subtle neutral glass -> crimson on hover) */
+/* True 1:1 22×22 Circular Dismiss Button (subtle low-profile ghost -> calm neutral glass on hover) */
 button.neon-notif-dismiss-btn {{
     background-image: none;
-    background-color: {qs_inner_bg};
+    background-color: transparent;
     color: {fg_muted};
+    opacity: 0.68;
     border: 1px solid transparent;
     box-shadow: none;
     border-radius: 999px;
@@ -2830,13 +2993,21 @@ button.neon-notif-dismiss-btn {{
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                opacity {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+.neon-nc-item:hover button.neon-notif-dismiss-btn,
+.neon-toast-card:hover button.neon-notif-dismiss-btn {{
+    background-color: {qs_inner_bg};
+    opacity: 0.92;
 }}
 
 button.neon-notif-dismiss-btn:hover {{
-    background-color: rgba(239, 68, 68, 0.85);
-    border-color: rgba(254, 202, 202, 0.35);
-    color: #FFFFFF;
+    background-color: {qs_pill_hover};
+    border-color: {qs_glass_border_strong};
+    color: {fg_primary};
+    opacity: 1.0;
 }}
 
 button.neon-notif-dismiss-btn:active {{
@@ -2940,11 +3111,22 @@ button.neon-notif-action-btn:active {{
 .neon-qs-panel-card {{
     background-color: {qs_panel_bg};
     background-image: {qs_panel_grad};
-    border: 1px solid {qs_glass_border_strong};
-    border-radius: 22px;
+    border: 1px solid {qs_panel_border};
+    border-radius: 24px;
     padding: 11px;
-    box-shadow: none;
+    box-shadow: {qs_panel_shadow};
     color: {fg_primary};
+    text-shadow: {qs_text_shadow};
+}}
+
+.neon-qs-panel-card button,
+.neon-qs-panel-card button:hover,
+.neon-qs-panel-card button:active,
+.neon-qs-panel-card button:focus,
+.neon-qs-panel-card button:focus-visible {{
+    outline: none;
+    outline-width: 0;
+    outline-style: none;
 }}
 
 .neon-qs-page {{
@@ -2972,7 +3154,7 @@ button.neon-qs-header-power-btn {{
     color: {fg_primary};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-qs-header-power-btn:hover {{
@@ -3002,8 +3184,8 @@ button.neon-qs-header-power-btn:active {{
     color: {fg_primary};
     transition: background-color {d_def_fx}ms {m3_def_fx},
                 border-color {d_def_fx}ms {m3_def_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-qs-split-pill.dropdown-open {{
@@ -3076,7 +3258,9 @@ button.neon-qs-split-main {{
     border-radius: 14px 0 0 14px;
     padding: 4px 4px 4px 8px;
     color: {fg_primary};
-    transition: background-color {d_fast_fx}ms {m3_fast_fx}, transform {d_fast_sp}ms {m3_fast_sp};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-qs-split-pill.dropdown-open button.neon-qs-split-main {{
@@ -3107,8 +3291,8 @@ button.neon-qs-split-arrow {{
     padding: 0 6px;
     color: {fg_primary};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-qs-split-pill.dropdown-open button.neon-qs-split-arrow {{
@@ -3124,10 +3308,10 @@ button.neon-qs-split-arrow:active {{
     transform: scale(0.91);
 }}
 
-/* Material 3 Expressive Fast-Spatial Spring Chevron Flip (0deg <-> 180deg) */
+/* Smooth Monotonic Chevron Flip (0deg <-> 180deg, zero overshoot clipping) */
 .neon-qs-chevron {{
     transform: rotate(0deg);
-    transition: transform {d_fast_sp}ms {m3_fast_sp};
+    transition: transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-qs-chevron.expanded {{
@@ -3159,19 +3343,20 @@ button.neon-qs-split-arrow:active {{
     box-shadow: {qs_card_shadow};
     opacity: 1;
     transform: translateY(0px) scale(1.0);
-    transition: transform {d_def_sp}ms {m3_def_sp},
-                opacity {d_def_fx}ms {m3_fast_fx},
+    transition: transform {d_def_fx}ms cubic-bezier(0.20, 0.90, 0.25, 1.00),
+                opacity {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-qs-dd-drawer.dd-entering {{
     opacity: 0;
-    transform: translateY(-10px) scale(0.95);
+    transform: translateY(-4px) scale(0.99);
     transition: none;
 }}
 
 .neon-qs-dd-drawer.dd-morph {{
-    transform: scale(0.985);
+    opacity: 0.92;
+    transform: translateY(0px) scale(0.992);
     transition: none;
 }}
 
@@ -3204,18 +3389,22 @@ button.neon-qs-split-arrow:active {{
     opacity: 0.86;
 }}
 
-button.neon-qs-dd-icon-btn {{
+button.neon-qs-dd-icon-btn,
+button.neon-qs-dd-icon-btn:hover,
+button.neon-qs-dd-icon-btn:active,
+button.neon-qs-dd-icon-btn:focus {{
     background-image: none;
     background-color: transparent;
     border: none;
     box-shadow: none;
-    border-radius: 999px;
+    outline: none;
+    border-radius: 14px;
     min-width: 28px;
     min-height: 28px;
     padding: 0;
     margin: 0;
     color: {fg_primary};
-    transition: transform {d_fast_sp}ms {m3_fast_sp};
+    transition: transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-qs-dd-icon-btn .neon-qs-dd-icon-btn-bg .neon-qs-circle-fill {{
@@ -3238,13 +3427,17 @@ button.neon-qs-dd-icon-btn:active {{
     transform: scale(0.90);
 }}
 
+@keyframes neon-qs-spin-360 {{
+    from {{ transform: rotate(0deg); }}
+    to {{ transform: rotate(360deg); }}
+}}
+
 .neon-qs-spin-icon {{
     transform: rotate(0deg);
-    transition: transform {d_def_sp}ms {m3_def_sp};
 }}
 
 .neon-qs-spin-icon.spinning {{
-    transform: rotate(360deg);
+    animation: neon-qs-spin-360 480ms cubic-bezier(0.22, 1.0, 0.36, 1.0) 1;
 }}
 
 .neon-qs-dd-list-wrap {{
@@ -3304,7 +3497,7 @@ switch.neon-qs-dd-switch slider {{
     transition: transform {d_fast_sp}ms {m3_fast_sp};
 }}
 
-/* M3 Expressive Dropdown Row (staggered spring cascade + shape morph on active/connected) */
+/* Smooth Monotonic Dropdown Row (zero-overshoot waterfall + shape morph on active/connected) */
 button.neon-qs-dd-item {{
     background-image: none;
     background-color: transparent;
@@ -3317,23 +3510,23 @@ button.neon-qs-dd-item {{
     transform: translateY(0px) scale(1.0);
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_def_sp}ms {m3_def_sp},
-                opacity {d_def_fx}ms {m3_fast_fx};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_def_fx}ms cubic-bezier(0.20, 0.90, 0.25, 1.00),
+                opacity {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-qs-dd-item.dd-row-enter {{
     opacity: 0;
-    transform: translateY(8px) scale(0.96);
+    transform: translateY(-3px) scale(0.99);
     transition: none;
 }}
 
 button.neon-qs-dd-item.dd-stagger-0 {{ transition-delay: 0ms; }}
-button.neon-qs-dd-item.dd-stagger-1 {{ transition-delay: 26ms; }}
-button.neon-qs-dd-item.dd-stagger-2 {{ transition-delay: 52ms; }}
-button.neon-qs-dd-item.dd-stagger-3 {{ transition-delay: 78ms; }}
-button.neon-qs-dd-item.dd-stagger-4 {{ transition-delay: 104ms; }}
-button.neon-qs-dd-item.dd-stagger-5 {{ transition-delay: 130ms; }}
+button.neon-qs-dd-item.dd-stagger-1 {{ transition-delay: 18ms; }}
+button.neon-qs-dd-item.dd-stagger-2 {{ transition-delay: 36ms; }}
+button.neon-qs-dd-item.dd-stagger-3 {{ transition-delay: 54ms; }}
+button.neon-qs-dd-item.dd-stagger-4 {{ transition-delay: 72ms; }}
+button.neon-qs-dd-item.dd-stagger-5 {{ transition-delay: 90ms; }}
 
 button.neon-qs-dd-item:hover {{
     background-color: {qs_pill_hover};
@@ -3342,8 +3535,8 @@ button.neon-qs-dd-item:hover {{
 
 button.neon-qs-dd-item:active {{
     background-color: {qs_pill_bg};
-    transform: scale(0.965);
-    transition: transform {d_fast_sp}ms {m3_fast_sp}, background-color {d_fast_fx}ms {m3_fast_fx};
+    transform: translateY(0px) scale(0.965);
+    transition: transform {d_fast_fx}ms {m3_fast_fx}, background-color {d_fast_fx}ms {m3_fast_fx};
     transition-delay: 0ms;
 }}
 
@@ -3457,14 +3650,14 @@ button.neon-qs-device-btn {{
     background-color: {qs_pill_bg};
     border: 1px solid {qs_glass_border};
     box-shadow: none;
-    border-radius: 999px;
+    border-radius: 11px;
     padding: 1px 9px;
     min-height: 21px;
     color: {fg_primary};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-qs-device-btn:hover {{
@@ -3494,16 +3687,15 @@ button.neon-qs-device-btn.dropdown-open {{
     border: 1px solid {qs_glass_border};
     border-radius: 14px;
     padding: 4px;
-    margin-top: 6px;
     opacity: 1;
     transform: translateY(0px) scale(1.0);
-    transition: transform {d_def_sp}ms {m3_def_sp},
-                opacity {d_def_fx}ms {m3_fast_fx};
+    transition: transform {d_def_fx}ms cubic-bezier(0.20, 0.90, 0.25, 1.00),
+                opacity {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-qs-device-list.dd-entering {{
     opacity: 0;
-    transform: translateY(-8px) scale(0.96);
+    transform: translateY(-4px) scale(0.99);
     transition: none;
 }}
 
@@ -3519,23 +3711,23 @@ button.neon-qs-device-item {{
     transform: translateY(0px) scale(1.0);
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_sp}ms {m3_fast_sp},
-                transform {d_def_sp}ms {m3_def_sp},
-                opacity {d_def_fx}ms {m3_fast_fx};
+                border-radius {d_fast_fx}ms {m3_fast_fx},
+                transform {d_def_fx}ms cubic-bezier(0.20, 0.90, 0.25, 1.00),
+                opacity {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-qs-device-item.dd-row-enter {{
     opacity: 0;
-    transform: translateY(6px) scale(0.96);
+    transform: translateY(-3px) scale(0.99);
     transition: none;
 }}
 
 button.neon-qs-device-item.dd-stagger-0 {{ transition-delay: 0ms; }}
-button.neon-qs-device-item.dd-stagger-1 {{ transition-delay: 26ms; }}
-button.neon-qs-device-item.dd-stagger-2 {{ transition-delay: 52ms; }}
-button.neon-qs-device-item.dd-stagger-3 {{ transition-delay: 78ms; }}
-button.neon-qs-device-item.dd-stagger-4 {{ transition-delay: 104ms; }}
-button.neon-qs-device-item.dd-stagger-5 {{ transition-delay: 130ms; }}
+button.neon-qs-device-item.dd-stagger-1 {{ transition-delay: 18ms; }}
+button.neon-qs-device-item.dd-stagger-2 {{ transition-delay: 36ms; }}
+button.neon-qs-device-item.dd-stagger-3 {{ transition-delay: 54ms; }}
+button.neon-qs-device-item.dd-stagger-4 {{ transition-delay: 72ms; }}
+button.neon-qs-device-item.dd-stagger-5 {{ transition-delay: 90ms; }}
 
 button.neon-qs-device-item:hover {{
     background-color: {qs_pill_hover};
@@ -3543,8 +3735,8 @@ button.neon-qs-device-item:hover {{
 }}
 
 button.neon-qs-device-item:active {{
-    transform: scale(0.965);
-    transition: transform {d_fast_sp}ms {m3_fast_sp};
+    transform: translateY(0px) scale(0.965);
+    transition: transform {d_fast_fx}ms {m3_fast_fx};
     transition-delay: 0ms;
 }}
 
@@ -3585,18 +3777,26 @@ button.neon-qs-device-item.active .neon-qs-device-icon-circle .neon-qs-circle-gl
     padding: 2px 2px;
 }}
 
-button.neon-qs-circle-btn {{
+button.neon-qs-circle-btn,
+button.neon-qs-circle-btn:hover,
+button.neon-qs-circle-btn:active,
+button.neon-qs-circle-btn:focus,
+button.neon-qs-circle-btn.active,
+button.neon-qs-circle-btn.active:hover,
+button.neon-qs-circle-btn.active:active,
+button.neon-qs-circle-btn.active:focus {{
     background-color: transparent;
     background-image: none;
     border: none;
     box-shadow: none;
-    border-radius: 999px;
+    outline: none;
+    border-radius: 22px;
     min-width: 44px;
     min-height: 44px;
     padding: 0;
     margin: 0;
     color: {fg_primary};
-    transition: transform {d_fast_sp}ms {m3_fast_sp};
+    transition: transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-qs-circle-btn .neon-qs-circle-badge .neon-qs-circle-fill {{
@@ -3624,10 +3824,6 @@ button.neon-qs-circle-btn:active {{
 }}
 
 button.neon-qs-circle-btn.active {{
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    box-shadow: none;
     color: {qs_active_fg};
 }}
 
@@ -3676,7 +3872,7 @@ button.neon-qs-seg-btn {{
     font-weight: 600;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_sp}ms {m3_fast_sp};
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 button.neon-qs-seg-btn:hover {{
@@ -3825,7 +4021,7 @@ button.neon-pm-action-btn {{
 .neon-power-menu-card.pm-open button.neon-pm-action-btn:hover {{
     background-color: {pm_tile_hover_bg};
     border-color: {pm_card_border};
-    transform: translateY(-2px);
+    transform: translateY(-2px) scale(1.0);
     transition: transform {d_fast_sp}ms {m3_fast_sp},
                 background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx};
@@ -3838,7 +4034,7 @@ button.neon-pm-action-btn {{
 }}
 
 .neon-power-menu-card.pm-open button.neon-pm-action-btn:active {{
-    transform: scale(0.96);
+    transform: translateY(0px) scale(0.96);
     transition-delay: 0ms;
 }}
 
@@ -4536,7 +4732,7 @@ button.neon-desktop-icon-tile:hover {{
 }}
 
 button.neon-desktop-icon-tile:active {{
-    transform: scale(0.93);
+    transform: translateY(0px) scale(0.93);
 }}
 
 button.neon-desktop-icon-tile.selected {{
@@ -4746,20 +4942,22 @@ button.neon-polkit-btn.primary:disabled {{
 .neon-nc-panel-card {{
     background-color: {qs_panel_bg};
     background-image: {qs_panel_grad};
-    border: 1px solid {qs_glass_border_strong};
+    border: 1px solid {qs_panel_border};
     border-radius: 24px;
     padding: 14px;
-    box-shadow: none;
+    box-shadow: {qs_panel_shadow};
     color: {fg_primary};
+    text-shadow: {qs_text_shadow};
 }}
 
-.neon-nc-panel-card button {{
-    outline: none;
-}}
-
+.neon-nc-panel-card button,
+.neon-nc-panel-card button:hover,
+.neon-nc-panel-card button:active,
+.neon-nc-panel-card button:focus,
 .neon-nc-panel-card button:focus-visible {{
-    outline: 2px solid alpha({accent}, 0.65);
-    outline-offset: 1px;
+    outline: none;
+    outline-width: 0;
+    outline-style: none;
 }}
 
 .neon-nc-header {{
@@ -4866,9 +5064,9 @@ button.neon-nc-clear-btn {{
 
 button.neon-nc-clear-btn:hover {{
     background-image: none;
-    background-color: {notif_crit_badge_bg};
-    border-color: {notif_crit_border};
-    color: {notif_crit_fg};
+    background-color: {qs_glass_circle_hover_bg};
+    border-color: {qs_glass_border_strong};
+    color: {fg_primary};
 }}
 
 button.neon-nc-clear-btn:active {{
@@ -5022,6 +5220,10 @@ button.neon-nc-cal-day.selected .neon-nc-cal-day-lbl {{
     font-feature-settings: "tnum";
 }}
 
+.neon-nc-list {{
+    padding-right: 4px;
+}}
+
 .neon-nc-scroller {{
     background-color: transparent;
 }}
@@ -5072,6 +5274,11 @@ button.neon-nc-cal-day.selected .neon-nc-cal-day-lbl {{
 .neon-nc-item.nc-item-exit {{
     opacity: 0;
     transform: translateX(28px) scale(0.95);
+}}
+
+.neon-nc-item.nc-item-exit-left {{
+    opacity: 0;
+    transform: translateX(-28px) scale(0.95);
 }}
 
 .neon-nc-empty {{
@@ -7386,6 +7593,148 @@ mod tests {
             let closes = css.matches('}').count();
             assert_eq!(opens, closes, "unbalanced braces in {label} CSS");
             assert!(!css.contains("!important"), "GTK4 rejects !important in {label} CSS");
+            // Never animate border-radius with an overshooting cubic-bezier (causes negative
+            // intermediate radii and sharp 0px square snaps in GTK4).
+            for line in css.lines() {
+                if line.contains("border-radius") && line.contains("ms") {
+                    assert!(
+                        !line.contains("cubic-bezier(0.42, 1.67, 0.21, 0.90)"),
+                        "overshooting border-radius transition in {label}: {line}"
+                    );
+                }
+            }
         }
+
+        assert!(css_mac_dark.contains(".neon-qs-panel-card button:focus-visible"));
+        assert!(css_mac_dark.contains("@keyframes neon-qs-spin-360"));
+        assert!(css_and_dark.contains("min-width: 0;"));
+    }
+
+    #[test]
+    fn css_transform_transitions_keep_matched_2d_function_lists() {
+        // In GTK 4.22 GskCairoRenderer, interpolating CSS `transform` between two non-`none`
+        // function lists with different signatures (e.g. `scale(0.92)` -> `translateY(-7px) scale(1.08)`)
+        // decomposes into a 3D `matrix3d(...)` node, which Cairo cannot draw and replaces with a
+        // solid hot-pink `#FF69B4` fallback rectangle! Verify every interactive element's states
+        // share identical 2D transform function lists across both macOS and Android stylesheets.
+        let mut effects = EffectsInfo::default();
+        effects.enabled = true;
+        effects.dock_animation = true;
+        effects.overview_animation = true;
+
+        for ui_style in ["macos", "android"] {
+            let mut appearance = AppearanceInfo::default();
+            appearance.ui_style = ui_style.to_string();
+            let css = build_shell_css(&appearance, &effects);
+
+            let mut signatures: std::collections::BTreeMap<String, Vec<(String, String)>> =
+                std::collections::BTreeMap::new();
+
+            for chunk in css.split('}') {
+                let Some((raw_sel, body)) = chunk.split_once('{') else {
+                    continue;
+                };
+                if raw_sel.contains("@keyframes") {
+                    continue;
+                }
+                let Some(tf_val) = body.lines().find_map(|l| {
+                    let t = l.trim();
+                    t.strip_prefix("transform:")
+                        .map(|v| v.trim().trim_end_matches(';').trim().to_string())
+                }) else {
+                    continue;
+                };
+                if tf_val == "none" {
+                    continue;
+                }
+                // Extract ordered transform function names (e.g. "translateY+scale")
+                let sig: Vec<&str> = tf_val
+                    .split(')')
+                    .filter_map(|part| part.split('(').next().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let sig_key = sig.join("+");
+
+                for sel in raw_sel.split(',') {
+                    // Identify the target widget's primary `.neon-*` class from the rightmost compound selector.
+                    let rightmost = sel.split_whitespace().last().unwrap_or("");
+                    let target = rightmost
+                        .split(':')
+                        .next()
+                        .unwrap_or("")
+                        .split('.')
+                        .find(|cls| cls.starts_with("neon-"))
+                        .unwrap_or("");
+                    if !target.is_empty() {
+                        signatures
+                            .entry(target.to_string())
+                            .or_default()
+                            .push((sig_key.clone(), sel.trim().to_string()));
+                    }
+                }
+            }
+
+            for (target, entries) in &signatures {
+                let first = &entries[0].0;
+                for (sig, sel) in entries {
+                    assert_eq!(
+                        sig, first,
+                        "[{ui_style}] Mismatched CSS transform function list on .{target}: \
+                         `{first}` ({}) vs `{sig}` ({sel}) — triggers GTK4 GskCairoRenderer #FF69B4 hot-pink fallback!",
+                        entries[0].1
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn floating_overlays_share_dock_and_panel_liquid_glass_material() {
+        let mut glass_app = AppearanceInfo::default();
+        glass_app.ui_style = "macos".to_string();
+        glass_app.theme = "neon_dark".to_string();
+        glass_app.panel_transparency = 0.0;
+        glass_app.dock_transparency = 0.0;
+        glass_app.blur_strength = 0.76;
+
+        let mut solid_app = glass_app.clone();
+        solid_app.panel_transparency = 0.9;
+        solid_app.dock_transparency = 0.9;
+
+        let css_glass = build_shell_css(&glass_app, &EffectsInfo::default());
+        let css_solid = build_shell_css(&solid_app, &EffectsInfo::default());
+
+        let extract = |css: &str, sel: &str| -> String {
+            let start = css.find(sel).unwrap_or_else(|| panic!("missing {sel}"));
+            let end = css[start..].find('}').unwrap() + start + 1;
+            css[start..end].to_string()
+        };
+
+        let ad = extract(&css_glass, ".neon-appdrawer-card {\n");
+        let qs = extract(&css_glass, ".neon-qs-panel-card {\n");
+        let nc = extract(&css_glass, ".neon-nc-panel-card {\n");
+
+        for (name, block) in [("appdrawer", &ad), ("qs", &qs), ("nc", &nc)] {
+            assert!(
+                block.contains("background-color: rgba(16, 18, 26, 0.28);"),
+                "{name} must use Liquid Glass dark overlay fill matching Dock/Top Bar: {block}"
+            );
+            assert!(
+                block.contains("border: 1px solid rgba(255, 255, 255, 0.30);"),
+                "{name} must share Dock/Top Bar luminous glass border: {block}"
+            );
+            assert!(
+                block.contains("border-radius: 24px;"),
+                "{name} must align 24px corner radius with neon-renderer GPU blur: {block}"
+            );
+            assert!(
+                block.contains("inset 0 1px 0 rgba(255, 255, 255, 0.32)"),
+                "{name} must include Dock/Top Bar specular rim highlight: {block}"
+            );
+        }
+
+        // Adjusting panel/dock transparency must visibly update overlay opacity too
+        let ad_solid = extract(&css_solid, ".neon-appdrawer-card {\n");
+        assert_ne!(ad, ad_solid, "overlay opacity must follow panel/dock transparency");
     }
 }

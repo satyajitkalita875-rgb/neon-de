@@ -1,9 +1,11 @@
 //! XDG Desktop Portal discovery and NEON DE portal configuration support.
 
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
@@ -35,8 +37,16 @@ pub fn query_portal_status() -> PortalStatus {
 
     let current_desktop =
         std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "NEON-DE".to_string());
-    let installed_backends =
+    let mut installed_backends =
         discover_portal_backends(Path::new("/usr/share/xdg-desktop-portal/portals"));
+    if let Some(user_dir) = user_portal_backends_dir() {
+        for backend in discover_portal_backends(&user_dir) {
+            if !installed_backends.contains(&backend) {
+                installed_backends.push(backend);
+            }
+        }
+        installed_backends.sort();
+    }
 
     PortalStatus {
         desktop_portal_running,
@@ -53,8 +63,168 @@ pub fn neon_portal_config_template() -> &'static str {
      org.freedesktop.impl.portal.ScreenCast=wlr\n\
      org.freedesktop.impl.portal.Screenshot=wlr\n\
      org.freedesktop.impl.portal.Secret=gnome-keyring\n\
-     org.freedesktop.impl.portal.FileChooser=gtk\n\
+     org.freedesktop.impl.portal.FileChooser=neon-files;gtk\n\
      org.freedesktop.impl.portal.Settings=gtk\n"
+}
+
+/// Returns the XDG Desktop Portal `.portal` descriptor exposing NEON Files
+/// (`org.gnome.Nautilus`) as the native `org.freedesktop.impl.portal.FileChooser` backend.
+pub fn neon_files_portal_descriptor() -> &'static str {
+    "[portal]\n\
+     DBusName=org.gnome.Nautilus\n\
+     Interfaces=org.freedesktop.impl.portal.FileChooser;\n\
+     UseIn=NEON-DE;GNOME;\n"
+}
+
+/// Resolves the preferred `org.freedesktop.impl.portal.FileChooser` backend list
+/// for a chosen default file manager `.desktop` ID.
+pub fn file_chooser_portal_for_desktop_id(desktop_id: &str) -> &'static str {
+    let lower = desktop_id.trim().to_ascii_lowercase();
+    if lower.contains("dolphin") {
+        "kde;neon-files;gtk"
+    } else {
+        "neon-files;gtk"
+    }
+}
+
+/// Builds a `neon-de-portals.conf` document using `file_chooser` as the preferred
+/// `org.freedesktop.impl.portal.FileChooser` implementation list.
+pub fn render_neon_portal_config(file_chooser: &str) -> String {
+    let fc = if file_chooser.trim().is_empty() {
+        "neon-files;gtk"
+    } else {
+        file_chooser.trim()
+    };
+    format!(
+        "[preferred]\n\
+         default=gtk\n\
+         org.freedesktop.impl.portal.ScreenCast=wlr\n\
+         org.freedesktop.impl.portal.Screenshot=wlr\n\
+         org.freedesktop.impl.portal.Secret=gnome-keyring\n\
+         org.freedesktop.impl.portal.FileChooser={fc}\n\
+         org.freedesktop.impl.portal.Settings=gtk\n"
+    )
+}
+
+/// Ensures NEON Files (`neon-files.portal`) is discoverable by `xdg-desktop-portal`
+/// and that `~/.config/xdg-desktop-portal/neon-de-portals.conf` routes
+/// `org.freedesktop.impl.portal.FileChooser` to NEON Files (falling back to `gtk`).
+///
+/// Safe to call on session startup or when updating the default File Manager in Settings.
+/// Returns `true` if any portal config or systemd drop-in was updated.
+pub fn sync_file_chooser_portal(desktop_id: Option<&str>, restart_portal: bool) -> bool {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        return false;
+    }
+    let Some(config_home) = xdg_config_home() else {
+        return false;
+    };
+    let Some(user_portals_dir) = user_portal_backends_dir() else {
+        return false;
+    };
+
+    let mut changed = false;
+
+    // 1. Ensure user-local portal backend registry contains `neon-files.portal` plus
+    //    symlinks to all system `.portal` descriptors so `wlr`, `gtk`, `gnome-keyring`, etc.
+    //    remain visible when `XDG_DESKTOP_PORTAL_DIR` points at the user directory.
+    if fs::create_dir_all(&user_portals_dir).is_ok() {
+        let neon_portal_path = user_portals_dir.join("neon-files.portal");
+        let want_portal = neon_files_portal_descriptor();
+        if fs::read_to_string(&neon_portal_path).ok().as_deref() != Some(want_portal)
+            && write_file_atomic(&neon_portal_path, want_portal).is_ok()
+        {
+            changed = true;
+        }
+
+        let sys_portals = Path::new("/usr/share/xdg-desktop-portal/portals");
+        if let Ok(entries) = fs::read_dir(sys_portals) {
+            for entry in entries.flatten() {
+                let src = entry.path();
+                if src.extension().and_then(|s| s.to_str()) != Some("portal") {
+                    continue;
+                }
+                let Some(name) = src.file_name() else {
+                    continue;
+                };
+                if name == "neon-files.portal" {
+                    continue;
+                }
+                let dst = user_portals_dir.join(name);
+                if !dst.exists() && fs::symlink_metadata(&dst).is_err() {
+                    #[cfg(unix)]
+                    if std::os::unix::fs::symlink(&src, &dst).is_ok() {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. If `neon-files.portal` is not installed system-wide yet, install a systemd user
+    //    drop-in for `xdg-desktop-portal.service` pointing `XDG_DESKTOP_PORTAL_DIR` at
+    //    `~/.local/share/xdg-desktop-portal/portals` so it takes effect without sudo.
+    let sys_neon_portal = Path::new("/usr/share/xdg-desktop-portal/portals/neon-files.portal");
+    let dropin_dir = config_home.join("systemd/user/xdg-desktop-portal.service.d");
+    let dropin_path = dropin_dir.join("10-neon-portals.conf");
+    let mut daemon_reload_needed = false;
+    if !sys_neon_portal.is_file() {
+        let dropin_body = "[Service]\nEnvironment=XDG_DESKTOP_PORTAL_DIR=%h/.local/share/xdg-desktop-portal/portals\n";
+        if fs::read_to_string(&dropin_path).ok().as_deref() != Some(dropin_body)
+            && write_file_atomic(&dropin_path, dropin_body).is_ok()
+        {
+            changed = true;
+            daemon_reload_needed = true;
+        }
+    } else if dropin_path.is_file() && fs::remove_file(&dropin_path).is_ok() {
+        changed = true;
+        daemon_reload_needed = true;
+    }
+
+    // 3. Write `~/.config/xdg-desktop-portal/neon-de-portals.conf` with the chosen backend,
+    //    and mirror a symlink inside `~/.local/share/xdg-desktop-portal/portals/` so
+    //    `xdg-desktop-portal` also finds it when `XDG_DESKTOP_PORTAL_DIR` is active.
+    let fc_backend = desktop_id
+        .map(file_chooser_portal_for_desktop_id)
+        .unwrap_or("neon-files;gtk");
+    let conf_path = config_home.join("xdg-desktop-portal/neon-de-portals.conf");
+    let want_conf = render_neon_portal_config(fc_backend);
+    if fs::read_to_string(&conf_path).ok().as_deref() != Some(want_conf.as_str())
+        && write_file_atomic(&conf_path, &want_conf).is_ok()
+    {
+        changed = true;
+    }
+    #[cfg(unix)]
+    {
+        let portal_conf_link = user_portals_dir.join("neon-de-portals.conf");
+        if fs::symlink_metadata(&portal_conf_link).is_err()
+            && std::os::unix::fs::symlink(&conf_path, &portal_conf_link).is_ok()
+        {
+            changed = true;
+        }
+    }
+
+    if daemon_reload_needed {
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status();
+    }
+    if restart_portal && changed {
+        let _ = Command::new("systemctl")
+            .args(["--user", "restart", "xdg-desktop-portal.service"])
+            .status();
+    }
+    changed
+}
+
+fn user_portal_backends_dir() -> Option<PathBuf> {
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+        && !data_home.is_empty()
+    {
+        return Some(PathBuf::from(data_home).join("xdg-desktop-portal/portals"));
+    }
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".local/share/xdg-desktop-portal/portals"))
 }
 
 /// Propagates NEON DE's Light/Dark theme live to all third-party Wayland & X11 apps
@@ -236,10 +406,7 @@ pub fn sync_gtk_context_menu_css(is_light: bool, accent_hex: &str) {
         let existing = fs::read_to_string(&path).unwrap_or_default();
         let updated = update_gtk_context_menu_css_text(&existing, is_light, accent_hex, is_gtk4);
         if updated != existing {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::write(&path, updated);
+            let _ = write_file_atomic(&path, &updated);
         }
     }
 }
@@ -376,9 +543,11 @@ menu separator,
     }
 }
 
-/// Updates arbitrary `key=value` pairs inside `[Settings]` of a GTK `settings.ini` file cleanly.
+/// Updates arbitrary `key=value` pairs inside `[Settings]` of a GTK `settings.ini` file cleanly,
+/// deduplicating repeated keys and discarding malformed non-`key=value` lines left by partial writes.
 pub fn update_gtk_ini_pairs_text(existing: &str, pairs: &[(&str, &str)]) -> String {
     let mut written = vec![false; pairs.len()];
+    let mut seen_keys: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
     let mut in_settings = false;
     let mut saw_settings_header = false;
@@ -391,6 +560,7 @@ pub fn update_gtk_ini_pairs_text(existing: &str, pairs: &[(&str, &str)]) -> Stri
                     if !written[idx] {
                         out.push(format!("{k}={v}"));
                         written[idx] = true;
+                        seen_keys.insert((*k).to_string());
                     }
                 }
             }
@@ -401,13 +571,24 @@ pub fn update_gtk_ini_pairs_text(existing: &str, pairs: &[(&str, &str)]) -> Stri
             out.push(raw_line.to_string());
             continue;
         }
-        if in_settings
-            && let Some((k, _)) = trimmed.split_once('=')
-            && let Some(idx) = pairs.iter().position(|(pk, _)| *pk == k.trim())
-        {
-            out.push(format!("{}={}", pairs[idx].0, pairs[idx].1));
-            written[idx] = true;
-            continue;
+        if in_settings {
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                out.push(raw_line.to_string());
+                continue;
+            }
+            let Some((k, _)) = trimmed.split_once('=') else {
+                // Drop corrupted orphan lines (e.g. truncated "waita-dark") so GLib GKeyFile parses cleanly.
+                continue;
+            };
+            let key = k.trim();
+            if key.is_empty() || !seen_keys.insert(key.to_string()) {
+                continue;
+            }
+            if let Some(idx) = pairs.iter().position(|(pk, _)| *pk == key) {
+                out.push(format!("{}={}", pairs[idx].0, pairs[idx].1));
+                written[idx] = true;
+                continue;
+            }
         }
         out.push(raw_line.to_string());
     }
@@ -427,12 +608,25 @@ pub fn update_gtk_ini_pairs_text(existing: &str, pairs: &[(&str, &str)]) -> Stri
 }
 
 fn update_gtk_ini_pairs(path: &Path, pairs: &[(&str, &str)]) -> std::io::Result<()> {
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    let updated = update_gtk_ini_pairs_text(&existing, pairs);
+    write_file_atomic(path, &updated)
+}
+
+fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let existing = fs::read_to_string(path).unwrap_or_default();
-    let updated = update_gtk_ini_pairs_text(&existing, pairs);
-    fs::write(path, updated)
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("neon-tmp");
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, contents)?;
+    fs::rename(&tmp_path, path)
 }
 
 /// Ensures crisp system-wide font anti-aliasing across GTK3, GTK4, libadwaita, and portal-aware apps
@@ -471,62 +665,13 @@ pub fn update_gtk_font_aa_ini_text(existing: &str, is_gtk4: bool) -> String {
         pairs.push(("gtk-hint-font-metrics", "1"));
         pairs.push(("gtk-font-rendering", "manual"));
     }
-
-    let mut written = vec![false; pairs.len()];
-    let mut out: Vec<String> = Vec::new();
-    let mut in_settings = false;
-    let mut saw_settings_header = false;
-
-    for raw_line in existing.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if in_settings {
-                for (idx, (k, v)) in pairs.iter().enumerate() {
-                    if !written[idx] {
-                        out.push(format!("{k}={v}"));
-                        written[idx] = true;
-                    }
-                }
-            }
-            in_settings = trimmed == "[Settings]";
-            if in_settings {
-                saw_settings_header = true;
-            }
-            out.push(raw_line.to_string());
-            continue;
-        }
-        if in_settings
-            && let Some((k, _)) = trimmed.split_once('=')
-            && let Some(idx) = pairs.iter().position(|(pk, _)| *pk == k.trim())
-        {
-            out.push(format!("{}={}", pairs[idx].0, pairs[idx].1));
-            written[idx] = true;
-            continue;
-        }
-        out.push(raw_line.to_string());
-    }
-
-    if !saw_settings_header {
-        out.push("[Settings]".to_string());
-    }
-    for (idx, (k, v)) in pairs.iter().enumerate() {
-        if !written[idx] {
-            out.push(format!("{k}={v}"));
-        }
-    }
-
-    let mut result = out.join("\n");
-    result.push('\n');
-    result
+    update_gtk_ini_pairs_text(existing, &pairs)
 }
 
 fn update_gtk_font_aa_ini(path: &Path, is_gtk4: bool) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let existing = fs::read_to_string(path).unwrap_or_default();
     let updated = update_gtk_font_aa_ini_text(&existing, is_gtk4);
-    fs::write(path, updated)
+    write_file_atomic(path, &updated)
 }
 
 /// Synchronizes window titlebar button placement (`Left` macOS vs `Right` Standard) across
@@ -555,55 +700,13 @@ pub fn sync_window_button_layout(buttons_right: bool) {
 
 /// Updates `gtk-decoration-layout` inside a GTK 3 / GTK 4 `settings.ini` file cleanly.
 pub fn update_gtk_decoration_layout_ini_text(existing: &str, layout: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut in_settings = false;
-    let mut saw_settings_header = false;
-    let mut wrote_layout = false;
-
-    for raw_line in existing.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if in_settings && !wrote_layout {
-                out.push(format!("gtk-decoration-layout={layout}"));
-                wrote_layout = true;
-            }
-            in_settings = trimmed == "[Settings]";
-            if in_settings {
-                saw_settings_header = true;
-            }
-            out.push(raw_line.to_string());
-            continue;
-        }
-        if in_settings
-            && let Some((k, _)) = trimmed.split_once('=')
-            && k.trim() == "gtk-decoration-layout"
-        {
-            out.push(format!("gtk-decoration-layout={layout}"));
-            wrote_layout = true;
-            continue;
-        }
-        out.push(raw_line.to_string());
-    }
-
-    if !saw_settings_header {
-        out.push("[Settings]".to_string());
-    }
-    if !wrote_layout {
-        out.push(format!("gtk-decoration-layout={layout}"));
-    }
-
-    let mut result = out.join("\n");
-    result.push('\n');
-    result
+    update_gtk_ini_pairs_text(existing, &[("gtk-decoration-layout", layout)])
 }
 
 fn update_gtk_decoration_layout_ini(path: &Path, layout: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let existing = fs::read_to_string(path).unwrap_or_default();
     let updated = update_gtk_decoration_layout_ini_text(&existing, layout);
-    fs::write(path, updated)
+    write_file_atomic(path, &updated)
 }
 
 fn xdg_config_home() -> Option<PathBuf> {
@@ -706,90 +809,14 @@ pub fn update_gtk_settings_ini_text(
     icon_theme: Option<&str>,
 ) -> String {
     let dark_val = if is_light { "0" } else { "1" };
-    let mut out: Vec<String> = Vec::new();
-    let mut in_settings = false;
-    let mut saw_settings_header = false;
-    let mut wrote_dark = false;
-    let mut wrote_theme = false;
-    let mut wrote_icon = false;
-
-    for raw_line in existing.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if in_settings {
-                if !wrote_dark {
-                    out.push(format!("gtk-application-prefer-dark-theme={dark_val}"));
-                    wrote_dark = true;
-                }
-                if !wrote_theme
-                    && let Some(t) = gtk_theme
-                {
-                    out.push(format!("gtk-theme-name={t}"));
-                    wrote_theme = true;
-                }
-                if !wrote_icon
-                    && let Some(ic) = icon_theme
-                {
-                    out.push(format!("gtk-icon-theme-name={ic}"));
-                    wrote_icon = true;
-                }
-            }
-            in_settings = trimmed == "[Settings]";
-            if in_settings {
-                saw_settings_header = true;
-            }
-            out.push(raw_line.to_string());
-            continue;
-        }
-        if in_settings
-            && let Some((k, _)) = trimmed.split_once('=')
-        {
-            match k.trim() {
-                "gtk-application-prefer-dark-theme" => {
-                    out.push(format!("gtk-application-prefer-dark-theme={dark_val}"));
-                    wrote_dark = true;
-                    continue;
-                }
-                "gtk-theme-name" if gtk_theme.is_some() => {
-                    if let Some(t) = gtk_theme {
-                        out.push(format!("gtk-theme-name={t}"));
-                        wrote_theme = true;
-                        continue;
-                    }
-                }
-                "gtk-icon-theme-name" if icon_theme.is_some() => {
-                    if let Some(ic) = icon_theme {
-                        out.push(format!("gtk-icon-theme-name={ic}"));
-                        wrote_icon = true;
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-        }
-        out.push(raw_line.to_string());
+    let mut pairs: Vec<(&str, &str)> = vec![("gtk-application-prefer-dark-theme", dark_val)];
+    if let Some(t) = gtk_theme {
+        pairs.push(("gtk-theme-name", t));
     }
-
-    if !saw_settings_header {
-        out.push("[Settings]".to_string());
+    if let Some(ic) = icon_theme {
+        pairs.push(("gtk-icon-theme-name", ic));
     }
-    if !wrote_dark {
-        out.push(format!("gtk-application-prefer-dark-theme={dark_val}"));
-    }
-    if !wrote_theme
-        && let Some(t) = gtk_theme
-    {
-        out.push(format!("gtk-theme-name={t}"));
-    }
-    if !wrote_icon
-        && let Some(ic) = icon_theme
-    {
-        out.push(format!("gtk-icon-theme-name={ic}"));
-    }
-
-    let mut result = out.join("\n");
-    result.push('\n');
-    result
+    update_gtk_ini_pairs_text(existing, &pairs)
 }
 
 fn update_gtk_settings_ini(
@@ -798,12 +825,9 @@ fn update_gtk_settings_ini(
     gtk_theme: Option<&str>,
     icon_theme: Option<&str>,
 ) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let existing = fs::read_to_string(path).unwrap_or_default();
     let updated = update_gtk_settings_ini_text(&existing, is_light, gtk_theme, icon_theme);
-    fs::write(path, updated)
+    write_file_atomic(path, &updated)
 }
 
 fn discover_portal_backends(dir: &Path) -> Vec<String> {
@@ -837,6 +861,38 @@ mod tests {
         assert!(cfg.contains("[preferred]"));
         assert!(cfg.contains("default=gtk"));
         assert!(cfg.contains("org.freedesktop.impl.portal.Secret=gnome-keyring"));
+        assert!(cfg.contains("org.freedesktop.impl.portal.FileChooser=neon-files;gtk"));
+    }
+
+    #[test]
+    fn neon_files_portal_descriptor_exposes_nautilus_file_chooser() {
+        let desc = neon_files_portal_descriptor();
+        assert!(desc.contains("[portal]"));
+        assert!(desc.contains("DBusName=org.gnome.Nautilus"));
+        assert!(desc.contains("Interfaces=org.freedesktop.impl.portal.FileChooser;"));
+        assert!(desc.contains("UseIn=NEON-DE;GNOME;"));
+        assert_eq!(
+            file_chooser_portal_for_desktop_id("org.gnome.Nautilus.desktop"),
+            "neon-files;gtk"
+        );
+        assert_eq!(
+            file_chooser_portal_for_desktop_id("org.kde.dolphin.desktop"),
+            "kde;neon-files;gtk"
+        );
+    }
+
+    #[test]
+    fn gtk_ini_pairs_strips_corrupted_orphan_lines_and_deduplicates_keys() {
+        let corrupted = "[Settings]\ngtk-cursor-theme-name=macOS\nwaita-dark\ngtk-cursor-theme-name=Old\ngtk-theme-name=Adwaita-dark\n";
+        let repaired = update_gtk_ini_pairs_text(
+            corrupted,
+            &[("gtk-cursor-theme-name", "macOS"), ("gtk-cursor-theme-size", "24")],
+        );
+        assert!(!repaired.lines().any(|l| l == "waita-dark"));
+        assert_eq!(repaired.matches("gtk-cursor-theme-name=").count(), 1);
+        assert!(repaired.contains("gtk-cursor-theme-name=macOS\n"));
+        assert!(repaired.contains("gtk-cursor-theme-size=24\n"));
+        assert!(repaired.contains("gtk-theme-name=Adwaita-dark\n"));
     }
 
     #[test]

@@ -197,6 +197,11 @@ impl XdgShellHandler for NeonState {
         }
     }
 
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        self.popups.cleanup();
+        self.needs_redraw = true;
+    }
+
     fn reposition_request(
         &mut self,
         surface: PopupSurface,

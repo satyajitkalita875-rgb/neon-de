@@ -14,7 +14,7 @@ use std::{
 };
 
 use gtk4::{
-    Align, DrawingArea, Overlay,
+    Align, Box as GtkBox, DrawingArea, Orientation, Overlay,
     cairo::{self, Format, ImageSurface, LineCap, LineJoin},
     prelude::*,
 };
@@ -25,7 +25,10 @@ pub enum QsIconKind {
     Battery { pct: u8, charging: bool },
     Power,
     Wifi { strength: u8 },
+    WifiOff,
     Bluetooth,
+    BluetoothConnected,
+    BluetoothOff,
     ChevronRight,
     ChevronLeft,
     ChevronDown,
@@ -236,32 +239,29 @@ impl QsCircleBadge {
         area.set_can_target(false);
         root.set_child(Some(&area));
 
-        let make_probe = |cls: &str, main_area: &DrawingArea| -> DrawingArea {
-            let p = DrawingArea::new();
+        let make_probe = |cls: &str, main_area: &DrawingArea| -> GtkBox {
+            let p = GtkBox::new(Orientation::Horizontal, 0);
             p.add_css_class(cls);
-            p.set_content_width(1);
-            p.set_content_height(1);
-            p.set_size_request(1, 1);
+            p.set_size_request(0, 0);
             p.set_hexpand(false);
             p.set_vexpand(false);
             p.set_halign(Align::Start);
             p.set_valign(Align::Start);
             p.set_can_target(false);
             p.set_focusable(false);
-            let last_packed = Rc::new(Cell::new(0u32));
-            let ma = main_area.clone();
-            p.set_draw_func(move |w, _cr, _, _| {
-                let c = w.color();
-                let packed = pack_rgba(
-                    f64::from(c.red()),
-                    f64::from(c.green()),
-                    f64::from(c.blue()),
-                    f64::from(c.alpha()),
-                );
-                if last_packed.replace(packed) != packed {
+            p.set_opacity(0.0);
+            {
+                let ma = main_area.clone();
+                p.connect_state_flags_changed(move |_, _| {
                     ma.queue_draw();
-                }
-            });
+                });
+            }
+            {
+                let ma = main_area.clone();
+                p.connect_notify_local(Some("css-classes"), move |_, _| {
+                    ma.queue_draw();
+                });
+            }
             p
         };
         let border_probe = make_probe("neon-qs-circle-border", &area);
@@ -272,6 +272,18 @@ impl QsCircleBadge {
         {
             let a = area.clone();
             root.connect_state_flags_changed(move |_, _| {
+                a.queue_draw();
+            });
+        }
+        {
+            let a = area.clone();
+            root.connect_notify_local(Some("css-classes"), move |_, _| {
+                a.queue_draw();
+            });
+        }
+        {
+            let a = area.clone();
+            root.connect_map(move |_| {
                 a.queue_draw();
             });
         }
@@ -625,43 +637,63 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
             let _ = cr.stroke();
         }
         QsIconKind::Wifi { strength } => {
-            let cx = 12.0;
-            let cy = 19.9;
-            let a0 = -134.5_f64.to_radians();
-            let a1 = -45.5_f64.to_radians();
-
-            cr.set_line_width(2.3);
-
-            cr.set_source_rgba(r, g, b, a * if strength >= 75 { 1.0 } else { 0.30 });
+            draw_wifi_arcs(cr, strength, (r, g, b, a));
+        }
+        QsIconKind::WifiOff => {
+            cr.push_group();
+            draw_wifi_arcs(cr, 100, (r, g, b, a * 0.62));
+            // Crisp Material Symbols knockout gap along diagonal slash without touching badge fill
+            let _ = cr.save();
+            cr.set_operator(cairo::Operator::Clear);
+            cr.set_line_width(4.2);
             cr.new_path();
-            cr.arc(cx, cy, 14.0, a0, a1);
+            cr.move_to(3.6, 3.6);
+            cr.line_to(20.4, 20.4);
             let _ = cr.stroke();
-
-            cr.set_source_rgba(r, g, b, a * if strength >= 50 { 1.0 } else { 0.30 });
-            cr.new_path();
-            cr.arc(cx, cy, 9.4, a0, a1);
-            let _ = cr.stroke();
-
-            cr.set_source_rgba(r, g, b, a * if strength >= 25 { 1.0 } else { 0.30 });
-            cr.new_path();
-            cr.arc(cx, cy, 4.9, a0, a1);
-            let _ = cr.stroke();
+            let _ = cr.restore();
 
             cr.set_source_rgba(r, g, b, a);
+            cr.set_line_width(2.2);
             cr.new_path();
-            cr.arc(cx, cy, 1.45, 0.0, 2.0 * PI);
-            let _ = cr.fill();
+            cr.move_to(3.6, 3.6);
+            cr.line_to(20.4, 20.4);
+            let _ = cr.stroke();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
         }
         QsIconKind::Bluetooth => {
-            cr.set_line_width(2.3);
+            draw_bluetooth_rune(cr, 12.0, 5.0, 4.9, 2.15, (r, g, b, a));
+        }
+        QsIconKind::BluetoothConnected => {
+            draw_bluetooth_rune(cr, 12.0, 4.3, 4.4, 2.05, (r, g, b, a));
+            // Crisp twin Material Symbols connected-device diamond/dot indicators
+            cr.set_source_rgba(r, g, b, a);
+            for dx in [3.8_f64, 20.2_f64] {
+                cr.new_path();
+                cr.arc(dx, 12.0, 1.45, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+            }
+        }
+        QsIconKind::BluetoothOff => {
+            cr.push_group();
+            draw_bluetooth_rune(cr, 12.0, 5.0, 4.9, 2.15, (r, g, b, a * 0.62));
+            let _ = cr.save();
+            cr.set_operator(cairo::Operator::Clear);
+            cr.set_line_width(4.2);
             cr.new_path();
-            cr.move_to(6.8, 6.8);
-            cr.line_to(17.2, 17.2);
-            cr.line_to(12.0, 22.2);
-            cr.line_to(12.0, 1.8);
-            cr.line_to(17.2, 6.8);
-            cr.line_to(6.8, 17.2);
+            cr.move_to(3.6, 3.6);
+            cr.line_to(20.4, 20.4);
             let _ = cr.stroke();
+            let _ = cr.restore();
+
+            cr.set_source_rgba(r, g, b, a);
+            cr.set_line_width(2.2);
+            cr.new_path();
+            cr.move_to(3.6, 3.6);
+            cr.line_to(20.4, 20.4);
+            let _ = cr.stroke();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
         }
         QsIconKind::ChevronRight => {
             cr.set_line_width(2.4);
@@ -1138,6 +1170,59 @@ fn draw_mic_body(cr: &cairo::Context) {
     let _ = cr.stroke();
 }
 
+/// Renders crisp Material Symbols Rounded Wi-Fi signal arcs + anchor dot inside a 24×24 viewbox.
+fn draw_wifi_arcs(cr: &cairo::Context, strength: u8, rgba: (f64, f64, f64, f64)) {
+    let (r, g, b, a) = rgba;
+    let cx = 12.0;
+    let cy = 19.3;
+    let a0 = -132.0_f64.to_radians();
+    let a1 = -48.0_f64.to_radians();
+
+    cr.set_line_width(2.35);
+
+    cr.set_source_rgba(r, g, b, a * if strength >= 67 { 1.0 } else { 0.26 });
+    cr.new_path();
+    cr.arc(cx, cy, 13.5, a0, a1);
+    let _ = cr.stroke();
+
+    cr.set_source_rgba(r, g, b, a * if strength >= 34 { 1.0 } else { 0.26 });
+    cr.new_path();
+    cr.arc(cx, cy, 9.1, a0, a1);
+    let _ = cr.stroke();
+
+    cr.set_source_rgba(r, g, b, a * if strength >= 1 { 1.0 } else { 0.26 });
+    cr.new_path();
+    cr.arc(cx, cy, 4.8, a0, a1);
+    let _ = cr.stroke();
+
+    cr.set_source_rgba(r, g, b, a);
+    cr.new_path();
+    cr.arc(cx, cy, 1.85, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+}
+
+/// Renders a sleek, balanced Material Symbols Rounded Bluetooth rune inside a 24×24 viewbox.
+fn draw_bluetooth_rune(
+    cr: &cairo::Context,
+    cx: f64,
+    left_span: f64,
+    right_span: f64,
+    stroke_w: f64,
+    rgba: (f64, f64, f64, f64),
+) {
+    let (r, g, b, a) = rgba;
+    cr.set_source_rgba(r, g, b, a);
+    cr.set_line_width(stroke_w);
+    cr.new_path();
+    cr.move_to(cx - left_span, 7.4);
+    cr.line_to(cx + right_span, 16.4);
+    cr.line_to(cx, 21.0);
+    cr.line_to(cx, 3.0);
+    cr.line_to(cx + right_span, 7.6);
+    cr.line_to(cx - left_span, 16.6);
+    let _ = cr.stroke();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1156,7 +1241,10 @@ mod tests {
             QsIconKind::Power,
             QsIconKind::Wifi { strength: 100 },
             QsIconKind::Wifi { strength: 45 },
+            QsIconKind::WifiOff,
             QsIconKind::Bluetooth,
+            QsIconKind::BluetoothConnected,
+            QsIconKind::BluetoothOff,
             QsIconKind::ChevronRight,
             QsIconKind::ChevronLeft,
             QsIconKind::ChevronDown,

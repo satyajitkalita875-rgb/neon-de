@@ -74,8 +74,10 @@ if [[ "${USER_ONLY}" == true ]]; then
     APP_DIR="${HOME}/.local/share/applications"
     SYSTEMD_DIR="${HOME}/.config/systemd/user"
     PORTAL_DIR="${HOME}/.config/xdg-desktop-portal"
+    USER_PORTAL_BACKENDS_DIR="${HOME}/.local/share/xdg-desktop-portal/portals"
+    PORTAL_DROPIN_DIR="${SYSTEMD_DIR}/xdg-desktop-portal.service.d"
 
-    install -d "${BIN_DIR}" "${APP_DIR}" "${SYSTEMD_DIR}" "${PORTAL_DIR}"
+    install -d "${BIN_DIR}" "${APP_DIR}" "${SYSTEMD_DIR}" "${PORTAL_DIR}" "${USER_PORTAL_BACKENDS_DIR}" "${PORTAL_DROPIN_DIR}"
     for bin in "${BINARIES[@]}"; do
         install -m 0755 "${TARGET_DIR}/${bin}" "${BIN_DIR}/${bin}"
     done
@@ -86,6 +88,19 @@ if [[ "${USER_ONLY}" == true ]]; then
         > "${APP_DIR}/neon-de-nested.desktop"
     install -m 0644 "${REPO_ROOT}/data/xdg-desktop-portal/neon-de-portals.conf" \
         "${PORTAL_DIR}/neon-de-portals.conf"
+    install -m 0644 "${REPO_ROOT}/data/xdg-desktop-portal/neon-files.portal" \
+        "${USER_PORTAL_BACKENDS_DIR}/neon-files.portal"
+    ln -sf "${PORTAL_DIR}/neon-de-portals.conf" "${USER_PORTAL_BACKENDS_DIR}/neon-de-portals.conf"
+    for sys_portal in /usr/share/xdg-desktop-portal/portals/*.portal; do
+        [[ -e "${sys_portal}" ]] || continue
+        base="$(basename "${sys_portal}")"
+        [[ "${base}" == "neon-files.portal" ]] && continue
+        ln -sf "${sys_portal}" "${USER_PORTAL_BACKENDS_DIR}/${base}"
+    done
+    cat > "${PORTAL_DROPIN_DIR}/10-neon-portals.conf" <<'EOF'
+[Service]
+Environment=XDG_DESKTOP_PORTAL_DIR=%h/.local/share/xdg-desktop-portal/portals
+EOF
     sed "s|/usr/local/bin|${BIN_DIR}|g" "${REPO_ROOT}/data/systemd/neon-shell.service" \
         > "${SYSTEMD_DIR}/neon-shell.service"
     install -m 0644 "${REPO_ROOT}/data/systemd/neon-session.target" \
@@ -103,6 +118,7 @@ else
         "/usr/share/wayland-sessions" \
         "/usr/share/applications" \
         "/usr/share/xdg-desktop-portal" \
+        "/usr/share/xdg-desktop-portal/portals" \
         "/usr/lib/systemd/user"
 
     for bin in "${BINARIES[@]}"; do
@@ -123,6 +139,8 @@ else
 
     ${SUDO} install -m 0644 "${REPO_ROOT}/data/xdg-desktop-portal/neon-de-portals.conf" \
         "/usr/share/xdg-desktop-portal/neon-de-portals.conf"
+    ${SUDO} install -m 0644 "${REPO_ROOT}/data/xdg-desktop-portal/neon-files.portal" \
+        "/usr/share/xdg-desktop-portal/portals/neon-files.portal"
     ${SUDO} install -m 0644 "${REPO_ROOT}/data/systemd/neon-session.target" \
         "/usr/lib/systemd/user/neon-session.target"
     sed "s|/usr/local/bin|${BIN_DIR}|g" "${REPO_ROOT}/data/systemd/neon-shell.service" \
