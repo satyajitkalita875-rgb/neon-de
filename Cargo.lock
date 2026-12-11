@@ -1633,6 +1633,7 @@ dependencies = [
  "anyhow",
  "bitflags 2.13.2",
  "clap",
+ "libc",
  "neon-config",
  "neon-effects",
  "neon-ipc",
@@ -1648,6 +1649,7 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+ "x11rb",
 ]
 
 [[package]]

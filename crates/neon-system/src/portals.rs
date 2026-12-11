@@ -451,8 +451,8 @@ pub fn update_gtk_context_menu_css_text(
             "#14161B",
             "rgba(0, 0, 0, 0.12)",
             "rgba(0, 0, 0, 0.10)",
-            "0 10px 26px rgba(0, 0, 0, 0.20), 0 2px 6px rgba(0, 0, 0, 0.09)",
-            "rgba(255, 255, 255, 0.78)",
+            "0 2px 6px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.04)",
+            "rgba(255, 255, 255, 0.72)",
         )
     } else {
         (
@@ -460,8 +460,8 @@ pub fn update_gtk_context_menu_css_text(
             "#F4F6FA",
             "rgba(255, 255, 255, 0.16)",
             "rgba(255, 255, 255, 0.12)",
-            "0 12px 30px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.26)",
-            "rgba(255, 255, 255, 0.14)",
+            "0 2px 8px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.10)",
+            "rgba(255, 255, 255, 0.09)",
         )
     };
 
@@ -987,10 +987,12 @@ mod tests {
         assert!(light.contains("border-radius: 10px;"));
         assert!(light.contains("min-height: 22px;"));
         assert!(light.contains("background-color: rgba(246, 246, 248, 0.90);"));
+        assert!(light.contains("0 2px 6px rgba(0, 0, 0, 0.07)"));
         assert!(light.contains("background-color: #0A84FF;"));
 
         let dark = update_gtk_context_menu_css_text(&light, false, "#AF52DE", false);
         assert!(dark.contains("background-color: rgba(38, 39, 44, 0.90);"));
+        assert!(dark.contains("0 2px 8px rgba(0, 0, 0, 0.16)"));
         assert!(dark.contains("background-color: #AF52DE;"));
         assert!(dark.contains("menu menuitem:hover"));
     }

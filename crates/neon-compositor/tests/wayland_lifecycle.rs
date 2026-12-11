@@ -3049,3 +3049,629 @@ fn ipc_input_injection_move_resize_and_lock_screen_guard() {
     );
     assert_eq!(cfg_size, (500, 360), "MoveResizeWindow must configure client size");
 }
+
+#[test]
+fn close_window_by_id_sends_immediate_close_without_double_animation_or_cancel() {
+    let (_event_loop, mut display, mut state) = create_headless_server();
+    state.backend_name = "winit".into();
+    state.last_panel_height = 31;
+
+    let (server_sock, client_sock) = UnixStream::pair().unwrap();
+    state.insert_client(server_sock);
+
+    let mapped = Arc::new(AtomicBool::new(false));
+    let mapped_c = Arc::clone(&mapped);
+    let close_now = Arc::new(AtomicBool::new(false));
+    let close_now_c = Arc::clone(&close_now);
+
+    let client_handle = thread::spawn(move || {
+        let conn = Connection::from_socket(client_sock).unwrap();
+        let mut queue = conn.new_event_queue::<TestClientState>();
+        let qh = queue.handle();
+        let mut cstate = TestClientState::default();
+
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut cstate).unwrap();
+
+        let compositor = cstate.compositor.clone().unwrap();
+        let shm = cstate.shm.clone().unwrap();
+        let wm_base = cstate.wm_base.clone().unwrap();
+
+        let surface = compositor.create_surface(&qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        toplevel.set_title("Slow Closing App".into());
+        surface.commit();
+        queue.roundtrip(&mut cstate).unwrap();
+
+        let (_f1, pool1, buf1) = create_shm_buffer(&shm, &qh, 400, 300);
+        surface.attach(Some(&buf1), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut cstate).unwrap();
+
+        mapped_c.store(true, Ordering::SeqCst);
+        let dl = Instant::now() + Duration::from_secs(5);
+        while !close_now_c.load(Ordering::SeqCst) && Instant::now() < dl {
+            queue.roundtrip(&mut cstate).unwrap();
+            thread::sleep(Duration::from_millis(8));
+        }
+
+        toplevel.destroy();
+        xdg_surface.destroy();
+        buf1.destroy();
+        pool1.destroy();
+        surface.destroy();
+        conn.flush().unwrap();
+    });
+
+    let dl = Instant::now() + Duration::from_secs(3);
+    while (!mapped.load(Ordering::SeqCst) || state.wm.all_window_ids().is_empty())
+        && Instant::now() < dl
+    {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let wid = state.wm.all_window_ids()[0];
+    state.ssd_windows.insert(wid);
+    state.sync_scene_graph();
+
+    // Closing must send native close immediately without queuing a pre-close delayed entry
+    // or starting a duplicate closing animation before the client actually unmaps.
+    assert!(state.close_window_by_id(wid));
+    assert!(
+        state.closing_windows.is_empty(),
+        "close_window_by_id must not arm a delayed closing_windows timer"
+    );
+    state.sync_scene_graph();
+    assert!(
+        state.pending_close_ghosts.is_empty(),
+        "close ghost must not fire before the client actually unmaps"
+    );
+
+    // Even after a slow client delay (>300ms), no second close or cancel happens while mapped.
+    thread::sleep(Duration::from_millis(320));
+    pump_server(&mut display, &mut state);
+    state.sync_scene_graph();
+    assert!(state.closing_windows.is_empty());
+    assert!(state.pending_close_ghosts.is_empty());
+    assert_eq!(state.wm.all_window_ids().len(), 1);
+
+    // Once the client unmaps, a single ClosingGhost animation is queued cleanly.
+    close_now.store(true, Ordering::SeqCst);
+    let dl2 = Instant::now() + Duration::from_secs(3);
+    while !state.wm.all_window_ids().is_empty() && Instant::now() < dl2 {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    client_handle.join().unwrap();
+    assert!(state.wm.all_window_ids().is_empty());
+    assert_eq!(
+        state.pending_close_ghosts.len(),
+        1,
+        "window unmap should trigger exactly one close ghost animation"
+    );
+}
+
+#[test]
+fn right_standard_ssd_titlebar_tracks_individual_button_hover_and_scene() {
+    use neon_compositor::input::inject_pointer_move;
+    use neon_config::WindowButtonLayout;
+    use neon_scene::NodeContent;
+
+    let (_event_loop, mut display, mut state) = create_headless_server();
+    state.backend_name = "winit".into();
+    state.config.windows.button_layout = WindowButtonLayout::RightStandard;
+
+    let (server_sock, client_sock) = UnixStream::pair().unwrap();
+    state.insert_client(server_sock);
+
+    let mapped = Arc::new(AtomicBool::new(false));
+    let mapped_c = Arc::clone(&mapped);
+    let allow_exit = Arc::new(AtomicBool::new(false));
+    let allow_exit_c = Arc::clone(&allow_exit);
+
+    let client_handle = thread::spawn(move || {
+        let conn = Connection::from_socket(client_sock).unwrap();
+        let mut queue = conn.new_event_queue::<TestClientState>();
+        let qh = queue.handle();
+        let mut cstate = TestClientState::default();
+
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut cstate).unwrap();
+
+        let compositor = cstate.compositor.clone().unwrap();
+        let shm = cstate.shm.clone().unwrap();
+        let wm_base = cstate.wm_base.clone().unwrap();
+
+        let surface = compositor.create_surface(&qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        toplevel.set_title("SSD Window".into());
+        surface.commit();
+        queue.roundtrip(&mut cstate).unwrap();
+
+        let (_f1, pool1, buf1) = create_shm_buffer(&shm, &qh, 400, 300);
+        surface.attach(Some(&buf1), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut cstate).unwrap();
+
+        mapped_c.store(true, Ordering::SeqCst);
+        let dl = Instant::now() + Duration::from_secs(5);
+        while !allow_exit_c.load(Ordering::SeqCst) && Instant::now() < dl {
+            queue.roundtrip(&mut cstate).unwrap();
+            thread::sleep(Duration::from_millis(8));
+        }
+
+        toplevel.destroy();
+        xdg_surface.destroy();
+        buf1.destroy();
+        pool1.destroy();
+        surface.destroy();
+        conn.flush().unwrap();
+    });
+
+    let dl = Instant::now() + Duration::from_secs(3);
+    while (!mapped.load(Ordering::SeqCst) || state.wm.all_window_ids().is_empty())
+        && Instant::now() < dl
+    {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let wid = state.wm.all_window_ids()[0];
+    state.ssd_windows.insert(wid);
+    let geom = state.wm.get(wid).unwrap().current_geometry;
+    let bar_y = f64::from(geom.loc.y) - 12.0;
+    let right_edge = f64::from(geom.loc.x + geom.size.w);
+
+    inject_pointer_move(&mut state, right_edge - 16.0, bar_y);
+    assert_eq!(state.hovered_titlebar_window, Some(wid));
+    assert_eq!(state.hovered_titlebar_button, 1, "right-most button is Close");
+    state.sync_scene_graph();
+    let tb = state
+        .scene
+        .collect_front_to_back()
+        .into_iter()
+        .find(|n| matches!(n.content, NodeContent::Window { window_id, .. } if window_id == wid))
+        .and_then(|n| n.titlebar.as_ref())
+        .expect("SSD window must have scene titlebar");
+    assert!(tb.buttons_right);
+    assert_eq!(tb.hovered_button, 1);
+
+    inject_pointer_move(&mut state, right_edge - 36.0, bar_y);
+    assert_eq!(state.hovered_titlebar_window, Some(wid));
+    assert_eq!(state.hovered_titlebar_button, 3, "middle button is Maximize");
+    state.sync_scene_graph();
+    let tb = state
+        .scene
+        .collect_front_to_back()
+        .into_iter()
+        .find(|n| matches!(n.content, NodeContent::Window { window_id, .. } if window_id == wid))
+        .and_then(|n| n.titlebar.as_ref())
+        .unwrap();
+    assert_eq!(tb.hovered_button, 3);
+
+    inject_pointer_move(&mut state, right_edge - 56.0, bar_y);
+    assert_eq!(state.hovered_titlebar_window, Some(wid));
+    assert_eq!(state.hovered_titlebar_button, 2, "innermost button is Minimize");
+
+    inject_pointer_move(&mut state, f64::from(geom.loc.x) + 80.0, bar_y);
+    assert_eq!(state.hovered_titlebar_window, None);
+    assert_eq!(state.hovered_titlebar_button, 0);
+
+    inject_pointer_move(&mut state, 1.0, 1.0);
+    assert_eq!(state.hovered_titlebar_window, None);
+    assert_eq!(state.hovered_titlebar_button, 0);
+
+    allow_exit.store(true, Ordering::SeqCst);
+    let dl2 = Instant::now() + Duration::from_secs(3);
+    while !client_handle.is_finished() && Instant::now() < dl2 {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let _ = client_handle.join();
+}
+
+#[test]
+fn selection_and_primary_selection_bridge_and_clipboard_transfer_work() {
+    use std::io::Read as _;
+    use std::os::unix::io::{AsFd as _, FromRawFd as _};
+    use std::sync::Mutex;
+    use smithay::wayland::selection::data_device::{
+        clear_data_device_selection, current_data_device_selection_userdata,
+        request_data_device_client_selection, set_data_device_selection,
+    };
+    use smithay::wayland::selection::primary_selection::{
+        clear_primary_selection, current_primary_selection_userdata, set_primary_selection,
+    };
+    use wayland_client::protocol::{
+        wl_compositor::WlCompositor, wl_data_device::WlDataDevice,
+        wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer,
+        wl_data_source::WlDataSource, wl_keyboard::WlKeyboard, wl_registry::WlRegistry,
+        wl_seat::WlSeat, wl_shm::WlShm, wl_surface::WlSurface,
+    };
+    use wayland_protocols::xdg::shell::client::{
+        xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel, xdg_wm_base::XdgWmBase,
+    };
+
+    #[derive(Default)]
+    struct ClipClient {
+        globals: Vec<String>,
+        compositor: Option<WlCompositor>,
+        shm: Option<WlShm>,
+        wm_base: Option<XdgWmBase>,
+        seat: Option<WlSeat>,
+        ddm: Option<WlDataDeviceManager>,
+        kbd_enter_serial: Option<u32>,
+        configured: bool,
+    }
+
+    impl wayland_client::Dispatch<WlRegistry, ()> for ClipClient {
+        fn event(
+            s: &mut Self,
+            reg: &WlRegistry,
+            ev: wayland_client::protocol::wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            qh: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = ev
+            {
+                s.globals.push(interface.clone());
+                match interface.as_str() {
+                    "wl_compositor" => {
+                        s.compositor = Some(reg.bind(name, version.min(5), qh, ()));
+                    }
+                    "wl_shm" => s.shm = Some(reg.bind(name, version.min(1), qh, ())),
+                    "xdg_wm_base" => s.wm_base = Some(reg.bind(name, version.min(2), qh, ())),
+                    "wl_seat" => s.seat = Some(reg.bind(name, version.min(7), qh, ())),
+                    "wl_data_device_manager" => {
+                        s.ddm = Some(reg.bind(name, version.min(3), qh, ()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    impl wayland_client::Dispatch<WlCompositor, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &WlCompositor,
+            _: wayland_client::protocol::wl_compositor::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl wayland_client::Dispatch<WlShm, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &WlShm,
+            _: wayland_client::protocol::wl_shm::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_shm_pool::WlShmPool, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &wayland_client::protocol::wl_shm_pool::WlShmPool,
+            _: wayland_client::protocol::wl_shm_pool::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_buffer::WlBuffer, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &wayland_client::protocol::wl_buffer::WlBuffer,
+            _: wayland_client::protocol::wl_buffer::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl wayland_client::Dispatch<WlSurface, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &WlSurface,
+            _: wayland_client::protocol::wl_surface::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl wayland_client::Dispatch<XdgWmBase, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            wm: &XdgWmBase,
+            ev: wayland_protocols::xdg::shell::client::xdg_wm_base::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_protocols::xdg::shell::client::xdg_wm_base::Event::Ping { serial } = ev {
+                wm.pong(serial);
+            }
+        }
+    }
+    impl wayland_client::Dispatch<XdgSurface, ()> for ClipClient {
+        fn event(
+            s: &mut Self,
+            xs: &XdgSurface,
+            ev: wayland_protocols::xdg::shell::client::xdg_surface::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_protocols::xdg::shell::client::xdg_surface::Event::Configure { serial } = ev {
+                xs.ack_configure(serial);
+                s.configured = true;
+            }
+        }
+    }
+    impl wayland_client::Dispatch<XdgToplevel, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &XdgToplevel,
+            _: wayland_protocols::xdg::shell::client::xdg_toplevel::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl wayland_client::Dispatch<WlSeat, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            seat: &WlSeat,
+            ev: wayland_client::protocol::wl_seat::Event,
+            _: &(),
+            _: &Connection,
+            qh: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_seat::Event::Capabilities { capabilities } = ev
+                && let wayland_client::WEnum::Value(caps) = capabilities
+                && caps.contains(wayland_client::protocol::wl_seat::Capability::Keyboard)
+            {
+                let _ = seat.get_keyboard(qh, ());
+            }
+        }
+    }
+    impl wayland_client::Dispatch<WlKeyboard, ()> for ClipClient {
+        fn event(
+            s: &mut Self,
+            _: &WlKeyboard,
+            ev: wayland_client::protocol::wl_keyboard::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_keyboard::Event::Enter { serial, .. } = ev {
+                s.kbd_enter_serial = Some(serial);
+            }
+        }
+    }
+    impl wayland_client::Dispatch<WlDataDeviceManager, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &WlDataDeviceManager,
+            _: wayland_client::protocol::wl_data_device_manager::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl wayland_client::Dispatch<WlDataDevice, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &WlDataDevice,
+            _: wayland_client::protocol::wl_data_device::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+        wayland_client::event_created_child!(ClipClient, WlDataDevice, [
+            wayland_client::protocol::wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+        ]);
+    }
+    impl wayland_client::Dispatch<WlDataOffer, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &WlDataOffer,
+            _: wayland_client::protocol::wl_data_offer::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl wayland_client::Dispatch<WlDataSource, ()> for ClipClient {
+        fn event(
+            _: &mut Self,
+            _: &WlDataSource,
+            ev: wayland_client::protocol::wl_data_source::Event,
+            _: &(),
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_data_source::Event::Send { fd, .. } = ev {
+                let mut f = std::fs::File::from(fd);
+                let _ = f.write_all(b"copied-from-wayland");
+            }
+        }
+    }
+
+    let (_event_loop, mut display, mut state) = create_headless_server();
+
+    // 1. Server-side clipboard & primary selection registration/clear helpers work identically
+    // to XwmHandler::{new_selection, cleared_selection}.
+    set_data_device_selection(
+        &state.display_handle,
+        &state.seat,
+        vec!["text/plain;charset=utf-8".into()],
+        (),
+    );
+    assert!(current_data_device_selection_userdata(&state.seat).is_some());
+    clear_data_device_selection(&state.display_handle, &state.seat);
+    assert!(current_data_device_selection_userdata(&state.seat).is_none());
+
+    set_primary_selection(
+        &state.display_handle,
+        &state.seat,
+        vec!["UTF8_STRING".into()],
+        (),
+    );
+    assert!(current_primary_selection_userdata(&state.seat).is_some());
+    clear_primary_selection(&state.display_handle, &state.seat);
+    assert!(current_primary_selection_userdata(&state.seat).is_none());
+
+    // 2. Wayland client advertises clipboard selection, and compositor extracts it via
+    // request_data_device_client_selection (the exact XwmHandler::send_selection path).
+    let (server_sock, client_sock) = UnixStream::pair().unwrap();
+    state.insert_client(server_sock);
+
+    let globals_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let globals_c = Arc::clone(&globals_seen);
+    let selection_ready = Arc::new(AtomicBool::new(false));
+    let selection_ready_c = Arc::clone(&selection_ready);
+    let allow_exit = Arc::new(AtomicBool::new(false));
+    let allow_exit_c = Arc::clone(&allow_exit);
+
+    let client_handle = thread::spawn(move || {
+        let conn = Connection::from_socket(client_sock).unwrap();
+        let mut queue = conn.new_event_queue::<ClipClient>();
+        let qh = queue.handle();
+        let mut cstate = ClipClient::default();
+
+        let _reg = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut cstate).unwrap();
+        *globals_c.lock().unwrap() = cstate.globals.clone();
+
+        let compositor = cstate.compositor.clone().unwrap();
+        let shm = cstate.shm.clone().unwrap();
+        let wm_base = cstate.wm_base.clone().unwrap();
+        let seat = cstate.seat.clone().unwrap();
+        let ddm = cstate.ddm.clone().unwrap();
+
+        let data_device = ddm.get_data_device(&seat, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        surface.commit();
+        queue.roundtrip(&mut cstate).unwrap();
+
+        let fd = std::fs::File::open("/dev/zero").unwrap();
+        // Use a memfd/tempfile via shm helper logic inline:
+        let tmp = tempfile_shm(64, 64);
+        drop(fd);
+        let pool = shm.create_pool(tmp.as_fd(), 64 * 64 * 4, &qh, ());
+        let buf = pool.create_buffer(
+            0,
+            64,
+            64,
+            64 * 4,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+            &qh,
+            (),
+        );
+        surface.attach(Some(&buf), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut cstate).unwrap();
+
+        let dl = Instant::now() + Duration::from_secs(3);
+        while cstate.kbd_enter_serial.is_none() && Instant::now() < dl {
+            let _ = queue.roundtrip(&mut cstate);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let serial = cstate.kbd_enter_serial.expect("client must receive keyboard focus");
+        let source = ddm.create_data_source(&qh, ());
+        source.offer("text/plain;charset=utf-8".into());
+        data_device.set_selection(Some(&source), serial);
+        conn.flush().unwrap();
+        queue.roundtrip(&mut cstate).unwrap();
+        selection_ready_c.store(true, Ordering::SeqCst);
+
+        let dl2 = Instant::now() + Duration::from_secs(5);
+        while !allow_exit_c.load(Ordering::SeqCst) && Instant::now() < dl2 {
+            let _ = conn.prepare_read().map(|g| g.read());
+            let _ = queue.dispatch_pending(&mut cstate);
+            let _ = conn.flush();
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        toplevel.destroy();
+        xdg_surface.destroy();
+        buf.destroy();
+        pool.destroy();
+        surface.destroy();
+        conn.flush().unwrap();
+
+        fn tempfile_shm(w: i32, h: i32) -> std::fs::File {
+            let path = std::env::temp_dir().join(format!(
+                "neon-clip-test-{}.shm",
+                std::process::id()
+            ));
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)
+                .unwrap();
+            let _ = std::fs::remove_file(&path);
+            f.set_len((w * h * 4) as u64).unwrap();
+            f
+        }
+    });
+
+    let dl = Instant::now() + Duration::from_secs(3);
+    while !selection_ready.load(Ordering::SeqCst) && Instant::now() < dl {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(selection_ready.load(Ordering::SeqCst));
+
+    let globals = globals_seen.lock().unwrap().clone();
+    assert!(globals.iter().any(|g| g == "wl_data_device_manager"));
+    assert!(
+        globals
+            .iter()
+            .any(|g| g == "zwp_primary_selection_device_manager_v1"),
+        "compositor must advertise zwp_primary_selection_device_manager_v1"
+    );
+
+    // Request clipboard data via request_data_device_client_selection (XWayland paste path).
+    let mut fds = [-1i32; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let mut read_file = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+    let write_fd = unsafe { std::os::unix::io::OwnedFd::from_raw_fd(fds[1]) };
+    request_data_device_client_selection(
+        &state.seat,
+        "text/plain;charset=utf-8".into(),
+        write_fd,
+    )
+    .expect("compositor must request active Wayland clipboard selection");
+    for _ in 0..8 {
+        pump_server(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut pasted = String::new();
+    read_file.read_to_string(&mut pasted).unwrap();
+    assert_eq!(pasted, "copied-from-wayland");
+
+    allow_exit.store(true, Ordering::SeqCst);
+    client_handle.join().unwrap();
+}

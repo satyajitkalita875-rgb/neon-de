@@ -18,6 +18,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 bitflags.workspace = true
 clap.workspace = true
+libc.workspace = true
 neon-config.workspace = true
 neon-effects.workspace = true
 neon-ipc.workspace = true
@@ -30,8 +31,9 @@ serde_json.workspace = true
 smithay.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+wayland-client = "0.31"
+x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
 
 [dev-dependencies]
 tempfile = "3"
-wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

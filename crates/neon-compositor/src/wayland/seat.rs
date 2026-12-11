@@ -27,11 +27,12 @@ use smithay::{
         output::OutputHandler,
         seat::WaylandFocus,
         selection::{
-            SelectionHandler,
+            SelectionHandler, SelectionSource, SelectionTarget,
             data_device::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-                set_data_device_focus,
+                set_data_device_focus, with_source_metadata,
             },
+            primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus},
             wlr_data_control::{DataControlHandler, DataControlState},
         },
         tablet_manager::TabletSeatHandler,
@@ -370,7 +371,8 @@ impl SeatHandler for NeonState {
         let client = focused
             .and_then(|target| target.wl_surface())
             .and_then(|surface| self.display_handle.get_client(surface.id()).ok());
-        set_data_device_focus(&self.display_handle, seat, client);
+        set_data_device_focus(&self.display_handle, seat, client.clone());
+        set_primary_focus(&self.display_handle, seat, client);
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
@@ -383,21 +385,77 @@ impl TabletSeatHandler for NeonState {}
 
 impl SelectionHandler for NeonState {
     type SelectionUserData = ();
+
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        if let Some(xwm) = self.xwm.as_mut() {
+            let mimes = source.map(|s| s.mime_types());
+            if let Err(err) = xwm.new_selection(ty, mimes) {
+                tracing::warn!(?err, ?ty, "Failed to advertise Wayland selection to XWayland");
+            }
+        }
+    }
+
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: std::os::unix::io::OwnedFd,
+        _seat: Seat<Self>,
+        _user_data: &Self::SelectionUserData,
+    ) {
+        if let Some(xwm) = self.xwm.as_mut()
+            && let Err(err) = xwm.send_selection(ty, mime_type, fd, self.loop_handle.clone())
+        {
+            tracing::warn!(?err, ?ty, "Failed to transfer X11 selection to Wayland client");
+        }
+    }
+}
+
+impl PrimarySelectionHandler for NeonState {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
 }
 
 impl ClientDndGrabHandler for NeonState {
     fn started(
         &mut self,
-        _source: Option<WlDataSource>,
+        source: Option<WlDataSource>,
         icon: Option<WlSurface>,
         _seat: Seat<Self>,
     ) {
+        self.active_dnd_source = source.clone();
+        if let Some(ref bridge) = self.xdnd_bridge {
+            let mimes = source
+                .as_ref()
+                .and_then(|src| with_source_metadata(src, |meta| meta.mime_types.clone()).ok())
+                .unwrap_or_default();
+            bridge.borrow_mut().start_wayland_drag(mimes);
+        }
         self.dnd_icon = icon;
         self.pending_drag_state = Some(true);
         self.needs_redraw = true;
     }
 
-    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+    fn dropped(&mut self, target: Option<WlSurface>, validated: bool, _seat: Seat<Self>) {
+        self.active_dnd_source = None;
+        if let Some(ref bridge) = self.xdnd_bridge {
+            if validated
+                && target.is_some()
+                && target.as_ref() == self.xdnd_bridge_surface.as_ref()
+            {
+                let _ = self.display_handle.flush_clients();
+                let time = self.now_duration().as_millis() as u32;
+                bridge.borrow_mut().on_drop(time);
+            } else {
+                bridge.borrow_mut().cancel_or_finish();
+            }
+        }
         self.dnd_icon = None;
         self.pending_drag_state = Some(false);
         self.needs_redraw = true;

@@ -334,6 +334,9 @@ pub fn run_winit(config: WinitConfig) -> Result<()> {
     event_loop
         .run(None, &mut state, |state| {
             state.cleanup_dead_windows();
+            if let Some(ref bridge) = state.xdnd_bridge {
+                bridge.borrow_mut().pump_wayland();
+            }
             ipc_server.borrow_mut().poll_requests(state);
             let mut display = display_cell.borrow_mut();
             if let Err(err) = display.dispatch_clients(state) {

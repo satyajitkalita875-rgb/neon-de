@@ -122,6 +122,7 @@ pub fn spawn_xwayland(state: &mut NeonState) {
                             // DaVinci Resolve.
                             state.xwm = Some(wm);
                             state.xwayland_display = Some(display_number);
+                            crate::wayland::xdnd::init_xdnd_bridge(state, display_number);
                             info!(
                                 display = %disp_str,
                                 "XWayland ready and X11 window manager attached"
@@ -548,6 +549,7 @@ impl XwmHandler for NeonState {
             self.closing_windows.remove(&id);
             if self.hovered_titlebar_window == Some(id) {
                 self.hovered_titlebar_window = None;
+                self.hovered_titlebar_button = 0;
             }
             let closed_ws = self.wm.get(id).map(|r| r.workspace_id);
             self.wm.remove_window(id);
@@ -863,12 +865,85 @@ impl XwmHandler for NeonState {
 
     fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
 
-    fn send_selection(
+    fn allow_selection_access(
         &mut self,
         _xwm: XwmId,
         _selection: SelectionTarget,
-        _mime_type: String,
-        _fd: OwnedFd,
+    ) -> bool {
+        !self.is_locked()
+    }
+
+    fn send_selection(
+        &mut self,
+        _xwm: XwmId,
+        selection: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
     ) {
+        use smithay::wayland::selection::{
+            data_device::request_data_device_client_selection,
+            primary_selection::request_primary_client_selection,
+        };
+        match selection {
+            SelectionTarget::Clipboard => {
+                if let Err(err) =
+                    request_data_device_client_selection(&self.seat, mime_type, fd)
+                {
+                    tracing::warn!(
+                        ?err,
+                        "Failed to request clipboard selection from Wayland client"
+                    );
+                }
+            }
+            SelectionTarget::Primary => {
+                if let Err(err) = request_primary_client_selection(&self.seat, mime_type, fd) {
+                    tracing::warn!(
+                        ?err,
+                        "Failed to request primary selection from Wayland client"
+                    );
+                }
+            }
+        }
+    }
+
+    fn new_selection(
+        &mut self,
+        _xwm: XwmId,
+        selection: SelectionTarget,
+        mime_types: Vec<String>,
+    ) {
+        use smithay::wayland::selection::{
+            data_device::set_data_device_selection,
+            primary_selection::set_primary_selection,
+        };
+        match selection {
+            SelectionTarget::Clipboard => {
+                set_data_device_selection(&self.display_handle, &self.seat, mime_types, ());
+            }
+            SelectionTarget::Primary => {
+                set_primary_selection(&self.display_handle, &self.seat, mime_types, ());
+            }
+        }
+    }
+
+    fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
+        use smithay::wayland::selection::{
+            data_device::{
+                clear_data_device_selection, current_data_device_selection_userdata,
+            },
+            primary_selection::{clear_primary_selection, current_primary_selection_userdata},
+        };
+        match selection {
+            SelectionTarget::Clipboard => {
+                if current_data_device_selection_userdata(&self.seat).is_some() {
+                    clear_data_device_selection(&self.display_handle, &self.seat);
+                }
+            }
+            SelectionTarget::Primary => {
+                if current_primary_selection_userdata(&self.seat).is_some() {
+                    clear_primary_selection(&self.display_handle, &self.seat);
+                }
+            }
+        }
     }
 }

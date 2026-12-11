@@ -2141,6 +2141,7 @@ impl NeonRenderer {
                     "u_hover_controls",
                     if style.hover_controls { 1.0_f32 } else { 0.0_f32 },
                 ),
+                Uniform::new("u_hover_button", f32::from(style.hovered_button)),
                 Uniform::new(
                     "u_buttons_right",
                     if style.buttons_right { 1.0_f32 } else { 0.0_f32 },

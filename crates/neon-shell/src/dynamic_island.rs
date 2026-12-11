@@ -41,6 +41,10 @@ use neon_system::{
         ClipboardEntry, ClipboardStore, format_relative_age, now_unix_secs,
         write_wayland_clipboard_text,
     },
+    eq::{
+        self, EQ_MAX_FREQ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ, EQ_MIN_GAIN_DB, EQ_MIN_Q,
+        EqProfile,
+    },
     media::MediaStatus,
     notifications::{DesktopNotification, NotificationStore, NotificationUrgency},
     power::{BatteryState, read_backlight_percent},
@@ -60,12 +64,13 @@ use crate::{
         IslandAuraKind, LiquidGlassPaint, NeonPalette, NotchAppearance, Rgb, Spring1D,
         UiVectorIcon, draw_apple_battery_glyph, draw_apple_fallback_art, draw_apple_silent_pill,
         draw_audio_waveform, draw_battery_ring, draw_cpu_bars, draw_dock_pill_backdrop,
-        draw_dock_pill_liquid_glass, draw_hud_bar, draw_media_progress_bar,
+        draw_dock_pill_liquid_glass, draw_eq_response_graph, draw_hud_bar, draw_media_progress_bar,
         draw_module_badge_tile, draw_module_vector_icon, draw_network_sparkline,
         draw_notch_backdrop, draw_notch_liquid_glass, draw_round_circle_button,
         draw_round_pin_button, draw_round_pin_button_glass, draw_sf_airplay_icon,
-        draw_sf_play_pause_icon, draw_sf_skip_icon,
-        draw_timer_ring, draw_timer_ruler, draw_ui_vector_icon, extract_neon_palette_from_texture,
+        draw_sf_play_pause_icon, draw_sf_skip_icon, draw_timer_ring, draw_timer_ruler,
+        draw_ui_vector_icon, eq_band_color, eq_node_center, eq_plot_bounds, eq_x_to_freq,
+        eq_y_to_db, eq_y_to_q, extract_neon_palette_from_texture,
     },
     notifications::{
         activate_notification, build_notification_icon, visible_notification_actions,
@@ -92,7 +97,9 @@ struct IslandMorph {
     br: Spring1D,
     er: Spring1D,
     alpha: Spring1D,
+    presence: Spring1D,
     target_expanded: bool,
+    target_present: bool,
     zeta_spatial: f64,
     omega_spatial: f64,
     last_tick: Instant,
@@ -108,7 +115,9 @@ impl Default for IslandMorph {
             br: Spring1D::new(COMPACT_BOTTOM_R),
             er: Spring1D::new(COMPACT_EAR_R),
             alpha: Spring1D::new(0.0),
+            presence: Spring1D::new(0.0),
             target_expanded: false,
+            target_present: false,
             zeta_spatial: 0.74,
             omega_spatial: 21.0,
             last_tick: Instant::now(),
@@ -231,6 +240,15 @@ struct IslandState {
     awake_active: bool,
     awake_remaining_secs: Option<u64>, // None = infinity
     awake_duration_choice: Option<u64>,
+    // Parametric EQ (6-band PipeWire DSP)
+    eq_profile: EqProfile,
+    eq_applied_topo: Option<EqProfile>,
+    eq_selected_band: usize,
+    eq_hover_band: Option<usize>,
+    eq_dragging: bool,
+    eq_drag_start_x: f64,
+    eq_drag_start_y: f64,
+    eq_save_gen: u64,
     // Morph springs
     morph: IslandMorph,
     // Apple Liquid Glass state (GPU protocol rev >= 7 + pre-restart Cairo wallpaper crop fallback)
@@ -255,6 +273,8 @@ impl IslandState {
         let cal_store = CalendarEventStore::load();
         let shelf_items = load_persisted_shelf_items();
         let shelf_selected_path = shelf_items.first().map(|i| i.path.clone());
+        let eq_profile = eq::load_eq_profile().sanitized();
+        let eq_applied_topo = eq_profile.enabled.then(|| eq_profile.clone());
         Self {
             is_android: false,
             combined_mode: false,
@@ -331,6 +351,14 @@ impl IslandState {
             awake_active: false,
             awake_remaining_secs: Some(3600),
             awake_duration_choice: Some(3600),
+            eq_profile,
+            eq_applied_topo,
+            eq_selected_band: 2,
+            eq_hover_band: None,
+            eq_dragging: false,
+            eq_drag_start_x: 0.0,
+            eq_drag_start_y: 0.0,
+            eq_save_gen: 0,
             morph: IslandMorph::default(),
             gpu_glass_supported: false,
             test_force_cairo_glass: false,
@@ -364,16 +392,16 @@ impl IslandState {
             && !self.desktop_drag_active
             && !self.drag_hover
             && !self.outgoing_drag
+            && !self.eq_dragging
             && !self.test_force_expand
     }
 
-    /// True only once the island has finished its closing spring and settled into stealth mode.
+    /// True only once the island has finished its out animation and settled into stealth mode.
     fn is_stealth_sensor(&self) -> bool {
         self.wants_stealth_sensor()
             && !self.morph.target_expanded
-            && self.morph.alpha.value <= 0.02
-            && (self.morph.w.value - self.morph.w.target).abs() <= 2.0
-            && (self.morph.h.value - self.morph.h.target).abs() <= 2.0
+            && !self.morph.target_present
+            && self.morph.presence.value <= 0.015
     }
 }
 
@@ -505,8 +533,24 @@ pub struct DynamicIsland {
     hud_mute_canvas: DrawingArea,
     hud_bright_scale: Scale,
     hud_bright_pct: Label,
+    hud_eq_btn: Button,
+    // Parametric EQ page widgets
+    eq_audio_btn: Button,
+    eq_power_btn: Button,
+    eq_preset_btns: Vec<(&'static str, Button)>,
+    eq_preamp_box: EqParamCapsule,
+    eq_auto_preamp_btn: Button,
+    eq_reset_btn: Button,
+    eq_graph_canvas: DrawingArea,
+    eq_band_btns: Vec<(Button, DrawingArea)>,
+    eq_band_enable_btn: Button,
+    eq_band_kind_btn: Button,
+    eq_freq_box: EqParamCapsule,
+    eq_gain_box: EqParamCapsule,
+    eq_q_box: EqParamCapsule,
     // Store / All Modules page widgets
     store_grid: FlowBox,
+    store_eq_slot: GtkBox,
     store_count_lbl: Label,
     store_appearance_row: GtkBox,
     // Notification & Recording page widgets
@@ -784,6 +828,8 @@ impl DynamicIsland {
         pill_idle_clock.add_css_class("neon-island-idle-clock");
         let pill_idle_badge = Label::new(Some("0"));
         pill_idle_badge.add_css_class("neon-island-unread-badge");
+        pill_idle_badge.set_valign(Align::Center);
+        pill_idle_badge.set_halign(Align::Center);
         pill_idle_badge.set_visible(false);
         pill_idle_group.append(&pill_idle_dot);
         pill_idle_group.append(&pill_idle_clock);
@@ -1620,9 +1666,13 @@ impl DynamicIsland {
         hud_vol_sink.set_hexpand(true);
         hud_vol_sink.set_halign(Align::Start);
         hud_vol_sink.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let hud_eq_btn = Button::with_label("EQ");
+        hud_eq_btn.add_css_class("neon-eq-mini-pill");
+        hud_eq_btn.set_tooltip_text(Some("Open 6-Band Parametric EQ"));
         let hud_vol_pct = Label::new(Some("50%"));
         hud_vol_pct.add_css_class("neon-island-media-time");
         vol_head.append(&hud_vol_sink);
+        vol_head.append(&hud_eq_btn);
         vol_head.append(&hud_vol_pct);
 
         let vol_row = GtkBox::new(Orientation::Horizontal, 10);
@@ -1680,11 +1730,122 @@ impl DynamicIsland {
         drawer_stack.add_named(&hud_page, Some("hud"));
 
         // ---------------------------------------------------------------------
-        // MODULE STORE & APPEARANCE SWITCHER (Clean 3×4 App Gallery, Zero Scroll!)
+        // MODULE 13: PARAMETRIC EQ (6-Band Real-Time PipeWire DSP)
         // ---------------------------------------------------------------------
-        let store_page = GtkBox::new(Orientation::Vertical, 11);
+        let eq_page = GtkBox::new(Orientation::Vertical, 10);
+        eq_page.add_css_class("neon-eq-page");
+        eq_page.set_size_request(704, 324);
+
+        let eq_head = GtkBox::new(Orientation::Horizontal, 6);
+        eq_head.set_valign(Align::Center);
+
+        let eq_audio_btn = Button::with_label("Audio");
+        eq_audio_btn.add_css_class("neon-eq-mini-pill");
+        eq_audio_btn.set_tooltip_text(Some("Switch to Audio & Display controls"));
+
+        let eq_power_btn = Button::with_label("EQ OFF");
+        eq_power_btn.add_css_class("neon-eq-power-btn");
+        eq_power_btn.set_tooltip_text(Some("Toggle real-time PipeWire Parametric EQ"));
+
+        let eq_presets_seg = GtkBox::new(Orientation::Horizontal, 2);
+        eq_presets_seg.add_css_class("neon-eq-presets-seg");
+        eq_presets_seg.set_valign(Align::Center);
+        let mut eq_preset_btns = Vec::new();
+        for &name in EqProfile::preset_names() {
+            let btn = Button::with_label(name);
+            btn.add_css_class("neon-eq-preset-pill");
+            eq_presets_seg.append(&btn);
+            eq_preset_btns.push((name, btn));
+        }
+
+        let eq_head_sp = GtkBox::new(Orientation::Horizontal, 0);
+        eq_head_sp.set_hexpand(true);
+
+        let eq_preamp_box = build_eq_param_capsule("Pre", "+0.0", 5);
+        eq_preamp_box
+            .container
+            .set_tooltip_text(Some("Global Preamp Trim (dB, scroll or click -/+)"));
+        let eq_auto_preamp_btn = Button::with_label("Auto");
+        eq_auto_preamp_btn.add_css_class("neon-eq-mini-pill");
+        eq_auto_preamp_btn.set_tooltip_text(Some("Auto-trim preamp headroom to prevent clipping"));
+        let eq_reset_btn = Button::with_label("Reset");
+        eq_reset_btn.add_css_class("neon-eq-mini-pill");
+        eq_reset_btn.set_tooltip_text(Some("Reset curve and preamp to Flat"));
+
+        eq_head.append(&eq_audio_btn);
+        eq_head.append(&eq_power_btn);
+        eq_head.append(&eq_presets_seg);
+        eq_head.append(&eq_head_sp);
+        eq_head.append(&eq_preamp_box.container);
+        eq_head.append(&eq_auto_preamp_btn);
+        eq_head.append(&eq_reset_btn);
+
+        let eq_graph_canvas = DrawingArea::new();
+        eq_graph_canvas.set_size_request(668, 194);
+        eq_graph_canvas.set_hexpand(true);
+        eq_graph_canvas.set_vexpand(true);
+        eq_graph_canvas.set_tooltip_text(Some(
+            "Drag node: Freq & Gain (or Q for HP/LP) • Scroll: Q • Right-click: bypass band • Double-click: reset gain",
+        ));
+
+        let eq_foot = GtkBox::new(Orientation::Horizontal, 6);
+        eq_foot.set_valign(Align::Center);
+
+        let eq_bands_row = GtkBox::new(Orientation::Horizontal, 4);
+        eq_bands_row.set_valign(Align::Center);
+        let mut eq_band_btns = Vec::with_capacity(6);
+        for idx in 0..6 {
+            let chip = Button::new();
+            chip.add_css_class("neon-eq-band-chip");
+            let inner = GtkBox::new(Orientation::Horizontal, 4);
+            inner.set_valign(Align::Center);
+            let dot = DrawingArea::new();
+            dot.set_size_request(7, 7);
+            dot.set_halign(Align::Center);
+            dot.set_valign(Align::Center);
+            dot.set_can_target(false);
+            let num = Label::new(Some(&(idx + 1).to_string()));
+            inner.append(&dot);
+            inner.append(&num);
+            chip.set_child(Some(&inner));
+            eq_bands_row.append(&chip);
+            eq_band_btns.push((chip, dot));
+        }
+
+        let eq_band_enable_btn = Button::with_label("On");
+        eq_band_enable_btn.add_css_class("neon-eq-mini-pill");
+        eq_band_enable_btn.set_tooltip_text(Some("Bypass or enable selected band"));
+
+        let eq_band_kind_btn = Button::with_label("PK");
+        eq_band_kind_btn.add_css_class("neon-eq-mini-pill");
+        eq_band_kind_btn.set_tooltip_text(Some("Cycle filter type (LS / PK / HS / HP / LP)"));
+
+        let eq_foot_sp = GtkBox::new(Orientation::Horizontal, 0);
+        eq_foot_sp.set_hexpand(true);
+
+        let eq_freq_box = build_eq_param_capsule("F", "1.00k", 5);
+        let eq_gain_box = build_eq_param_capsule("G", "+0.0", 5);
+        let eq_q_box = build_eq_param_capsule("Q", "0.85", 4);
+
+        eq_foot.append(&eq_bands_row);
+        eq_foot.append(&eq_band_enable_btn);
+        eq_foot.append(&eq_band_kind_btn);
+        eq_foot.append(&eq_foot_sp);
+        eq_foot.append(&eq_freq_box.container);
+        eq_foot.append(&eq_gain_box.container);
+        eq_foot.append(&eq_q_box.container);
+
+        eq_page.append(&eq_head);
+        eq_page.append(&eq_graph_canvas);
+        eq_page.append(&eq_foot);
+        drawer_stack.add_named(&eq_page, Some("eq"));
+
+        // ---------------------------------------------------------------------
+        // MODULE STORE & APPEARANCE SWITCHER (Clean 3×4 + EQ Showcase, Zero Scroll!)
+        // ---------------------------------------------------------------------
+        let store_page = GtkBox::new(Orientation::Vertical, 10);
         store_page.add_css_class("neon-island-store-pad");
-        store_page.set_size_request(704, 346);
+        store_page.set_size_request(704, 390);
 
         let store_head = GtkBox::new(Orientation::Horizontal, 10);
         store_head.set_valign(Align::Center);
@@ -1723,12 +1884,16 @@ impl DynamicIsland {
         store_grid.add_css_class("neon-notch-store-grid");
         store_grid.set_max_children_per_line(3);
         store_grid.set_min_children_per_line(3);
-        store_grid.set_row_spacing(10);
+        store_grid.set_row_spacing(8);
         store_grid.set_column_spacing(10);
         store_grid.set_homogeneous(true);
-        store_grid.set_vexpand(true);
+        store_grid.set_valign(Align::Start);
         store_grid.set_selection_mode(SelectionMode::None);
+
+        let store_eq_slot = GtkBox::new(Orientation::Vertical, 0);
+
         store_page.append(&store_grid);
+        store_page.append(&store_eq_slot);
         drawer_stack.add_named(&store_page, Some("store"));
 
         // ---------------------------------------------------------------------
@@ -2028,7 +2193,22 @@ impl DynamicIsland {
             hud_mute_canvas,
             hud_bright_scale,
             hud_bright_pct,
+            hud_eq_btn,
+            eq_audio_btn,
+            eq_power_btn,
+            eq_preset_btns,
+            eq_preamp_box,
+            eq_auto_preamp_btn,
+            eq_reset_btn,
+            eq_graph_canvas,
+            eq_band_btns,
+            eq_band_enable_btn,
+            eq_band_kind_btn,
+            eq_freq_box,
+            eq_gain_box,
+            eq_q_box,
             store_grid,
+            store_eq_slot,
             store_count_lbl,
             store_appearance_row,
             notif_icon_slot,
@@ -2076,23 +2256,39 @@ impl DynamicIsland {
                     }
                     return;
                 }
-                let close_fade = if st.wants_stealth_sensor() {
-                    smoothstep((st.morph.alpha.value / 0.55).clamp(0.0, 1.0))
-                } else {
-                    1.0
-                };
+                let close_fade = smoothstep(st.morph.presence.value.clamp(0.0, 1.0));
                 if close_fade <= 0.004 {
                     return;
                 }
+                let is_top_flush = !st.is_android && st.prefs.appearance.is_top_flush_notch();
+                let slide_y = if close_fade < 0.996 {
+                    if is_top_flush {
+                        -(1.0 - close_fade) * (st.morph.h.value * 0.78 + 6.0)
+                    } else {
+                        -(1.0 - close_fade)
+                            * (st.morph.h.value * 0.65 + f64::from(SHELL_TOP_OFFSET) + 6.0)
+                    }
+                } else {
+                    0.0
+                };
+                let draw_w = if close_fade < 0.996 {
+                    (st.morph.w.value * (0.76 + 0.24 * close_fade)).max(112.0)
+                } else {
+                    st.morph.w.value
+                };
                 if close_fade < 0.996 {
                     cr.push_group();
+                }
+                let _ = cr.save();
+                if slide_y.abs() > 0.05 {
+                    cr.translate(0.0, slide_y);
                 }
                 if st.is_android {
                     draw_android_live_updates_pill(
                         cr,
                         f64::from(w),
                         f64::from(SHELL_TOP_OFFSET),
-                        st.morph.w.value,
+                        draw_w,
                         st.morph.h.value,
                         st.morph.br.value,
                         st.morph.alpha.value.clamp(0.0, 1.0),
@@ -2117,7 +2313,7 @@ impl DynamicIsland {
                         cr,
                         f64::from(w),
                         f64::from(SHELL_TOP_OFFSET),
-                        st.morph.w.value,
+                        draw_w,
                         st.morph.h.value,
                         st.morph.br.value,
                         &paint,
@@ -2127,7 +2323,7 @@ impl DynamicIsland {
                         cr,
                         f64::from(w),
                         f64::from(SHELL_TOP_OFFSET),
-                        st.morph.w.value,
+                        draw_w,
                         st.morph.h.value,
                         st.morph.br.value,
                         st.morph.er.value,
@@ -2141,6 +2337,7 @@ impl DynamicIsland {
                         st.drag_hover || st.desktop_drag_active,
                     );
                 }
+                let _ = cr.restore();
                 if close_fade < 0.996 {
                     let _ = cr.pop_group_to_source();
                     let _ = cr.paint_with_alpha(close_fade);
@@ -2412,6 +2609,38 @@ impl DynamicIsland {
                         muted,
                     );
                 }
+            });
+        }
+        {
+            let st_rc = Rc::clone(&island.state);
+            island.eq_graph_canvas.set_draw_func(move |area, cr, w, h| {
+                let st = st_rc.borrow();
+                let is_lg = st.prefs.appearance == NotchAppearance::LiquidGlass
+                    || widget_in_liquid_glass(area);
+                draw_eq_response_graph(
+                    cr,
+                    f64::from(w),
+                    f64::from(h),
+                    &st.eq_profile,
+                    st.eq_selected_band,
+                    st.eq_hover_band,
+                    st.accent,
+                    is_lg,
+                );
+            });
+        }
+        for (idx, (_, dot)) in island.eq_band_btns.iter().enumerate() {
+            let st_rc = Rc::clone(&island.state);
+            dot.set_draw_func(move |_, cr, w, h| {
+                let st = st_rc.borrow();
+                let band_on = st.eq_profile.bands.get(idx).is_some_and(|b| b.enabled);
+                let col = eq_band_color(idx);
+                let cx = f64::from(w) * 0.5;
+                let cy = f64::from(h) * 0.5;
+                let r = (f64::from(w.min(h)) * 0.42).max(2.0);
+                cr.set_source_rgba(col.r, col.g, col.b, if band_on { 0.96 } else { 0.34 });
+                cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
             });
         }
         {
@@ -3154,6 +3383,305 @@ impl DynamicIsland {
                 di.hud_bright_pct.set_text(&format!("{pct}%"));
                 di.sys_tx.send(SystemAction::SetBrightness(pct));
             });
+            let di = island.clone();
+            island.hud_eq_btn.clone().connect_clicked(move |_| {
+                di.switch_module(NotchModule::Eq, true);
+            });
+        }
+
+        // Parametric EQ (6-band PipeWire DSP)
+        {
+            let di = island.clone();
+            island.eq_audio_btn.clone().connect_clicked(move |_| {
+                di.switch_module(NotchModule::Hud, true);
+            });
+
+            let di = island.clone();
+            island.eq_power_btn.clone().connect_clicked(move |_| {
+                {
+                    let mut st = di.state.borrow_mut();
+                    st.eq_profile.enabled = !st.eq_profile.enabled;
+                }
+                di.apply_eq_profile_update(true);
+            });
+
+            for &(preset_name, ref btn) in &island.eq_preset_btns {
+                let di = island.clone();
+                btn.clone().connect_clicked(move |_| {
+                    if let Some((pname, preamp, bands)) = EqProfile::preset_by_name(preset_name) {
+                        let mut st = di.state.borrow_mut();
+                        st.eq_profile.preset_name = pname;
+                        st.eq_profile.preamp_db = preamp;
+                        st.eq_profile.bands = bands;
+                        if preset_name != "Flat" {
+                            st.eq_profile.enabled = true;
+                        }
+                    }
+                    di.apply_eq_profile_update(true);
+                });
+            }
+
+            let di = island.clone();
+            island.eq_auto_preamp_btn.clone().connect_clicked(move |_| {
+                {
+                    let mut st = di.state.borrow_mut();
+                    st.eq_profile.preamp_db = (st.eq_profile.auto_preamp_db() * 10.0).round() / 10.0;
+                    st.eq_profile.enabled = true;
+                }
+                di.apply_eq_profile_update(true);
+            });
+
+            let di = island.clone();
+            island.eq_reset_btn.clone().connect_clicked(move |_| {
+                {
+                    let mut st = di.state.borrow_mut();
+                    let keep_enabled = st.eq_profile.enabled;
+                    st.eq_profile = EqProfile::preset_flat();
+                    st.eq_profile.enabled = keep_enabled;
+                }
+                di.apply_eq_profile_update(true);
+            });
+
+            for (idx, (btn, _)) in island.eq_band_btns.iter().enumerate() {
+                let di = island.clone();
+                btn.clone().connect_clicked(move |_| {
+                    di.state.borrow_mut().eq_selected_band = idx;
+                    di.refresh_eq_ui();
+                });
+            }
+
+            let di = island.clone();
+            island.eq_band_enable_btn.clone().connect_clicked(move |_| {
+                {
+                    let mut st = di.state.borrow_mut();
+                    let idx = st.eq_selected_band.min(5);
+                    st.eq_profile.bands[idx].enabled = !st.eq_profile.bands[idx].enabled;
+                    st.eq_profile.preset_name = "Custom".into();
+                }
+                di.apply_eq_profile_update(true);
+            });
+
+            let di = island.clone();
+            island.eq_band_kind_btn.clone().connect_clicked(move |_| {
+                {
+                    let mut st = di.state.borrow_mut();
+                    let idx = st.eq_selected_band.min(5);
+                    let next_kind = st.eq_profile.bands[idx].kind.next();
+                    st.eq_profile.bands[idx].kind = next_kind;
+                    st.eq_profile.preset_name = "Custom".into();
+                    st.eq_profile.enabled = true;
+                }
+                di.apply_eq_profile_update(true);
+            });
+
+            wire_eq_param_capsule(&island, &island.eq_preamp_box, |di, steps| {
+                di.adjust_eq_preamp(steps * 0.5);
+            });
+            wire_eq_param_capsule(&island, &island.eq_freq_box, |di, steps| {
+                di.adjust_eq_selected_freq(steps);
+            });
+            wire_eq_param_capsule(&island, &island.eq_gain_box, |di, steps| {
+                di.adjust_eq_selected_gain(steps * 0.5);
+            });
+            wire_eq_param_capsule(&island, &island.eq_q_box, |di, steps| {
+                di.adjust_eq_selected_q(steps);
+            });
+
+            // Hover & cursor feedback on interactive frequency response curve
+            let motion = EventControllerMotion::new();
+            {
+                let di = island.clone();
+                motion.connect_motion(move |_, x, y| {
+                    let area = &di.eq_graph_canvas;
+                    let hover = {
+                        let st = di.state.borrow();
+                        find_eq_band_at(
+                            &st.eq_profile,
+                            f64::from(area.width()),
+                            f64::from(area.height()),
+                            x,
+                            y,
+                            20.0,
+                        )
+                    };
+                    let changed = {
+                        let mut st = di.state.borrow_mut();
+                        let prev = st.eq_hover_band;
+                        st.eq_hover_band = hover;
+                        prev != hover
+                    };
+                    if changed {
+                        if hover.is_some() {
+                            area.set_cursor_from_name(Some("grab"));
+                        } else {
+                            area.set_cursor_from_name(None);
+                        }
+                        area.queue_draw();
+                    }
+                });
+            }
+            {
+                let di = island.clone();
+                motion.connect_leave(move |_| {
+                    let mut st = di.state.borrow_mut();
+                    if st.eq_hover_band.take().is_some() && !st.eq_dragging {
+                        di.eq_graph_canvas.set_cursor_from_name(None);
+                        di.eq_graph_canvas.queue_draw();
+                    }
+                });
+            }
+            island.eq_graph_canvas.add_controller(motion);
+
+            // Drag band nodes (X = log Frequency, Y = Gain dB or Resonance Q for pass filters)
+            let drag = GestureDrag::new();
+            {
+                let di = island.clone();
+                drag.connect_drag_begin(move |_, x, y| {
+                    let area = &di.eq_graph_canvas;
+                    let w = f64::from(area.width());
+                    let h = f64::from(area.height());
+                    let hit = {
+                        let st = di.state.borrow();
+                        find_eq_band_at(&st.eq_profile, w, h, x, y, 22.0)
+                    };
+                    if let Some(idx) = hit {
+                        {
+                            let mut st = di.state.borrow_mut();
+                            st.eq_selected_band = idx;
+                            st.eq_hover_band = Some(idx);
+                            st.eq_dragging = true;
+                            st.eq_drag_start_x = x;
+                            st.eq_drag_start_y = y;
+                            st.eq_profile.bands[idx].enabled = true;
+                        }
+                        area.set_cursor_from_name(Some("grabbing"));
+                        di.refresh_eq_ui();
+                    } else if let Some(closest_x) = {
+                        let st = di.state.borrow();
+                        find_eq_band_by_x(&st.eq_profile, w, h, x)
+                    } {
+                        di.state.borrow_mut().eq_selected_band = closest_x;
+                        di.refresh_eq_ui();
+                    }
+                });
+            }
+            {
+                let di = island.clone();
+                drag.connect_drag_update(move |_, ox, oy| {
+                    let (dragging, start_x, start_y) = {
+                        let st = di.state.borrow();
+                        (st.eq_dragging, st.eq_drag_start_x, st.eq_drag_start_y)
+                    };
+                    if !dragging {
+                        return;
+                    }
+                    let area = &di.eq_graph_canvas;
+                    let w = f64::from(area.width());
+                    let h = f64::from(area.height());
+                    let (pad_l, pad_t, plot_w, plot_h) = eq_plot_bounds(w, h);
+                    let cur_x = start_x + ox;
+                    let cur_y = start_y + oy;
+                    {
+                        let mut st = di.state.borrow_mut();
+                        let idx = st.eq_selected_band.min(5);
+                        st.eq_profile.enabled = true;
+                        st.eq_profile.preset_name = "Custom".into();
+                        let band = &mut st.eq_profile.bands[idx];
+                        band.enabled = true;
+                        band.freq_hz = eq_x_to_freq(cur_x, pad_l, plot_w);
+                        if band.kind.supports_gain() {
+                            band.gain_db =
+                                (eq_y_to_db(cur_y, pad_t, plot_h) * 10.0).round() / 10.0;
+                        } else {
+                            band.q = (eq_y_to_q(cur_y, pad_t, plot_h) * 100.0).round() / 100.0;
+                        }
+                        *band = band.clamped();
+                    }
+                    di.apply_eq_profile_update(false);
+                });
+            }
+            {
+                let di = island.clone();
+                drag.connect_drag_end(move |_, _, _| {
+                    let was_dragging = di.state.borrow().eq_dragging;
+                    di.eq_graph_canvas.set_cursor_from_name(None);
+                    di.finish_pointer_drag(|st| {
+                        st.eq_dragging = false;
+                    });
+                    if was_dragging {
+                        di.apply_eq_profile_update(true);
+                    }
+                });
+            }
+            island.eq_graph_canvas.add_controller(drag);
+
+            // Right-click node = toggle band bypass; Double-click node = flatten band gain
+            let click_eq = GestureClick::new();
+            click_eq.set_button(0);
+            {
+                let di = island.clone();
+                click_eq.connect_pressed(move |ctrl, n_press, x, y| {
+                    let area = &di.eq_graph_canvas;
+                    let hit = {
+                        let st = di.state.borrow();
+                        find_eq_band_at(
+                            &st.eq_profile,
+                            f64::from(area.width()),
+                            f64::from(area.height()),
+                            x,
+                            y,
+                            20.0,
+                        )
+                    };
+                    let Some(idx) = hit else {
+                        return;
+                    };
+                    let button = ctrl.current_button();
+                    if button == gdk::BUTTON_SECONDARY {
+                        {
+                            let mut st = di.state.borrow_mut();
+                            st.eq_selected_band = idx;
+                            st.eq_profile.bands[idx].enabled = !st.eq_profile.bands[idx].enabled;
+                            st.eq_profile.preset_name = "Custom".into();
+                        }
+                        di.apply_eq_profile_update(true);
+                    } else if button == gdk::BUTTON_PRIMARY && n_press == 2 {
+                        {
+                            let mut st = di.state.borrow_mut();
+                            st.eq_selected_band = idx;
+                            let band = &mut st.eq_profile.bands[idx];
+                            if band.kind.supports_gain() {
+                                band.gain_db = 0.0;
+                            } else {
+                                band.q = 0.71;
+                            }
+                            st.eq_profile.preset_name = "Custom".into();
+                        }
+                        di.apply_eq_profile_update(true);
+                    }
+                });
+            }
+            island.eq_graph_canvas.add_controller(click_eq);
+
+            // Scroll wheel on graph = smooth Q factor adjustment on hovered/selected band
+            let graph_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+            {
+                let di = island.clone();
+                graph_scroll.connect_scroll(move |ctrl, _dx, dy| {
+                    if dy.abs() <= 0.001 {
+                        return glib::Propagation::Proceed;
+                    }
+                    let steps = eq_scroll_steps(ctrl, dy);
+                    {
+                        let mut st = di.state.borrow_mut();
+                        let idx = st.eq_hover_band.unwrap_or(st.eq_selected_band).min(5);
+                        st.eq_selected_band = idx;
+                    }
+                    di.adjust_eq_selected_q(steps);
+                    glib::Propagation::Stop
+                });
+            }
+            island.eq_graph_canvas.add_controller(graph_scroll);
         }
 
         // Notification & Screen Recording buttons
@@ -3577,11 +4105,12 @@ impl DynamicIsland {
             return;
         }
 
-        let w = (((cur_w * 0.5).round()) * 2.0).max(112.0) as f32;
-        let h = cur_h.round().max(30.0) as f32;
+        let w = (((cur_w * (0.76 + 0.24 * close_fade) * 0.5).round()) * 2.0).max(112.0) as f32;
+        let h = (cur_h * (0.28 + 0.72 * close_fade)).round().max(12.0) as f32;
         let x = ((f32::from(CANVAS_W as i16) - w) * 0.5).round();
-        let y = top_off as f32;
-        let r = (cur_br as f32).clamp(14.0, (h * 0.5).min(w * 0.5));
+        let y = (top_off as f32 * close_fade as f32).max(0.0);
+        let max_r = (h * 0.5).min(w * 0.5).max(1.0);
+        let r = (cur_br as f32).min(max_r).max(max_r.min(4.0));
         let (tint_rgb, tint_strength) = if neon > 0.02 {
             (
                 [
@@ -4023,6 +4552,7 @@ impl DynamicIsland {
                 "battery" => NotchModule::Battery,
                 "awake" => NotchModule::Awake,
                 "hud" => NotchModule::Hud,
+                "eq" => NotchModule::Eq,
                 "store" => NotchModule::Store,
                 _ => NotchModule::Home,
             };
@@ -4081,6 +4611,7 @@ impl DynamicIsland {
             NotchModule::Battery => self.refresh_battery_ui(),
             NotchModule::Awake => self.refresh_awake_ui(),
             NotchModule::Hud => self.refresh_hud_controls_ui(),
+            NotchModule::Eq => self.refresh_eq_ui(),
             NotchModule::Store => self.rebuild_store_ui(),
         }
     }
@@ -4161,90 +4692,131 @@ impl DynamicIsland {
         }
     }
 
+    fn build_store_module_card(
+        &self,
+        module: NotchModule,
+        is_pinned: bool,
+        accent: Rgb,
+        wide_status: Option<(String, bool)>,
+    ) -> GtkBox {
+        let is_wide = wide_status.is_some();
+        let card = GtkBox::new(Orientation::Horizontal, 6);
+        card.add_css_class("neon-notch-store-card");
+        card.set_valign(Align::Center);
+        if is_pinned {
+            card.add_css_class("pinned");
+        }
+
+        let open_btn = Button::new();
+        open_btn.add_css_class("neon-island-clip-body-btn");
+        open_btn.set_hexpand(true);
+        open_btn.set_valign(Align::Center);
+
+        let open_row = GtkBox::new(Orientation::Horizontal, 10);
+        open_row.set_valign(Align::Center);
+        let badge = build_module_badge_canvas(module, if is_wide { 32 } else { 36 });
+
+        let col = GtkBox::new(Orientation::Vertical, 1);
+        col.set_valign(Align::Center);
+        col.set_hexpand(true);
+        let title = Label::new(Some(module.title()));
+        title.add_css_class("neon-notch-store-title");
+        title.set_halign(Align::Start);
+        title.set_xalign(0.0);
+        title.set_max_width_chars(if is_wide { 28 } else { 16 });
+        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let sub = Label::new(Some(module.subtitle()));
+        sub.add_css_class("neon-notch-store-sub");
+        sub.set_halign(Align::Start);
+        sub.set_xalign(0.0);
+        sub.set_max_width_chars(if is_wide { 52 } else { 21 });
+        sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        col.append(&title);
+        col.append(&sub);
+
+        open_row.append(&badge);
+        open_row.append(&col);
+        if let Some((status_text, active)) = wide_status {
+            let chip = Label::new(Some(&status_text));
+            chip.add_css_class("neon-notch-store-eq-chip");
+            if active {
+                chip.add_css_class("active");
+            }
+            chip.set_valign(Align::Center);
+            open_row.append(&chip);
+        }
+        open_btn.set_child(Some(&open_row));
+        {
+            let di = self.clone();
+            open_btn.connect_clicked(move |_| {
+                di.switch_module(module, true);
+            });
+        }
+
+        let pin_btn = build_round_pin_btn(
+            is_pinned,
+            26,
+            accent,
+            if is_pinned {
+                "Unpin from dock"
+            } else {
+                "Pin to dock"
+            },
+        );
+        {
+            let di = self.clone();
+            pin_btn.connect_clicked(move |_| {
+                {
+                    let mut st = di.state.borrow_mut();
+                    st.prefs.toggle_pin(module);
+                    st.hovered = true;
+                    st.hover_gen = st.hover_gen.wrapping_add(1);
+                }
+                di.rebuild_dock_bar();
+                di.rebuild_store_ui();
+            });
+        }
+
+        card.append(&open_btn);
+        card.append(&pin_btn);
+        card
+    }
+
     fn rebuild_store_ui(&self) {
         while let Some(c) = self.store_grid.first_child() {
             self.store_grid.remove(&c);
         }
-        let (pinned, appearance, accent) = {
+        while let Some(c) = self.store_eq_slot.first_child() {
+            self.store_eq_slot.remove(&c);
+        }
+        let (pinned, appearance, accent, eq_enabled, eq_preset) = {
             let st = self.state.borrow();
-            (st.prefs.pinned.clone(), st.prefs.appearance, st.accent)
+            (
+                st.prefs.pinned.clone(),
+                st.prefs.appearance,
+                st.accent,
+                st.eq_profile.enabled,
+                st.eq_profile.preset_name.clone(),
+            )
         };
         self.store_count_lbl
             .set_text(&format!("{}/5 Docked", pinned.len()));
 
         for &module in NotchModule::ALL_MODULES {
             let is_pinned = pinned.contains(&module);
-            let card = GtkBox::new(Orientation::Horizontal, 6);
-            card.add_css_class("neon-notch-store-card");
-            card.set_valign(Align::Center);
-            if is_pinned {
-                card.add_css_class("pinned");
-            }
-
-            let open_btn = Button::new();
-            open_btn.add_css_class("neon-island-clip-body-btn");
-            open_btn.set_hexpand(true);
-            open_btn.set_valign(Align::Center);
-
-            let open_row = GtkBox::new(Orientation::Horizontal, 10);
-            open_row.set_valign(Align::Center);
-            let badge = build_module_badge_canvas(module, 36);
-
-            let col = GtkBox::new(Orientation::Vertical, 1);
-            col.set_valign(Align::Center);
-            col.set_hexpand(true);
-            let title = Label::new(Some(module.title()));
-            title.add_css_class("neon-notch-store-title");
-            title.set_halign(Align::Start);
-            title.set_xalign(0.0);
-            title.set_max_width_chars(16);
-            title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            let sub = Label::new(Some(module.subtitle()));
-            sub.add_css_class("neon-notch-store-sub");
-            sub.set_halign(Align::Start);
-            sub.set_xalign(0.0);
-            sub.set_max_width_chars(21);
-            sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            col.append(&title);
-            col.append(&sub);
-
-            open_row.append(&badge);
-            open_row.append(&col);
-            open_btn.set_child(Some(&open_row));
-            {
-                let di = self.clone();
-                open_btn.connect_clicked(move |_| {
-                    di.switch_module(module, true);
-                });
-            }
-
-            let pin_btn = build_round_pin_btn(
-                is_pinned,
-                26,
-                accent,
-                if is_pinned {
-                    "Unpin from dock"
+            if module == NotchModule::Eq {
+                let status = if eq_enabled {
+                    format!("EQ ON · {eq_preset}")
                 } else {
-                    "Pin to dock"
-                },
-            );
-            {
-                let di = self.clone();
-                pin_btn.connect_clicked(move |_| {
-                    {
-                        let mut st = di.state.borrow_mut();
-                        st.prefs.toggle_pin(module);
-                        st.hovered = true;
-                        st.hover_gen = st.hover_gen.wrapping_add(1);
-                    }
-                    di.rebuild_dock_bar();
-                    di.rebuild_store_ui();
-                });
+                    "Bypassed".into()
+                };
+                let wide_card =
+                    self.build_store_module_card(module, is_pinned, accent, Some((status, eq_enabled)));
+                self.store_eq_slot.append(&wide_card);
+            } else {
+                let card = self.build_store_module_card(module, is_pinned, accent, None);
+                self.store_grid.insert(&card, -1);
             }
-
-            card.append(&open_btn);
-            card.append(&pin_btn);
-            self.store_grid.insert(&card, -1);
         }
 
         // Rebuild 3-way appearance toggle (iOS Black / Mac Notch / Liquid Glass)
@@ -4279,7 +4851,7 @@ impl DynamicIsland {
     }
 
     fn sync_appearance_layout(&self) {
-        let (is_notch, is_liquid_glass, stealth, outgoing, w, h, br, alpha, target_exp) = {
+        let (is_notch, is_liquid_glass, stealth, outgoing, w, h, br, alpha, presence, target_exp) = {
             let st = self.state.borrow();
             (
                 !st.is_android && st.prefs.appearance.is_top_flush_notch(),
@@ -4290,10 +4862,16 @@ impl DynamicIsland {
                 st.morph.h.value,
                 st.morph.br.value,
                 st.morph.alpha.value,
+                st.morph.presence.value,
                 st.morph.target_expanded,
             )
         };
-        let top_off = if is_notch { 0 } else { SHELL_TOP_OFFSET };
+        let close_fade = smoothstep(presence.clamp(0.0, 1.0));
+        let top_off = if is_notch {
+            0
+        } else {
+            (f64::from(SHELL_TOP_OFFSET) * close_fade).round() as i32
+        };
         self.shell_box.set_margin_top(top_off);
         if is_notch {
             self.shell_box.add_css_class("notch-flush");
@@ -4311,7 +4889,7 @@ impl DynamicIsland {
         self.dock_bg_canvas.queue_draw();
         if is_liquid_glass && !stealth && !outgoing && self.window.is_visible() {
             let show_dock = self.dock_pill.is_visible();
-            self.sync_glass_regions(top_off, w, h, br, 1.0, show_dock, self.dock_pill.opacity());
+            self.sync_glass_regions(top_off, w, h, br, close_fade, show_dock, self.dock_pill.opacity());
         } else if stealth {
             self.sync_glass_regions_clear();
         }
@@ -5515,7 +6093,202 @@ impl DynamicIsland {
         let br = read_backlight_percent().unwrap_or(80);
         self.hud_bright_scale.set_value(f64::from(br));
         self.hud_bright_pct.set_text(&format!("{br}%"));
+        let eq_enabled = self.state.borrow().eq_profile.enabled;
+        self.hud_eq_btn
+            .set_label(if eq_enabled { "EQ ON" } else { "EQ" });
+        if eq_enabled {
+            self.hud_eq_btn.add_css_class("active");
+        } else {
+            self.hud_eq_btn.remove_css_class("active");
+        }
         self.suppress_hud_sliders.set(false);
+    }
+
+    // ---- Parametric EQ DSP Control & Inspector Sync ----
+
+    fn refresh_eq_ui(&self) {
+        let (profile, selected) = {
+            let st = self.state.borrow();
+            (st.eq_profile.clone(), st.eq_selected_band.min(5))
+        };
+
+        self.eq_power_btn
+            .set_label(if profile.enabled { "EQ ON" } else { "EQ OFF" });
+        if profile.enabled {
+            self.eq_power_btn.add_css_class("active");
+        } else {
+            self.eq_power_btn.remove_css_class("active");
+        }
+
+        for &(name, ref btn) in &self.eq_preset_btns {
+            if profile.preset_name.eq_ignore_ascii_case(name) {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
+        }
+
+        self.eq_preamp_box
+            .value_lbl
+            .set_text(&format!("{:+.1}", profile.preamp_db));
+
+        for (idx, (btn, dot)) in self.eq_band_btns.iter().enumerate() {
+            if idx == selected {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
+            if profile.bands[idx].enabled {
+                btn.remove_css_class("band-off");
+            } else {
+                btn.add_css_class("band-off");
+            }
+            dot.queue_draw();
+        }
+
+        let band = profile.bands[selected];
+        self.eq_band_enable_btn
+            .set_label(if band.enabled { "On" } else { "Off" });
+        if band.enabled {
+            self.eq_band_enable_btn.add_css_class("active");
+        } else {
+            self.eq_band_enable_btn.remove_css_class("active");
+        }
+        self.eq_band_kind_btn.set_label(band.kind.short_label());
+
+        self.eq_freq_box
+            .value_lbl
+            .set_text(&format_eq_freq_label(band.freq_hz));
+        if band.kind.supports_gain() {
+            self.eq_gain_box
+                .value_lbl
+                .remove_css_class("muted");
+            self.eq_gain_box
+                .value_lbl
+                .set_text(&format!("{:+.1}", band.gain_db));
+        } else {
+            self.eq_gain_box.value_lbl.add_css_class("muted");
+            self.eq_gain_box.value_lbl.set_text("—");
+        }
+        self.eq_q_box
+            .value_lbl
+            .set_text(&format!("{:.2}", band.q));
+
+        self.eq_graph_canvas.queue_draw();
+    }
+
+    fn apply_eq_profile_update(&self, persist_now: bool) {
+        enum EqActionKind {
+            None,
+            Live(EqProfile),
+            Topology(EqProfile),
+        }
+
+        let (action, save_profile, save_gen) = {
+            let mut st = self.state.borrow_mut();
+            st.eq_profile = st.eq_profile.clone().sanitized();
+            let cur = st.eq_profile.clone();
+
+            let act = if !cur.enabled {
+                let was_running = st.eq_applied_topo.as_ref().is_some_and(|p| p.enabled);
+                st.eq_applied_topo = Some(cur.clone());
+                if was_running {
+                    EqActionKind::Topology(cur.clone())
+                } else {
+                    EqActionKind::None
+                }
+            } else {
+                let needs_topo = match st.eq_applied_topo.as_ref() {
+                    Some(prev) => !prev.enabled || !prev.same_topology(&cur),
+                    None => true,
+                };
+                if needs_topo {
+                    st.eq_applied_topo = Some(cur.clone());
+                    EqActionKind::Topology(cur.clone())
+                } else {
+                    EqActionKind::Live(cur.clone())
+                }
+            };
+
+            st.eq_save_gen = st.eq_save_gen.wrapping_add(1);
+            (act, cur, st.eq_save_gen)
+        };
+
+        match action {
+            EqActionKind::None => {}
+            EqActionKind::Live(p) => self.sys_tx.send(SystemAction::ApplyEqLive(p)),
+            EqActionKind::Topology(p) => self.sys_tx.send(SystemAction::ApplyEqTopology(p)),
+        }
+
+        self.refresh_eq_ui();
+        self.refresh_hud_controls_ui();
+
+        if persist_now {
+            eq::save_eq_profile(&save_profile);
+        } else {
+            let st_rc = Rc::clone(&self.state);
+            glib::timeout_add_local_once(Duration::from_millis(320), move || {
+                let st = st_rc.borrow();
+                if st.eq_save_gen == save_gen {
+                    eq::save_eq_profile(&st.eq_profile);
+                }
+            });
+        }
+    }
+
+    fn adjust_eq_preamp(&self, delta_db: f64) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.eq_profile.preamp_db =
+                ((st.eq_profile.preamp_db + delta_db) * 10.0).round() / 10.0;
+        }
+        self.apply_eq_profile_update(false);
+    }
+
+    fn adjust_eq_selected_freq(&self, steps: f64) {
+        {
+            let mut st = self.state.borrow_mut();
+            let idx = st.eq_selected_band.min(5);
+            st.eq_profile.enabled = true;
+            st.eq_profile.preset_name = "Custom".into();
+            let band = &mut st.eq_profile.bands[idx];
+            band.enabled = true;
+            band.freq_hz = (band.freq_hz * 2.0_f64.powf(steps / 18.0))
+                .clamp(EQ_MIN_FREQ, EQ_MAX_FREQ);
+            *band = band.clamped();
+        }
+        self.apply_eq_profile_update(false);
+    }
+
+    fn adjust_eq_selected_gain(&self, delta_db: f64) {
+        {
+            let mut st = self.state.borrow_mut();
+            let idx = st.eq_selected_band.min(5);
+            if !st.eq_profile.bands[idx].kind.supports_gain() {
+                return;
+            }
+            st.eq_profile.enabled = true;
+            st.eq_profile.preset_name = "Custom".into();
+            let band = &mut st.eq_profile.bands[idx];
+            band.enabled = true;
+            band.gain_db = ((band.gain_db + delta_db) * 10.0).round() / 10.0;
+            band.gain_db = band.gain_db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+        }
+        self.apply_eq_profile_update(false);
+    }
+
+    fn adjust_eq_selected_q(&self, steps: f64) {
+        {
+            let mut st = self.state.borrow_mut();
+            let idx = st.eq_selected_band.min(5);
+            st.eq_profile.enabled = true;
+            st.eq_profile.preset_name = "Custom".into();
+            let band = &mut st.eq_profile.bands[idx];
+            band.enabled = true;
+            band.q = (((band.q * 1.12_f64.powf(steps)) * 100.0).round() / 100.0)
+                .clamp(EQ_MIN_Q, EQ_MAX_Q);
+        }
+        self.apply_eq_profile_update(false);
     }
 
     // ---- 1-Second Periodic Tick ----
@@ -5879,7 +6652,13 @@ impl DynamicIsland {
                 return (264.0, 38.0, 19.0, COMPACT_EAR_R);
             }
             let base_w = if clock_24h { 144.0 } else { 158.0 };
-            let extra = if unread > 0 { 26.0 } else { 0.0 };
+            let extra = if unread >= 10 {
+                32.0
+            } else if unread > 0 {
+                26.0
+            } else {
+                0.0
+            };
             return (base_w + extra, 36.0, COMPACT_BOTTOM_R, COMPACT_EAR_R);
         }
 
@@ -5896,7 +6675,8 @@ impl DynamicIsland {
             "battery" => (512.0, 176.0, 32.0),
             "awake" => (472.0, 168.0, 32.0),
             "hud" => (468.0, 164.0, 32.0),
-            "store" => (704.0, 346.0, 32.0),
+            "eq" => (704.0, 324.0, 32.0),
+            "store" => (704.0, 390.0, 32.0),
             "notif" => {
                 let (_, nat_h, _, _) = self.notif_page.measure(Orientation::Vertical, 396);
                 let nh = f64::from((((nat_h + 11) / 2) * 2).clamp(74, 152));
@@ -5913,6 +6693,7 @@ impl DynamicIsland {
         (w, h, final_r, EXPANDED_EAR_R)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn retarget_morph(
         &self,
         target_w: f64,
@@ -5920,10 +6701,12 @@ impl DynamicIsland {
         target_br: f64,
         target_er: f64,
         expanded: bool,
+        present: bool,
         hide_on_collapse: bool,
     ) {
         let motion_on = self.motion_enabled.get();
         let target_alpha = if expanded { 1.0 } else { 0.0 };
+        let target_presence = if present { 1.0 } else { 0.0 };
 
         {
             let mut st = self.state.borrow_mut();
@@ -5936,12 +6719,15 @@ impl DynamicIsland {
                 st.morph.br.snap(target_br);
                 st.morph.er.snap(target_er);
                 st.morph.alpha.snap(target_alpha);
+                st.morph.presence.snap(target_presence);
                 st.morph.target_expanded = expanded;
+                st.morph.target_present = present;
                 st.cur_palette = st.target_palette;
                 st.neon_intensity = st.target_neon_intensity;
                 drop(st);
-                self.apply_morph_frame(target_w, target_h, target_alpha, expanded);
-                if hide_on_collapse && !expanded {
+                self.apply_morph_frame(target_w, target_h, target_alpha, target_presence, expanded);
+                if hide_on_collapse && !present {
+                    self.sync_glass_regions_clear();
                     self.window.set_visible(false);
                 }
                 return;
@@ -5952,7 +6738,9 @@ impl DynamicIsland {
             st.morph.br.set_target(target_br);
             st.morph.er.set_target(target_er);
             st.morph.alpha.set_target(target_alpha);
+            st.morph.presence.set_target(target_presence);
             st.morph.target_expanded = expanded;
+            st.morph.target_present = present;
 
             if expanded && !was_expanded {
                 st.morph.zeta_spatial = 0.72;
@@ -5966,7 +6754,7 @@ impl DynamicIsland {
             }
         }
 
-        if expanded {
+        if expanded && present {
             self.shell_box.add_css_class("expanded");
             self.expanded_clip.set_visible(true);
         }
@@ -6003,6 +6791,7 @@ impl DynamicIsland {
                 w,
                 h,
                 alpha,
+                presence,
                 target_expanded,
                 bg_dirty,
                 pal_moving,
@@ -6024,9 +6813,16 @@ impl DynamicIsland {
                 let br_act = st.morph.br.step(sp_dt, 0.86, 22.0, 0.08);
                 let er_act = st.morph.er.step(sp_dt, 0.86, 22.0, 0.08);
                 let a_act = st.morph.alpha.step(sp_dt, 0.98, 25.0, 0.004);
+                let (p_zeta, p_omega) = if st.morph.target_present {
+                    (0.86, 24.0)
+                } else {
+                    (0.94, 24.0)
+                };
+                let p_act = st.morph.presence.step(sp_dt, p_zeta, p_omega, 0.004);
 
                 st.morph.w.value = st.morph.w.value.clamp(112.0, f64::from(CANVAS_W - 44));
                 st.morph.h.value = st.morph.h.value.clamp(30.0, f64::from(CANVAS_H - DOCK_H - DOCK_GAP - 22));
+                st.morph.presence.value = st.morph.presence.value.clamp(0.0, 1.0);
 
                 let pal_step = (dt * 6.5).clamp(0.0, 1.0);
                 let pal_moving = !st.cur_palette.is_close_to(st.target_palette);
@@ -6053,13 +6849,13 @@ impl DynamicIsland {
                     st.neon_phase = (st.neon_phase + dt * 1.8) % (std::f64::consts::TAU * 100.0);
                 }
 
-                let spring_active = w_act || h_act || br_act || er_act || a_act;
+                let spring_active = w_act || h_act || br_act || er_act || a_act || p_act;
                 let bg_dirty = spring_active
                     || pal_moving
                     || int_moving
                     || (!st.is_android && (media_anim || rec_anim));
                 let should_hide =
-                    !spring_active && st.morph.hide_on_collapse && !st.morph.target_expanded;
+                    !spring_active && st.morph.hide_on_collapse && !st.morph.target_present;
                 let keep_going = !should_hide
                     && (spring_active || pal_moving || int_moving || media_anim || rec_anim);
                 if !keep_going {
@@ -6070,6 +6866,7 @@ impl DynamicIsland {
                     st.morph.w.value,
                     st.morph.h.value,
                     st.morph.alpha.value,
+                    st.morph.presence.value,
                     st.morph.target_expanded,
                     bg_dirty,
                     pal_moving,
@@ -6079,8 +6876,8 @@ impl DynamicIsland {
                 )
             };
 
-            if bg_dirty {
-                di.apply_morph_frame_opts(w, h, alpha, target_expanded, true);
+            if bg_dirty || !keep_going {
+                di.apply_morph_frame_opts(w, h, alpha, presence, target_expanded, true);
             }
             if pal_moving || media_anim {
                 let now = Instant::now();
@@ -6104,6 +6901,22 @@ impl DynamicIsland {
                 }
             }
             if should_hide {
+                {
+                    let mut st = di.state.borrow_mut();
+                    st.hovered = false;
+                    st.peek_over_obscured = false;
+                    st.morph.hide_on_collapse = false;
+                    st.morph.target_expanded = false;
+                    st.morph.target_present = false;
+                    st.morph.alpha.snap(0.0);
+                    st.morph.presence.snap(0.0);
+                    st.neon_intensity = 0.0;
+                    st.target_neon_intensity = 0.0;
+                }
+                di.expanded_clip.set_visible(false);
+                di.dock_pill.set_visible(false);
+                di.shell_box.remove_css_class("expanded");
+                di.sync_glass_regions_clear();
                 di.window.set_visible(false);
                 return glib::ControlFlow::Break;
             }
@@ -6115,8 +6928,8 @@ impl DynamicIsland {
         });
     }
 
-    fn apply_morph_frame(&self, w: f64, h: f64, alpha: f64, target_expanded: bool) {
-        self.apply_morph_frame_opts(w, h, alpha, target_expanded, true);
+    fn apply_morph_frame(&self, w: f64, h: f64, alpha: f64, presence: f64, target_expanded: bool) {
+        self.apply_morph_frame_opts(w, h, alpha, presence, target_expanded, true);
     }
 
     fn apply_morph_frame_opts(
@@ -6124,26 +6937,27 @@ impl DynamicIsland {
         w: f64,
         h: f64,
         alpha: f64,
+        presence: f64,
         target_expanded: bool,
         redraw_bg: bool,
     ) {
-        // Snap width & height to EVEN integers so `(CANVAS_W - wi) / 2` is ALWAYS an exact integer pixel!
-        let wi = (((w * 0.5).round() as i32) * 2).max(112);
-        let hi = (((h * 0.5).round() as i32) * 2).max(30);
-        if self.shell_box.width_request() != wi || self.shell_box.height_request() != hi {
-            self.shell_box.set_size_request(wi, hi);
-        }
-
-        let (wants_stealth, stealth_settled, outgoing, show_dock_allowed, top_off, cur_br) = {
+        let close_fade = smoothstep(presence.clamp(0.0, 1.0));
+        let (
+            is_top_flush,
+            wants_stealth,
+            stealth_settled,
+            outgoing,
+            show_dock_allowed,
+            top_off,
+            cur_br,
+        ) = {
             let mut st = self.state.borrow_mut();
-            let top_off = if !st.is_android && st.prefs.appearance.is_top_flush_notch() {
-                0
-            } else {
-                SHELL_TOP_OFFSET
-            };
+            let is_top_flush = !st.is_android && st.prefs.appearance.is_top_flush_notch();
+            let top_off = if is_top_flush { 0 } else { SHELL_TOP_OFFSET };
             st.shell_top_off_px = top_off;
-            st.shell_cur_h_px = hi;
+            st.shell_cur_h_px = (((h * 0.5).round() as i32) * 2).max(30);
             (
+                is_top_flush,
                 st.wants_stealth_sensor(),
                 st.is_stealth_sensor(),
                 st.outgoing_drag,
@@ -6166,34 +6980,41 @@ impl DynamicIsland {
                 self.dock_pill.set_visible(false);
             }
             self.shell_box.remove_css_class("expanded");
+            self.shell_box.set_margin_top(top_off);
             self.bg_canvas.queue_draw();
             self.sync_glass_regions_clear();
             apply_sensor_input_region(&self.window);
             return;
         }
 
+        let compact_fade = smoothstep(((presence - 0.22) / 0.78).clamp(0.0, 1.0));
         let raw_compact_op = (1.0 - smoothstep((alpha / 0.44).clamp(0.0, 1.0))).clamp(0.0, 1.0);
         let compact_op = if outgoing {
             0.55
-        } else if wants_stealth {
-            0.0
-        } else if raw_compact_op > 0.99 {
-            1.0
-        } else if raw_compact_op < 0.01 {
-            0.0
         } else {
-            raw_compact_op
+            let scaled = raw_compact_op * compact_fade;
+            if scaled > 0.99 {
+                1.0
+            } else if scaled < 0.01 {
+                0.0
+            } else {
+                scaled
+            }
         };
 
+        let exp_fade = smoothstep(((presence - 0.30) / 0.70).clamp(0.0, 1.0));
         let raw_exp_op = smoothstep(((alpha - 0.14) / 0.72).clamp(0.0, 1.0)).clamp(0.0, 1.0);
         let expanded_op = if outgoing {
             0.0
-        } else if raw_exp_op > 0.99 {
-            1.0
-        } else if raw_exp_op < 0.01 {
-            0.0
         } else {
-            raw_exp_op
+            let scaled = raw_exp_op * exp_fade;
+            if scaled > 0.99 {
+                1.0
+            } else if scaled < 0.01 {
+                0.0
+            } else {
+                scaled
+            }
         };
 
         let show_compact = compact_op > 0.005;
@@ -6201,16 +7022,19 @@ impl DynamicIsland {
             self.compact_layer.set_visible(show_compact);
         }
         self.compact_layer.set_opacity(compact_op);
-        self.compact_layer.set_can_target(!outgoing && compact_op > 0.45);
+        self.compact_layer
+            .set_can_target(!outgoing && !wants_stealth && close_fade > 0.5 && compact_op > 0.45);
 
         // Keep `expanded_clip` mapped (`opacity = 0.0`) during `outgoing_drag` so the active GTK4
         // `DragSource` tile inside `shelf_strip_box` never unroots mid-drag!
-        let show_expanded = outgoing || expanded_op > 0.005 || (target_expanded && alpha > 0.02);
+        let show_expanded =
+            outgoing || expanded_op > 0.005 || (target_expanded && alpha > 0.02 && close_fade > 0.2);
         if self.expanded_clip.is_visible() != show_expanded {
             self.expanded_clip.set_visible(show_expanded);
         }
         self.expanded_clip.set_opacity(expanded_op);
-        self.expanded_clip.set_can_target(!outgoing && !wants_stealth && expanded_op > 0.35);
+        self.expanded_clip
+            .set_can_target(!outgoing && !wants_stealth && close_fade > 0.5 && expanded_op > 0.35);
         if self.expanded_clip.vadjustment().value() != 0.0 {
             self.expanded_clip.vadjustment().set_value(0.0);
         }
@@ -6221,11 +7045,44 @@ impl DynamicIsland {
             self.dock_pill.set_visible(show_dock);
         }
         self.dock_pill.set_opacity(dock_op);
-        self.dock_pill.set_can_target(!wants_stealth && dock_op > 0.45);
+        self.dock_pill.set_can_target(!wants_stealth && close_fade > 0.5 && dock_op > 0.45);
 
-        if target_expanded {
+        // Keep shell container synced with the upward tuck-out motion without crossing < 18px
+        // while `compact_layer` is still visible inside it.
+        let vis_w = if close_fade < 0.996 {
+            (w * (0.76 + 0.24 * close_fade)).max(108.0)
+        } else {
+            w
+        };
+        let min_shell_h = if show_compact { 18.0 } else { 8.0 };
+        let vis_h = if close_fade < 0.996 {
+            let h_scale = if is_top_flush {
+                0.22 + 0.78 * close_fade
+            } else {
+                0.55 + 0.45 * close_fade
+            };
+            (h * h_scale).max(min_shell_h)
+        } else {
+            h
+        };
+        // Snap width & height to EVEN integers so `(CANVAS_W - wi) / 2` is ALWAYS an exact integer pixel!
+        let wi = (((vis_w * 0.5).round() as i32) * 2).max(108);
+        let hi = (((vis_h * 0.5).round() as i32) * 2).max(min_shell_h as i32);
+        if self.shell_box.width_request() != wi || self.shell_box.height_request() != hi {
+            self.shell_box.set_size_request(wi, hi);
+        }
+        let anim_top_off = if is_top_flush {
+            0
+        } else {
+            (f64::from(top_off) * close_fade).round() as i32
+        };
+        if self.shell_box.margin_top() != anim_top_off {
+            self.shell_box.set_margin_top(anim_top_off);
+        }
+
+        if target_expanded && close_fade > 0.5 {
             self.shell_box.add_css_class("expanded");
-        } else if alpha <= 0.03 {
+        } else if alpha <= 0.03 || close_fade <= 0.35 {
             self.shell_box.remove_css_class("expanded");
         }
 
@@ -6235,18 +7092,13 @@ impl DynamicIsland {
                 self.dock_bg_canvas.queue_draw();
             }
         }
-        let close_fade = if wants_stealth {
-            smoothstep((alpha / 0.55).clamp(0.0, 1.0))
-        } else {
-            1.0
-        };
         self.sync_glass_regions(top_off, w, h, cur_br, close_fade, show_dock, dock_op);
         if outgoing {
             apply_passthrough_input_region(&self.window);
-        } else if wants_stealth {
+        } else if wants_stealth || close_fade <= 0.05 {
             apply_sensor_input_region(&self.window);
         } else {
-            apply_input_region(&self.window, top_off, f64::from(wi), f64::from(hi), show_dock);
+            apply_input_region(&self.window, anim_top_off, f64::from(wi), f64::from(hi), show_dock);
         }
     }
 
@@ -6254,7 +7106,7 @@ impl DynamicIsland {
         let (
             base_visible,
             wants_stealth,
-            stealth_settled,
+            _stealth_settled,
             outgoing_drag,
             desktop_drag_active,
             pinned_open,
@@ -6326,9 +7178,22 @@ impl DynamicIsland {
 
         if !visible {
             let currently_shown = self.window.is_visible();
-            let was_expanded = self.state.borrow().morph.target_expanded;
-            if currently_shown && was_expanded && self.motion_enabled.get() && !outgoing_drag {
-                self.retarget_morph(158.0, 36.0, COMPACT_BOTTOM_R, COMPACT_EAR_R, false, true);
+            let was_active = {
+                let st = self.state.borrow();
+                st.morph.target_present
+                    || st.morph.presence.value > 0.015
+                    || st.morph.target_expanded
+            };
+            if !locked && currently_shown && was_active && self.motion_enabled.get() && !outgoing_drag {
+                self.retarget_morph(
+                    136.0,
+                    32.0,
+                    COMPACT_BOTTOM_R,
+                    COMPACT_EAR_R,
+                    false,
+                    false,
+                    true,
+                );
                 return;
             }
             {
@@ -6337,7 +7202,9 @@ impl DynamicIsland {
                 st.peek_over_obscured = false;
                 st.morph.hide_on_collapse = false;
                 st.morph.target_expanded = false;
+                st.morph.target_present = false;
                 st.morph.alpha.snap(0.0);
+                st.morph.presence.snap(0.0);
                 st.neon_intensity = 0.0;
                 st.target_neon_intensity = 0.0;
             }
@@ -6623,9 +7490,15 @@ impl DynamicIsland {
             th = th.max(38.0);
         }
 
+        let target_present = !wants_stealth || outgoing_drag;
+        if !target_present {
+            tw = tw.min(144.0);
+            th = th.min(34.0);
+        }
+
         let newly_shown = !self.window.is_visible();
         if newly_shown {
-            if !should_expand {
+            if !target_present || !should_expand {
                 {
                     let mut st = self.state.borrow_mut();
                     st.morph.w.snap(tw);
@@ -6633,9 +7506,11 @@ impl DynamicIsland {
                     st.morph.br.snap(tbr);
                     st.morph.er.snap(ter);
                     st.morph.alpha.snap(0.0);
+                    st.morph.presence.snap(0.0);
                     st.morph.target_expanded = false;
+                    st.morph.target_present = false;
                 }
-                self.apply_morph_frame(tw, th, 0.0, false);
+                self.apply_morph_frame(tw, th, 0.0, 0.0, false);
             } else {
                 {
                     let mut st = self.state.borrow_mut();
@@ -6644,37 +7519,34 @@ impl DynamicIsland {
                     st.morph.br.snap(COMPACT_BOTTOM_R);
                     st.morph.er.snap(COMPACT_EAR_R);
                     st.morph.alpha.snap(0.0);
+                    st.morph.presence.snap(0.0);
                     st.morph.target_expanded = false;
+                    st.morph.target_present = false;
                 }
-                self.apply_morph_frame(158.0, 36.0, 0.0, false);
+                self.apply_morph_frame(158.0, 36.0, 0.0, 0.0, false);
             }
             self.window.set_visible(true);
             self.window.present();
         }
 
-        self.retarget_morph(tw, th, tbr, ter, should_expand, false);
-        if stealth_settled || outgoing_drag {
-            let (cw, ch, ca, te) = {
-                let st = self.state.borrow();
-                (
-                    st.morph.w.value,
-                    st.morph.h.value,
-                    st.morph.alpha.value,
-                    st.morph.target_expanded,
-                )
-            };
-            self.apply_morph_frame(cw, ch, ca, te);
-        }
+        self.retarget_morph(tw, th, tbr, ter, should_expand, target_present, false);
+        let (cw, ch, ca, cp, te) = {
+            let st = self.state.borrow();
+            (
+                st.morph.w.value,
+                st.morph.h.value,
+                st.morph.alpha.value,
+                st.morph.presence.value,
+                st.morph.target_expanded,
+            )
+        };
+        self.apply_morph_frame_opts(cw, ch, ca, cp, te, true);
         self.bg_canvas.queue_draw();
         self.pill_wave_area.queue_draw();
         self.exp_wave_area.queue_draw();
         self.media_progress_area.queue_draw();
 
         if newly_shown {
-            let (cw, ch, a) = {
-                let st = self.state.borrow();
-                (st.morph.w.value, st.morph.h.value, st.morph.alpha.value)
-            };
             let top_off = if is_top_flush_notch {
                 0
             } else {
@@ -6685,7 +7557,7 @@ impl DynamicIsland {
             } else if wants_stealth {
                 apply_sensor_input_region(&self.window);
             } else {
-                apply_input_region(&self.window, top_off, cw, ch, a > 0.25);
+                apply_input_region(&self.window, top_off, cw, ch, ca > 0.25);
             }
         }
     }
@@ -6697,8 +7569,128 @@ fn should_collapse_on_leave(st: &IslandState) -> bool {
         || st.pinned_open
         || st.media_dragging
         || st.timer_dragging
+        || st.eq_dragging
         || st.drag_hover
         || st.outgoing_drag)
+}
+
+#[derive(Clone)]
+struct EqParamCapsule {
+    container: GtkBox,
+    minus_btn: Button,
+    value_lbl: Label,
+    plus_btn: Button,
+}
+
+fn build_eq_param_capsule(tag: &str, init_text: &str, width_chars: i32) -> EqParamCapsule {
+    let container = GtkBox::new(Orientation::Horizontal, 2);
+    container.add_css_class("neon-eq-param-box");
+    container.set_valign(Align::Center);
+
+    let minus_btn = Button::with_label("-");
+    minus_btn.add_css_class("neon-eq-step-btn");
+
+    let tag_lbl = Label::new(Some(tag));
+    tag_lbl.add_css_class("neon-eq-param-tag");
+
+    let value_lbl = Label::new(Some(init_text));
+    value_lbl.add_css_class("neon-eq-param-val");
+    value_lbl.set_width_chars(width_chars);
+    value_lbl.set_xalign(1.0);
+
+    let plus_btn = Button::with_label("+");
+    plus_btn.add_css_class("neon-eq-step-btn");
+
+    container.append(&minus_btn);
+    container.append(&tag_lbl);
+    container.append(&value_lbl);
+    container.append(&plus_btn);
+
+    EqParamCapsule {
+        container,
+        minus_btn,
+        value_lbl,
+        plus_btn,
+    }
+}
+
+fn eq_scroll_steps(ctrl: &EventControllerScroll, dy: f64) -> f64 {
+    let unit = match ctrl.unit() {
+        gdk::ScrollUnit::Surface => dy / 28.0,
+        _ => dy,
+    };
+    -unit.clamp(-3.0, 3.0)
+}
+
+fn wire_eq_param_capsule(
+    island: &DynamicIsland,
+    cap: &EqParamCapsule,
+    adjust: impl Fn(&DynamicIsland, f64) + Clone + 'static,
+) {
+    {
+        let di = island.clone();
+        let adj = adjust.clone();
+        cap.minus_btn.connect_clicked(move |_| adj(&di, -1.0));
+    }
+    {
+        let di = island.clone();
+        let adj = adjust.clone();
+        cap.plus_btn.connect_clicked(move |_| adj(&di, 1.0));
+    }
+    let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let di = island.clone();
+    scroll.connect_scroll(move |ctrl, _dx, dy| {
+        if dy.abs() <= 0.001 {
+            return glib::Propagation::Proceed;
+        }
+        let steps = eq_scroll_steps(ctrl, dy);
+        adjust(&di, steps);
+        glib::Propagation::Stop
+    });
+    cap.container.add_controller(scroll);
+}
+
+fn find_eq_band_at(
+    profile: &EqProfile,
+    w: f64,
+    h: f64,
+    x: f64,
+    y: f64,
+    max_dist_px: f64,
+) -> Option<usize> {
+    let (pad_l, pad_t, plot_w, plot_h) = eq_plot_bounds(w, h);
+    let mut best: Option<(usize, f64)> = None;
+    for (idx, band) in profile.bands.iter().enumerate() {
+        let (bx, by) = eq_node_center(band, pad_l, pad_t, plot_w, plot_h);
+        let d = (x - bx).hypot(y - by);
+        if d <= max_dist_px && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((idx, d));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+fn find_eq_band_by_x(profile: &EqProfile, w: f64, h: f64, x: f64) -> Option<usize> {
+    let (pad_l, pad_t, plot_w, plot_h) = eq_plot_bounds(w, h);
+    let mut best: Option<(usize, f64)> = None;
+    for (idx, band) in profile.bands.iter().enumerate() {
+        let (bx, _) = eq_node_center(band, pad_l, pad_t, plot_w, plot_h);
+        let dx = (x - bx).abs();
+        if best.is_none_or(|(_, bdx)| dx < bdx) {
+            best = Some((idx, dx));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+fn format_eq_freq_label(freq_hz: f64) -> String {
+    if freq_hz >= 10_000.0 {
+        format!("{:.1}k", freq_hz / 1_000.0)
+    } else if freq_hz >= 1_000.0 {
+        format!("{:.2}k", freq_hz / 1_000.0)
+    } else {
+        format!("{:.0}", freq_hz.round())
+    }
 }
 
 /// Grants keyboard focus in capture phase when clicking an island text control without pinning
@@ -7577,6 +8569,34 @@ mod tests {
         assert_eq!(format_mm_ss(1505), "25:05");
         assert_eq!(format_hh_mm_ss(7199), "1:59:59");
     }
+
+    #[test]
+    fn stealth_sensor_waits_for_presence_out_animation_before_settling() {
+        let mut st = IslandState::new();
+        st.combined_mode = true;
+        st.island_enabled = true;
+        st.obscured = true;
+        st.obscured_fullscreen = false;
+        assert!(st.wants_stealth_sensor());
+
+        // Mid out-animation (e.g. closing from compact or expanded): not settled yet.
+        st.morph.target_present = false;
+        st.morph.target_expanded = false;
+        st.morph.presence.snap(0.45);
+        assert!(
+            !st.is_stealth_sensor(),
+            "stealth sensor must wait until presence finishes animating out"
+        );
+
+        // Once presence eases to near 0, stealth sensor settles cleanly.
+        st.morph.presence.snap(0.004);
+        assert!(st.is_stealth_sensor());
+
+        // Fullscreen disables stealth mode cleanly so !visible triggers fullscreen out animation.
+        st.obscured_fullscreen = true;
+        assert!(!st.wants_stealth_sensor());
+        assert!(!st.is_stealth_sensor());
+    }
 }
 
 #[cfg(test)]
@@ -7601,6 +8621,10 @@ mod hover_leave_tests {
         assert!(!should_collapse_on_leave(&st));
         st.timer_dragging = false;
 
+        st.eq_dragging = true;
+        assert!(!should_collapse_on_leave(&st));
+        st.eq_dragging = false;
+
         st.drag_hover = true;
         assert!(!should_collapse_on_leave(&st));
         st.drag_hover = false;
@@ -7611,5 +8635,20 @@ mod hover_leave_tests {
 
         st.test_force_expand = true;
         assert!(!should_collapse_on_leave(&st));
+    }
+
+    #[test]
+    fn eq_hit_test_and_freq_formatter_work_cleanly() {
+        let mut profile = EqProfile::preset_flat();
+        profile.bands[2].freq_hz = 1000.0;
+        profile.bands[2].gain_db = 6.0;
+        let (pad_l, pad_t, plot_w, plot_h) = eq_plot_bounds(596.0, 152.0);
+        let (nx, ny) = eq_node_center(&profile.bands[2], pad_l, pad_t, plot_w, plot_h);
+        assert_eq!(find_eq_band_at(&profile, 596.0, 152.0, nx, ny, 20.0), Some(2));
+        assert_eq!(find_eq_band_by_x(&profile, 596.0, 152.0, nx), Some(2));
+
+        assert_eq!(format_eq_freq_label(60.0), "60");
+        assert_eq!(format_eq_freq_label(1000.0), "1.00k");
+        assert_eq!(format_eq_freq_label(12500.0), "12.5k");
     }
 }

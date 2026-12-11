@@ -766,64 +766,74 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
         )
     };
 
-    let (ctx_bg, ctx_border, ctx_sep, ctx_shadow, ctx_sub_open_bg, ctx_dialog_bg, ctx_input_bg) =
-        if is_light {
-            (
-                if high_contrast {
-                    "#FFFFFF"
-                } else if reduce_blur {
-                    "rgba(246, 246, 248, 0.96)"
-                } else {
-                    "rgba(246, 246, 248, 0.70)"
-                },
-                if high_contrast {
-                    "#0F172A"
-                } else {
-                    "rgba(0, 0, 0, 0.12)"
-                },
-                if high_contrast {
-                    "rgba(15, 23, 42, 0.24)"
-                } else {
-                    "rgba(0, 0, 0, 0.10)"
-                },
-                "0 10px 26px rgba(0, 0, 0, 0.20), 0 2px 6px rgba(0, 0, 0, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.78)",
-                "rgba(0, 0, 0, 0.075)",
-                if high_contrast {
-                    "#FFFFFF"
-                } else {
-                    "rgba(248, 250, 254, 0.95)"
-                },
-                "rgba(15, 23, 42, 0.06)",
-            )
-        } else {
-            (
-                if high_contrast {
-                    "#0B1120"
-                } else if reduce_blur {
-                    "rgba(36, 37, 42, 0.96)"
-                } else {
-                    "rgba(38, 39, 44, 0.72)"
-                },
-                if high_contrast {
-                    "#F8FAFC"
-                } else {
-                    "rgba(255, 255, 255, 0.17)"
-                },
-                if high_contrast {
-                    "rgba(255, 255, 255, 0.28)"
-                } else {
-                    "rgba(255, 255, 255, 0.12)"
-                },
-                "0 12px 30px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14)",
-                "rgba(255, 255, 255, 0.11)",
-                if high_contrast {
-                    "#0B1120"
-                } else {
-                    "rgba(24, 28, 40, 0.94)"
-                },
-                "rgba(255, 255, 255, 0.08)",
-            )
-        };
+    let (
+        ctx_bg,
+        ctx_border,
+        ctx_sep,
+        ctx_shadow,
+        ctx_dialog_shadow,
+        ctx_sub_open_bg,
+        ctx_dialog_bg,
+        ctx_input_bg,
+    ) = if is_light {
+        (
+            if high_contrast {
+                "#FFFFFF"
+            } else if reduce_blur {
+                "rgba(246, 246, 248, 0.96)"
+            } else {
+                "rgba(246, 246, 248, 0.70)"
+            },
+            if high_contrast {
+                "#0F172A"
+            } else {
+                "rgba(0, 0, 0, 0.12)"
+            },
+            if high_contrast {
+                "rgba(15, 23, 42, 0.24)"
+            } else {
+                "rgba(0, 0, 0, 0.10)"
+            },
+            "0 2px 6px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.72)",
+            "0 10px 26px rgba(0, 0, 0, 0.20), 0 2px 6px rgba(0, 0, 0, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.78)",
+            "rgba(0, 0, 0, 0.075)",
+            if high_contrast {
+                "#FFFFFF"
+            } else {
+                "rgba(248, 250, 254, 0.95)"
+            },
+            "rgba(15, 23, 42, 0.06)",
+        )
+    } else {
+        (
+            if high_contrast {
+                "#0B1120"
+            } else if reduce_blur {
+                "rgba(36, 37, 42, 0.96)"
+            } else {
+                "rgba(38, 39, 44, 0.72)"
+            },
+            if high_contrast {
+                "#F8FAFC"
+            } else {
+                "rgba(255, 255, 255, 0.17)"
+            },
+            if high_contrast {
+                "rgba(255, 255, 255, 0.28)"
+            } else {
+                "rgba(255, 255, 255, 0.12)"
+            },
+            "0 2px 8px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.09)",
+            "0 12px 30px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14)",
+            "rgba(255, 255, 255, 0.11)",
+            if high_contrast {
+                "#0B1120"
+            } else {
+                "rgba(24, 28, 40, 0.94)"
+            },
+            "rgba(255, 255, 255, 0.08)",
+        )
+    };
 
     let (
         ws_scrim_bg,
@@ -4623,7 +4633,7 @@ button.neon-ctx-tag-dot.active {{
     border-radius: 16px;
     padding: 18px 20px;
     margin: 12px;
-    box-shadow: {ctx_shadow};
+    box-shadow: {ctx_dialog_shadow};
     color: {fg_primary};
 }}
 
@@ -5351,8 +5361,8 @@ button.neon-island-pill-btn {{
     background-color: transparent;
     border: none;
     box-shadow: none;
-    padding: 2px 14px;
-    min-height: 32px;
+    padding: 0 12px;
+    min-height: 0;
     color: #FFFFFF;
 }}
 
@@ -5381,14 +5391,14 @@ button.neon-island-pill-btn {{
 
 .neon-island-idle-dot {{
     background-color: #8E8E93;
-    border-radius: 4px;
-    min-width: 7px;
-    min-height: 7px;
+    border-radius: 9999px;
+    min-width: 6px;
+    min-height: 6px;
 }}
 
 .neon-island-idle-dot.unread {{
     background-color: {accent};
-    box-shadow: 0 0 8px alpha({accent}, 0.85);
+    box-shadow: none;
 }}
 
 .neon-island-idle-clock {{
@@ -5399,13 +5409,17 @@ button.neon-island-pill-btn {{
 }}
 
 .neon-island-unread-badge {{
-    background-color: alpha({accent}, 0.28);
-    border: 1px solid alpha({accent}, 0.60);
-    border-radius: 10px;
-    padding: 0 6px;
+    background-color: rgba(255, 255, 255, 0.14);
+    border: none;
+    box-shadow: none;
+    border-radius: 9999px;
+    min-width: 17px;
+    min-height: 17px;
+    padding: 0 5px;
     font-size: 11px;
-    font-weight: 700;
-    color: #FFFFFF;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.90);
+    font-feature-settings: "tnum";
 }}
 
 .neon-island-rec-dot {{
@@ -6529,7 +6543,7 @@ scale.neon-island-slider > trough > slider:active {{
 }}
 
 .neon-island-store-pad {{
-    padding: 14px 20px 18px 20px;
+    padding: 14px 20px 14px 20px;
 }}
 
 .neon-notch-docked-pill {{
@@ -6651,6 +6665,195 @@ flowbox.neon-notch-store-grid > flowboxchild {{
 .neon-notch-mod-badge.badge-green {{ background-color: #30D158; }}
 .neon-notch-mod-badge.badge-orange {{ background-color: #FF9500; }}
 .neon-notch-mod-badge.badge-cyan {{ background-color: #32ADE6; }}
+
+.neon-notch-store-eq-chip {{
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #CBD5E1;
+}}
+
+.neon-notch-store-eq-chip.active {{
+    background-color: rgba(48, 209, 88, 0.16);
+    border-color: rgba(52, 211, 153, 0.50);
+    color: #6EE7B7;
+}}
+
+/* =========================================================================
+ * MODULE 13: PARAMETRIC EQ (PipeWire 6-Band Real-Time DSP)
+ * ========================================================================= */
+.neon-eq-page {{
+    padding: 14px 18px 14px 18px;
+}}
+
+button.neon-eq-power-btn {{
+    background-image: none;
+    background-color: #1C1C1E;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: none;
+    border-radius: 999px;
+    padding: 2px 10px;
+    min-height: 24px;
+    min-width: 0;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #AEAEB2;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-eq-power-btn:hover {{
+    background-color: #2C2C2E;
+    color: #FFFFFF;
+}}
+
+button.neon-eq-power-btn.active {{
+    background-color: rgba(48, 209, 88, 0.18);
+    border-color: rgba(52, 211, 153, 0.62);
+    color: #5CE67E;
+}}
+
+.neon-eq-presets-seg {{
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 999px;
+    padding: 2px;
+}}
+
+button.neon-eq-preset-pill {{
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: 999px;
+    padding: 2px 8px;
+    min-height: 22px;
+    min-width: 0;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #9CA3AF;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-eq-preset-pill:hover {{
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #FFFFFF;
+}}
+
+button.neon-eq-preset-pill.active {{
+    background-color: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #FFFFFF;
+}}
+
+.neon-eq-param-box {{
+    background-color: #161618;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 10px;
+    padding: 2px 5px;
+}}
+
+.neon-eq-param-tag {{
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #8E8E93;
+}}
+
+.neon-eq-param-val {{
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #F5F5F7;
+    font-feature-settings: "tnum";
+}}
+
+.neon-eq-param-val.muted {{
+    color: #636366;
+}}
+
+button.neon-eq-step-btn {{
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 6px;
+    padding: 0 4px;
+    min-width: 16px;
+    min-height: 20px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #9CA3AF;
+}}
+
+button.neon-eq-step-btn:hover {{
+    background-color: rgba(255, 255, 255, 0.12);
+    color: #FFFFFF;
+}}
+
+button.neon-eq-band-chip {{
+    background-image: none;
+    background-color: #161618;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: none;
+    border-radius: 9px;
+    padding: 2px 6px;
+    min-width: 26px;
+    min-height: 24px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #D1D5DB;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-eq-band-chip:hover {{
+    background-color: #26262A;
+    color: #FFFFFF;
+}}
+
+button.neon-eq-band-chip.active {{
+    background-color: #2C2C30;
+    border-color: rgba(255, 255, 255, 0.44);
+    color: #FFFFFF;
+}}
+
+button.neon-eq-band-chip.band-off {{
+    opacity: 0.48;
+}}
+
+button.neon-eq-mini-pill {{
+    background-image: none;
+    background-color: #1C1C1E;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: none;
+    border-radius: 9px;
+    padding: 2px 8px;
+    min-width: 0;
+    min-height: 24px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #E5E5EA;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-eq-mini-pill:hover {{
+    background-color: #2C2C2E;
+    color: #FFFFFF;
+}}
+
+button.neon-eq-mini-pill.active {{
+    background-color: alpha({accent}, 0.24);
+    border-color: alpha({accent}, 0.65);
+    color: #FFFFFF;
+}}
 
 /* =========================================================================
  * APPLE LIQUID GLASS THEME OVERRIDES (.neon-island-canvas.liquid-glass)
@@ -6945,6 +7148,52 @@ flowbox.neon-notch-store-grid > flowboxchild {{
     background-image: none;
     background-color: rgba(255, 255, 255, 0.22);
     border: 1px solid rgba(255, 255, 255, 0.24);
+}}
+
+.neon-island-canvas.liquid-glass .neon-eq-presets-seg,
+.neon-island-canvas.liquid-glass .neon-eq-param-box {{
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.05) 100%);
+    background-color: rgba(18, 24, 38, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}}
+
+.neon-island-canvas.liquid-glass button.neon-eq-band-chip,
+.neon-island-canvas.liquid-glass button.neon-eq-mini-pill,
+.neon-island-canvas.liquid-glass button.neon-eq-power-btn {{
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.06) 100%);
+    background-color: rgba(18, 24, 38, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    color: #FFFFFF;
+}}
+
+.neon-island-canvas.liquid-glass button.neon-eq-band-chip.active,
+.neon-island-canvas.liquid-glass button.neon-eq-mini-pill.active,
+.neon-island-canvas.liquid-glass button.neon-eq-preset-pill.active {{
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.15) 100%);
+    background-color: rgba(255, 255, 255, 0.22);
+    border-color: rgba(255, 255, 255, 0.48);
+    color: #FFFFFF;
+}}
+
+.neon-island-canvas.liquid-glass button.neon-eq-power-btn.active {{
+    background-image: none;
+    background-color: rgba(48, 209, 88, 0.24);
+    border-color: rgba(92, 230, 126, 0.65);
+    color: #5CE67E;
+}}
+
+.neon-island-canvas.liquid-glass .neon-notch-store-eq-chip {{
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.24);
+    color: #FFFFFF;
+}}
+
+.neon-island-canvas.liquid-glass .neon-notch-store-eq-chip.active {{
+    background-color: rgba(48, 209, 88, 0.24);
+    border-color: rgba(92, 230, 126, 0.62);
+    color: #6EE7B7;
 }}
 
 /* =========================================================================
@@ -7736,5 +7985,37 @@ mod tests {
         // Adjusting panel/dock transparency must visibly update overlay opacity too
         let ad_solid = extract(&css_solid, ".neon-appdrawer-card {\n");
         assert_ne!(ad, ad_solid, "overlay opacity must follow panel/dock transparency");
+    }
+
+    #[test]
+    fn context_menu_shadow_is_subtle_and_unread_badge_has_no_neon_border() {
+        let mut dark_app = AppearanceInfo::default();
+        dark_app.theme = "neon_dark".into();
+        let mut light_app = AppearanceInfo::default();
+        light_app.theme = "neon_light".into();
+
+        let extract = |css: &str, sel: &str| -> String {
+            let start = css.find(sel).unwrap_or_else(|| panic!("missing {sel}"));
+            let end = css[start..].find('}').unwrap() + start + 1;
+            css[start..end].to_string()
+        };
+
+        let css_dark = build_shell_css(&dark_app, &EffectsInfo::default());
+        let css_light = build_shell_css(&light_app, &EffectsInfo::default());
+
+        let ctx_dark = extract(&css_dark, ".neon-ctx-menu {\n");
+        assert!(ctx_dark.contains("0 2px 8px rgba(0, 0, 0, 0.16)"));
+        assert!(!ctx_dark.contains("rgba(0, 0, 0, 0.48)"));
+
+        let ctx_light = extract(&css_light, ".neon-ctx-menu {\n");
+        assert!(ctx_light.contains("0 2px 6px rgba(0, 0, 0, 0.07)"));
+        assert!(!ctx_light.contains("rgba(0, 0, 0, 0.20)"));
+
+        let badge = extract(&css_dark, ".neon-island-unread-badge {\n");
+        assert!(badge.contains("border: none;"));
+        assert!(badge.contains("box-shadow: none;"));
+
+        let dot_unread = extract(&css_dark, ".neon-island-idle-dot.unread {\n");
+        assert!(dot_unread.contains("box-shadow: none;"));
     }
 }

@@ -440,10 +440,7 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
                 let is_kbd = device.has_capability(DeviceCapability::Keyboard);
                 let is_ptr = device.has_capability(DeviceCapability::Pointer);
                 let is_touch = device.has_capability(DeviceCapability::Touch);
-                if device.config_tap_finger_count() > 0 {
-                    let _ = device.config_tap_set_enabled(true);
-                    let _ = device.config_dwt_set_enabled(true);
-                }
+                crate::input::apply_libinput_device_config(device, &state.config.input);
                 info!(
                     device = %device.name(),
                     keyboard = is_kbd,
@@ -452,7 +449,14 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
                     "Attached libinput device"
                 );
             }
+            let should_flush = !matches!(
+                event,
+                InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+            );
             process_input_event(state, event);
+            if should_flush {
+                let _ = state.display_handle.flush_clients();
+            }
         })
         .map_err(|err| anyhow::anyhow!("Failed to insert libinput event source: {err}"))?;
 
@@ -594,7 +598,21 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
                     ipc_for_timer.borrow_mut().poll_requests(state);
                     let next_delay = {
                         let mut rt = rt_for_timer.borrow_mut();
-                        render_all_drm_outputs(&mut rt, state);
+                        let has_pending_work = state.needs_redraw
+                            || !state.pending_drm_mode_changes.is_empty()
+                            || state.pending_screenshot.is_some()
+                            || !state.pending_screencopy_frames.is_empty()
+                            || !state.pending_screencast_previews.is_empty()
+                            || !state.pending_close_ghosts.is_empty()
+                            || !state.pending_overlay_anims.is_empty();
+                        let any_ready_or_stalled = !rt.paused
+                            && rt.outputs.values().any(|o| {
+                                o.pending_vblank_since
+                                    .map_or(true, |s| s.elapsed() > Duration::from_millis(45))
+                            });
+                        if has_pending_work && any_ready_or_stalled {
+                            render_all_drm_outputs(&mut rt, state);
+                        }
                         let max_hz = rt
                             .outputs
                             .values()
@@ -629,10 +647,18 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
     event_loop
         .run(None, &mut state, |state| {
             state.cleanup_dead_windows();
+            if let Some(ref bridge) = state.xdnd_bridge {
+                bridge.borrow_mut().pump_wayland();
+            }
             {
                 let mut display = display_cell.borrow_mut();
                 if let Err(err) = display.dispatch_clients(state) {
                     warn!(?err, "Error dispatching Wayland clients during idle");
+                }
+                // Flush queued pointer/scroll/configure events before GPU compositing and DRM
+                // atomic commit so clients start scrolling/rendering immediately in parallel.
+                if let Err(err) = display.flush_clients() {
+                    warn!(?err, "Error flushing Wayland clients before render");
                 }
             }
             // Render immediately on Wayland commits or input when an output is not waiting on

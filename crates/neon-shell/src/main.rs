@@ -1017,6 +1017,13 @@ fn main() {
         overview.set_ui_style(initial_is_android);
         let mut last_ui_style_android: Option<bool> = Some(initial_is_android);
 
+        if open_island_on_start.is_none() {
+            let eq_startup = neon_system::eq::load_eq_profile().sanitized();
+            if eq_startup.enabled {
+                sys_tx.send(neon_system::SystemAction::ApplyEqTopology(eq_startup));
+            }
+        }
+
         let mut legacy_cfg_stamp: Option<(Option<std::time::SystemTime>, u64, u64)> = None;
         let mut legacy_cfg: Option<neon_config::NeonConfig> = None;
         let mut last_raw_snapshot: Option<neon_ipc::DesktopSnapshot> = None;
@@ -1387,6 +1394,9 @@ fn main() {
         });
     });
 
+    app.connect_shutdown(|_| {
+        neon_system::eq::shutdown_eq_runtime();
+    });
     let _keep_daemon = notif_daemon;
     let _keep_polkit = polkit_agent;
     app.run_with_args::<&str>(&[]);

@@ -42,7 +42,7 @@ use smithay::{
         wayland_server::{
             Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::wl_surface::WlSurface,
+            protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
         },
     },
     utils::{
@@ -58,7 +58,10 @@ use smithay::{
         pointer_gestures::PointerGesturesState,
         presentation::{PresentationState, Refresh},
         seat::WaylandFocus,
-        selection::{data_device::DataDeviceState, wlr_data_control::DataControlState},
+        selection::{
+            data_device::DataDeviceState, primary_selection::PrimarySelectionState,
+            wlr_data_control::DataControlState,
+        },
         session_lock::SessionLockManagerState,
         shell::{
             wlr_layer::{
@@ -98,6 +101,7 @@ pub struct SwipeGestureState {
 #[derive(Default, Debug)]
 pub struct NeonClientData {
     pub compositor_state: CompositorClientState,
+    pub is_internal_dnd_bridge: bool,
 }
 
 impl ClientData for NeonClientData {
@@ -185,12 +189,15 @@ pub struct NeonState {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
     pub data_control_state: DataControlState,
     pub popups: PopupManager,
 
     // XWayland state
     pub xwm: Option<X11Wm>,
     pub xwayland_display: Option<u32>,
+    pub xdnd_bridge_surface: Option<WlSurface>,
+    pub xdnd_bridge: Option<crate::wayland::xdnd::SharedXdndBridge>,
 
     // Multi-monitor output management
     pub output_manager: OutputManager,
@@ -225,6 +232,8 @@ pub struct NeonState {
     pub outgoing_workspace_windows: Vec<OutgoingWorkspaceWindow>,
     /// Window whose macOS SSD traffic-light button cluster is currently hovered by the pointer.
     pub hovered_titlebar_window: Option<WindowId>,
+    /// Specific SSD titlebar button currently hovered (`0` = none, `1` = Close, `2` = Min, `3` = Max).
+    pub hovered_titlebar_button: u8,
     /// Flag indicating fresh input/state changes that warrant an immediate VBlank-synced frame.
     pub needs_redraw: bool,
     /// NEON DE window manager & dynamic workspace manager.
@@ -273,6 +282,8 @@ pub struct NeonState {
     pub pending_island_toggle: bool,
     /// Signals `neon-shell` to open or close NEON Spotlight Search (`Alt+Space` / `Super+S`).
     pub pending_spotlight_toggle: bool,
+    /// Active Wayland Drag-and-Drop source (`wl_data_device.start_drag`), if any.
+    pub active_dnd_source: Option<WlDataSource>,
     /// Active Wayland Drag-and-Drop icon surface (`wl_data_device.start_drag`), if any.
     pub dnd_icon: Option<WlSurface>,
     /// Signals `neon-shell` when a desktop Drag-and-Drop session begins or ends.
@@ -322,7 +333,12 @@ impl NeonState {
         let dmabuf_state = DmabufState::new();
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
-        let data_control_state = DataControlState::new::<Self, _>(&display_handle, None, |_| true);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
+        let data_control_state = DataControlState::new::<Self, _>(
+            &display_handle,
+            Some(&primary_selection_state),
+            |_| true,
+        );
         crate::wayland::screencopy::register_screencopy_global(&display_handle);
 
         let mut seat_state = SeatState::new();
@@ -357,10 +373,13 @@ impl NeonState {
             output_manager_state,
             seat_state,
             data_device_state,
+            primary_selection_state,
             data_control_state,
             popups: PopupManager::default(),
             xwm: None,
             xwayland_display: None,
+            xdnd_bridge_surface: None,
+            xdnd_bridge: None,
             output_manager: OutputManager::new(),
             output_handles: HashMap::new(),
             space: Space::default(),
@@ -377,6 +396,7 @@ impl NeonState {
             closing_windows: HashMap::new(),
             outgoing_workspace_windows: Vec::new(),
             hovered_titlebar_window: None,
+            hovered_titlebar_button: 0,
             needs_redraw: true,
             wm: WindowManager::new(WorkspacePolicy::default()),
             scene: SceneGraph::new(),
@@ -405,6 +425,7 @@ impl NeonState {
             pending_clipboard_toggle: false,
             pending_island_toggle: false,
             pending_spotlight_toggle: false,
+            active_dnd_source: None,
             dnd_icon: None,
             pending_drag_state: None,
             pending_context_menu: None,
@@ -704,6 +725,11 @@ impl NeonState {
                         focused: is_focused,
                         light_theme: self.config.appearance.theme == ThemeMode::NeonLight,
                         hover_controls: self.hovered_titlebar_window == Some(id),
+                        hovered_button: if self.hovered_titlebar_window == Some(id) {
+                            self.hovered_titlebar_button
+                        } else {
+                            0
+                        },
                         buttons_right,
                     })
                 } else {
@@ -799,6 +825,7 @@ impl NeonState {
                         focused: out.was_focused,
                         light_theme,
                         hover_controls: false,
+                        hovered_button: 0,
                         buttons_right,
                     })
                 } else {
@@ -1877,33 +1904,20 @@ impl NeonState {
         self.needs_redraw = true;
     }
 
-    /// Requests graceful closure of a window with a smooth Hyprland/M3 popout close animation.
+    /// Requests graceful closure of a window.
+    ///
+    /// Sends the native close request immediately so the compositor plays the single
+    /// `ClosingGhost` close animation once the surface actually unmaps or is destroyed
+    /// (avoiding double-close snapbacks on clients like Flutter/GTK/XWayland apps that
+    /// take longer than a pre-close delay to tear down).
     pub fn close_window_by_id(&mut self, id: WindowId) -> bool {
-        let Some(window) = self.find_window_by_id(id) else {
+        let Some(_window) = self.find_window_by_id(id) else {
             return false;
         };
-        if self.closing_windows.contains_key(&id) {
-            return true;
-        }
+        self.closing_windows.remove(&id);
         self.pending_geometry_anims.remove(&id);
-        // If the window is not currently mapped on the active workspace (e.g. minimized or on
-        // another workspace), close it immediately without waiting for a hidden animation.
-        let is_visible = self.space.element_location(&window).is_some()
-            && !self.minimizing_windows.contains_key(&id);
-        if !is_visible || self.backend_name == "headless" {
-            self.needs_redraw = true;
-            return self.send_native_close(id);
-        }
-        let (dx, dy) = self.close_swoop_delta_for(id);
-        let now = self.now_duration();
-        let dur = self.effects.animate_window_close_toward(id, dx, dy, now);
         self.needs_redraw = true;
-        if dur.is_zero() {
-            self.send_native_close(id)
-        } else {
-            self.closing_windows.insert(id, (now + dur, false));
-            true
-        }
+        self.send_native_close(id)
     }
 
     /// Requests graceful closure of the currently focused toplevel window.
@@ -3287,6 +3301,7 @@ impl NeonState {
         });
         info!(path = %dest.display(), ?region, "Queued native NEON DE screenshot");
         self.pending_screenshot = Some((dest.clone(), region));
+        self.needs_redraw = true;
         dest
     }
 
@@ -3396,6 +3411,7 @@ impl NeonState {
             self.closing_windows.remove(&id);
             if self.hovered_titlebar_window == Some(id) {
                 self.hovered_titlebar_window = None;
+                self.hovered_titlebar_button = 0;
             }
             if self.drag_snap.dragged_window == Some(id) {
                 self.drag_snap.clear();

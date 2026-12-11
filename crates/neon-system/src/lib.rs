@@ -14,6 +14,7 @@ pub mod audio;
 pub mod bluetooth;
 pub mod clipboard;
 pub mod datetime;
+pub mod eq;
 pub mod media;
 pub mod network;
 pub mod notifications;
@@ -78,6 +79,8 @@ pub enum SystemAction {
     InvokePowerAction(String),
     LogOut,
     SendTestNotification { bus_name: String },
+    ApplyEqLive(eq::EqProfile),
+    ApplyEqTopology(eq::EqProfile),
 }
 
 /// Queries a full synchronous snapshot across all Linux desktop subsystems.
@@ -158,6 +161,9 @@ pub fn execute_system_action(action: &SystemAction) -> Result<(), String> {
             4500,
         )
         .map(|_| ()),
+        SystemAction::ApplyEqLive(profile) | SystemAction::ApplyEqTopology(profile) => {
+            eq::apply_eq_profile(profile, true)
+        }
     }
 }
 
@@ -200,17 +206,25 @@ pub fn start_system_monitor(
                         let mut latest_vol: Option<f32> = None;
                         let mut latest_mic_vol: Option<f32> = None;
                         let mut latest_brightness: Option<u32> = None;
+                        let mut latest_eq_live: Option<eq::EqProfile> = None;
                         while let Ok(next) = action_rx.try_recv() {
                             match next {
                                 SystemAction::SetSinkVolume(v) => latest_vol = Some(v),
                                 SystemAction::SetSourceVolume(v) => latest_mic_vol = Some(v),
                                 SystemAction::SetBrightness(b) => latest_brightness = Some(b),
+                                SystemAction::ApplyEqLive(eqp) => latest_eq_live = Some(eqp),
                                 other => {
+                                    latest_eq_live = None;
                                     if let Err(err) = execute_system_action(&other) {
                                         warn!(?other, %err, "Queued system action failed");
                                     }
                                 }
                             }
+                        }
+                        if let Some(ref eqp) = latest_eq_live
+                            && let Err(err) = eq::apply_eq_profile(eqp, true)
+                        {
+                            warn!(%err, "Coalesced Parametric EQ update failed");
                         }
                         if let Some(v) = latest_vol
                             && let Err(err) = audio::set_sink_volume(v)

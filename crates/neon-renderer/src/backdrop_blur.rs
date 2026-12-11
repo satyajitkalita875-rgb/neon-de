@@ -47,6 +47,7 @@ pub struct BlurTargets {
     cached_out_size: Option<Size<i32, Physical>>,
     cached_heavy: Option<bool>,
     cached_strength_q: Option<u32>,
+    damage_tracker: Option<(Size<i32, Physical>, u64, OutputDamageTracker)>,
 }
 
 impl BlurTargets {
@@ -151,17 +152,42 @@ impl BlurTargets {
         // FBO row `v = 0.0` and screen bottom (`y = H`) to `v = 1.0`, matching `GlesTexture`
         // (`y_inverted = false`) identically across bare-metal DRM (`Transform::Normal`),
         // nested Winit (`Transform::Flipped180`), and rotated outputs!
-        {
-            let (_, full_tex) = self.full.as_mut()?;
-            let mut tracker = OutputDamageTracker::new(
+        let scale_f = output.current_scale().fractional_scale();
+        let scale_bits = scale_f.to_bits();
+        let tracker_valid = self
+            .damage_tracker
+            .as_ref()
+            .is_some_and(|(sz, sc, _)| *sz == out_phys && *sc == scale_bits);
+        let has_valid_pong = tracker_valid
+            && self.full.is_some()
+            && self.pong.is_some()
+            && self.cached_at.is_some()
+            && self.cached_out_size == Some(out_phys);
+        let can_reuse_cached = has_valid_pong
+            && self.cached_heavy == Some(heavy)
+            && self.cached_strength_q == Some(strength_q);
+        let age = usize::from(has_valid_pong);
+        if !tracker_valid {
+            self.damage_tracker = Some((
                 out_phys,
-                output.current_scale().fractional_scale(),
-                Transform::Normal,
-            );
+                scale_bits,
+                OutputDamageTracker::new(out_phys, scale_f, Transform::Normal),
+            ));
+        }
+        let scene_unchanged = {
+            let (_, full_tex) = self.full.as_mut()?;
+            let (_, _, ref mut tracker) = *self.damage_tracker.as_mut()?;
             let mut target = renderer.bind(full_tex).ok()?;
-            tracker
-                .render_output(renderer, &mut target, 0, scene_below, FALLBACK_CLEAR_COLOR)
+            let res = tracker
+                .render_output(renderer, &mut target, age, scene_below, FALLBACK_CLEAR_COLOR)
                 .ok()?;
+            can_reuse_cached && res.damage.is_none()
+        };
+        if scene_unchanged {
+            self.cached_at = Some(Instant::now());
+            if let Some((_, ref pong_tex)) = self.pong {
+                return Some((pong_tex.clone(), out_phys, self.commit, blend_alpha));
+            }
         }
 
         let full_tex = self.full.as_ref()?.1.clone();

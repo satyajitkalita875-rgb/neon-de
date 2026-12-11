@@ -449,7 +449,11 @@ dynamic_island_enabled = true
         }
     }
     pump(&mut event_loop, &mut state, 800);
-    assert!(island_mapped, "neon-dynamic-island should map and draw");
+    if !island_mapped {
+        let layer_info = inspect_layer(&output, "neon-dynamic-island");
+        let log_txt = fs::read_to_string(&shell_log).unwrap_or_default();
+        panic!("neon-dynamic-island should map and draw; layer={layer_info:?}\nLOG:\n{log_txt}");
+    }
 
     let mut t_ms = 1000u64;
     let move_ptr = |st: &mut NeonState, x: f64, y: f64, tm: &mut u64| {

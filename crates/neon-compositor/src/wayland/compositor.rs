@@ -98,6 +98,21 @@ impl CompositorHandler for NeonState {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
+        {
+            use smithay::reexports::wayland_server::Resource as _;
+            if self
+                .display_handle
+                .get_client(surface.id())
+                .ok()
+                .and_then(|c| {
+                    c.get_data::<crate::state::NeonClientData>()
+                        .map(|d| d.is_internal_dnd_bridge)
+                })
+                .unwrap_or(false)
+            {
+                self.xdnd_bridge_surface = Some(surface.clone());
+            }
+        }
         let scale = self
             .primary_output
             .as_ref()

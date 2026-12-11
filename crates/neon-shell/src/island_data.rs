@@ -35,11 +35,12 @@ pub enum NotchModule {
     Battery,
     Awake,
     Hud,
+    Eq,
     Store,
 }
 
 impl NotchModule {
-    /// All 12 user-selectable modules (excluding the `Store` drawer itself).
+    /// All 13 user-selectable modules (excluding the `Store` drawer itself).
     pub const ALL_MODULES: &'static [NotchModule] = &[
         Self::Home,
         Self::Media,
@@ -53,6 +54,7 @@ impl NotchModule {
         Self::Battery,
         Self::Awake,
         Self::Hud,
+        Self::Eq,
     ];
 
     pub const fn stack_name(self) -> &'static str {
@@ -69,6 +71,7 @@ impl NotchModule {
             Self::Battery => "battery",
             Self::Awake => "awake",
             Self::Hud => "hud",
+            Self::Eq => "eq",
             Self::Store => "store",
         }
     }
@@ -87,6 +90,7 @@ impl NotchModule {
             Self::Battery => "Battery",
             Self::Awake => "Keep Awake",
             Self::Hud => "Audio & Display",
+            Self::Eq => "Parametric EQ",
             Self::Store => "All Modules",
         }
     }
@@ -105,6 +109,7 @@ impl NotchModule {
             Self::Battery => "Power & Bluetooth",
             Self::Awake => "Prevent system sleep",
             Self::Hud => "Volume & brightness",
+            Self::Eq => "6-band PipeWire DSP",
             Self::Store => "Pin modules & style",
         }
     }

@@ -86,6 +86,7 @@ impl XdgShellHandler for NeonState {
             self.closing_windows.remove(&id);
             if self.hovered_titlebar_window == Some(id) {
                 self.hovered_titlebar_window = None;
+                self.hovered_titlebar_button = 0;
             }
             let closed_ws = self.wm.get(id).map(|w| w.workspace_id);
             self.wm.remove_window(id);

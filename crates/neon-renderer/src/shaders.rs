@@ -166,8 +166,9 @@ void main() {
 }
 "#;
 
-/// Authentic macOS Sequoia server-side window titlebar shader with crisp SDF traffic-light
-/// Close (#FF5F57), Minimize (#FEBC2E), and Maximize (#28C840) buttons + hover glyphs (×, −, +).
+/// Server-side window titlebar shader: renders Left macOS traffic-light dots (#FF5F57, #FEBC2E,
+/// #28C840) when `u_buttons_right == 0`, and Right standard circular Linux/Electron controls (−, □, ×)
+/// when `u_buttons_right == 1`.
 pub const MACOS_TITLEBAR_FRAGMENT_SHADER: &str = r#"
 precision mediump float;
 
@@ -179,6 +180,7 @@ uniform float u_corner_radius;
 uniform float u_focused;
 uniform float u_light_theme;
 uniform float u_hover_controls;
+uniform float u_hover_button;
 uniform float u_buttons_right;
 uniform float u_opacity;
 
@@ -199,6 +201,11 @@ float sd_segment(vec2 p, vec2 a, vec2 b) {
     return length(pa - ba * h);
 }
 
+float sd_box(vec2 p, vec2 b) {
+    vec2 d = abs(p) - b;
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+}
+
 void main() {
     vec2 pos = v_coords * size;
     float box_d = rounded_top_sdf(pos, size, u_corner_radius);
@@ -208,10 +215,10 @@ void main() {
         return;
     }
 
-    // macOS dark vs light titlebar surface gradient
+    // Subtle dark/light headerbar gradient
     float t = clamp(pos.y / max(size.y, 1.0), 0.0, 1.0);
-    vec3 dark_top = mix(vec3(0.145, 0.149, 0.173), vec3(0.180, 0.184, 0.212), u_focused);
-    vec3 dark_bot = mix(vec3(0.125, 0.129, 0.153), vec3(0.155, 0.159, 0.186), u_focused);
+    vec3 dark_top = mix(vec3(0.118, 0.122, 0.145), vec3(0.145, 0.153, 0.180), u_focused);
+    vec3 dark_bot = mix(vec3(0.102, 0.106, 0.129), vec3(0.125, 0.133, 0.157), u_focused);
     vec3 light_top = mix(vec3(0.910, 0.914, 0.925), vec3(0.955, 0.958, 0.968), u_focused);
     vec3 light_bot = mix(vec3(0.875, 0.879, 0.892), vec3(0.922, 0.926, 0.938), u_focused);
 
@@ -220,72 +227,130 @@ void main() {
     // Subtle 1px bottom hairline divider
     if (pos.y > size.y - 1.1) {
         vec3 sep = mix(vec3(1.0, 1.0, 1.0), vec3(0.0, 0.0, 0.0), u_light_theme);
-        bg = mix(bg, sep, 0.10);
+        bg = mix(bg, sep, 0.09);
     }
 
-    // Traffic-light controls placed on left (macOS: Close, Min, Max) or right (Standard: Min, Max, Close).
     float cy = size.y * 0.5;
-    float btn_r = 6.0;
     vec2 c_close = vec2(mix(16.0, size.x - 16.0, u_buttons_right), cy);
     vec2 c_min   = vec2(mix(36.0, size.x - 56.0, u_buttons_right), cy);
     vec2 c_max   = vec2(mix(56.0, size.x - 36.0, u_buttons_right), cy);
-
-    float show_color = max(u_focused, u_hover_controls);
-    vec3 inactive_dot = mix(vec3(0.36, 0.37, 0.41), vec3(0.76, 0.77, 0.79), u_light_theme);
-    vec3 col_close = mix(inactive_dot, vec3(1.000, 0.373, 0.341), show_color); // #FF5F57
-    vec3 col_min   = mix(inactive_dot, vec3(0.996, 0.737, 0.180), show_color); // #FEBC2E
-    vec3 col_max   = mix(inactive_dot, vec3(0.157, 0.784, 0.251), show_color); // #28C840
-
     vec3 rgb = bg;
 
-    // 1. Close button (red) + × glyph on hover
-    float d_close = length(pos - c_close) - btn_r;
-    float m_close = 1.0 - smoothstep(-0.55, 0.55, d_close);
-    if (m_close > 0.001) {
-        vec3 bcol = col_close;
-        float rim = smoothstep(-1.05, -0.20, d_close);
-        bcol *= (1.0 - rim * 0.14);
-        if (u_hover_controls > 0.5) {
+    if (u_buttons_right > 0.5) {
+        // Standard desktop style (Alacritty / Electron / Chrome): crisp −, □, × controls
+        float btn_r = 7.8;
+        float hov_close = 1.0 - step(0.25, abs(u_hover_button - 1.0));
+        float hov_min   = 1.0 - step(0.25, abs(u_hover_button - 2.0));
+        float hov_max   = 1.0 - step(0.25, abs(u_hover_button - 3.0));
+
+        vec3 rest_well_dark = mix(vec3(0.18, 0.19, 0.23), vec3(0.23, 0.24, 0.28), u_focused);
+        vec3 rest_well_light = mix(vec3(0.84, 0.85, 0.88), vec3(0.88, 0.89, 0.92), u_focused);
+        vec3 rest_well = mix(rest_well_dark, rest_well_light, u_light_theme);
+
+        vec3 hov_well_neutral = mix(vec3(0.32, 0.34, 0.39), vec3(0.78, 0.80, 0.85), u_light_theme);
+        vec3 hov_well_close = vec3(0.855, 0.247, 0.247);
+
+        vec3 glyph_rest = mix(
+            mix(vec3(0.60, 0.62, 0.67), vec3(0.91, 0.92, 0.95), u_focused),
+            mix(vec3(0.45, 0.47, 0.52), vec3(0.16, 0.18, 0.22), u_focused),
+            u_light_theme
+        );
+        vec3 glyph_hov_neutral = mix(vec3(1.0), vec3(0.08, 0.09, 0.12), u_light_theme);
+
+        // 1. Close button (×)
+        float m_close = 1.0 - smoothstep(-0.55, 0.55, length(pos - c_close) - btn_r);
+        if (m_close > 0.001) {
+            vec3 bcol = mix(rest_well, hov_well_close, hov_close);
+            vec3 gcol = mix(glyph_rest, vec3(1.0), hov_close);
             vec2 lp = pos - c_close;
             float g1 = sd_segment(lp, vec2(-2.6, -2.6), vec2(2.6, 2.6)) - 0.62;
             float g2 = sd_segment(lp, vec2(-2.6,  2.6), vec2(2.6, -2.6)) - 0.62;
             float gm = 1.0 - smoothstep(-0.50, 0.50, min(g1, g2));
-            bcol = mix(bcol, vec3(0.30, 0.03, 0.03), gm * 0.85);
+            bcol = mix(bcol, gcol, gm);
+            rgb = mix(rgb, bcol, m_close);
         }
-        rgb = mix(rgb, bcol, m_close);
-    }
 
-    // 2. Minimize button (yellow) + − glyph on hover
-    float d_min = length(pos - c_min) - btn_r;
-    float m_min = 1.0 - smoothstep(-0.55, 0.55, d_min);
-    if (m_min > 0.001) {
-        vec3 bcol = col_min;
-        float rim = smoothstep(-1.05, -0.20, d_min);
-        bcol *= (1.0 - rim * 0.14);
-        if (u_hover_controls > 0.5) {
+        // 2. Minimize button (−)
+        float m_min = 1.0 - smoothstep(-0.55, 0.55, length(pos - c_min) - btn_r);
+        if (m_min > 0.001) {
+            vec3 bcol = mix(rest_well, hov_well_neutral, hov_min);
+            vec3 gcol = mix(glyph_rest, glyph_hov_neutral, hov_min);
             vec2 lp = pos - c_min;
-            float g = sd_segment(lp, vec2(-3.0, 0.0), vec2(3.0, 0.0)) - 0.64;
+            float g = sd_segment(lp, vec2(-3.0, 0.0), vec2(3.0, 0.0)) - 0.62;
             float gm = 1.0 - smoothstep(-0.50, 0.50, g);
-            bcol = mix(bcol, vec3(0.38, 0.22, 0.01), gm * 0.85);
+            bcol = mix(bcol, gcol, gm);
+            rgb = mix(rgb, bcol, m_min);
         }
-        rgb = mix(rgb, bcol, m_min);
-    }
 
-    // 3. Maximize button (green) + + glyph on hover
-    float d_max = length(pos - c_max) - btn_r;
-    float m_max = 1.0 - smoothstep(-0.55, 0.55, d_max);
-    if (m_max > 0.001) {
-        vec3 bcol = col_max;
-        float rim = smoothstep(-1.05, -0.20, d_max);
-        bcol *= (1.0 - rim * 0.14);
-        if (u_hover_controls > 0.5) {
+        // 3. Maximize button (□ outline)
+        float m_max = 1.0 - smoothstep(-0.55, 0.55, length(pos - c_max) - btn_r);
+        if (m_max > 0.001) {
+            vec3 bcol = mix(rest_well, hov_well_neutral, hov_max);
+            vec3 gcol = mix(glyph_rest, glyph_hov_neutral, hov_max);
             vec2 lp = pos - c_max;
-            float g1 = sd_segment(lp, vec2(-2.9, 0.0), vec2(2.9, 0.0)) - 0.62;
-            float g2 = sd_segment(lp, vec2(0.0, -2.9), vec2(0.0, 2.9)) - 0.62;
-            float gm = 1.0 - smoothstep(-0.50, 0.50, min(g1, g2));
-            bcol = mix(bcol, vec3(0.03, 0.28, 0.06), gm * 0.85);
+            float g = abs(sd_box(lp, vec2(2.9, 2.9))) - 0.58;
+            float gm = 1.0 - smoothstep(-0.50, 0.50, g);
+            bcol = mix(bcol, gcol, gm);
+            rgb = mix(rgb, bcol, m_max);
         }
-        rgb = mix(rgb, bcol, m_max);
+    } else {
+        // Left macOS traffic-light dots
+        float btn_r = 6.0;
+        float show_color = max(u_focused, u_hover_controls);
+        vec3 inactive_dot = mix(vec3(0.36, 0.37, 0.41), vec3(0.76, 0.77, 0.79), u_light_theme);
+        vec3 col_close = mix(inactive_dot, vec3(1.000, 0.373, 0.341), show_color); // #FF5F57
+        vec3 col_min   = mix(inactive_dot, vec3(0.996, 0.737, 0.180), show_color); // #FEBC2E
+        vec3 col_max   = mix(inactive_dot, vec3(0.157, 0.784, 0.251), show_color); // #28C840
+
+        // 1. Close button (red) + × glyph on hover
+        float d_close = length(pos - c_close) - btn_r;
+        float m_close = 1.0 - smoothstep(-0.55, 0.55, d_close);
+        if (m_close > 0.001) {
+            vec3 bcol = col_close;
+            float rim = smoothstep(-1.05, -0.20, d_close);
+            bcol *= (1.0 - rim * 0.14);
+            if (u_hover_controls > 0.5) {
+                vec2 lp = pos - c_close;
+                float g1 = sd_segment(lp, vec2(-2.6, -2.6), vec2(2.6, 2.6)) - 0.62;
+                float g2 = sd_segment(lp, vec2(-2.6,  2.6), vec2(2.6, -2.6)) - 0.62;
+                float gm = 1.0 - smoothstep(-0.50, 0.50, min(g1, g2));
+                bcol = mix(bcol, vec3(0.30, 0.03, 0.03), gm * 0.85);
+            }
+            rgb = mix(rgb, bcol, m_close);
+        }
+
+        // 2. Minimize button (yellow) + − glyph on hover
+        float d_min = length(pos - c_min) - btn_r;
+        float m_min = 1.0 - smoothstep(-0.55, 0.55, d_min);
+        if (m_min > 0.001) {
+            vec3 bcol = col_min;
+            float rim = smoothstep(-1.05, -0.20, d_min);
+            bcol *= (1.0 - rim * 0.14);
+            if (u_hover_controls > 0.5) {
+                vec2 lp = pos - c_min;
+                float g = sd_segment(lp, vec2(-3.0, 0.0), vec2(3.0, 0.0)) - 0.64;
+                float gm = 1.0 - smoothstep(-0.50, 0.50, g);
+                bcol = mix(bcol, vec3(0.38, 0.22, 0.01), gm * 0.85);
+            }
+            rgb = mix(rgb, bcol, m_min);
+        }
+
+        // 3. Maximize button (green) + + glyph on hover
+        float d_max = length(pos - c_max) - btn_r;
+        float m_max = 1.0 - smoothstep(-0.55, 0.55, d_max);
+        if (m_max > 0.001) {
+            vec3 bcol = col_max;
+            float rim = smoothstep(-1.05, -0.20, d_max);
+            bcol *= (1.0 - rim * 0.14);
+            if (u_hover_controls > 0.5) {
+                vec2 lp = pos - c_max;
+                float g1 = sd_segment(lp, vec2(-2.9, 0.0), vec2(2.9, 0.0)) - 0.62;
+                float g2 = sd_segment(lp, vec2(0.0, -2.9), vec2(0.0, 2.9)) - 0.62;
+                float gm = 1.0 - smoothstep(-0.50, 0.50, min(g1, g2));
+                bcol = mix(bcol, vec3(0.03, 0.28, 0.06), gm * 0.85);
+            }
+            rgb = mix(rgb, bcol, m_max);
+        }
     }
 
     float a = mask * u_opacity * alpha;
@@ -702,6 +767,7 @@ impl NeonShaders {
                 UniformName::new("u_focused", UniformType::_1f),
                 UniformName::new("u_light_theme", UniformType::_1f),
                 UniformName::new("u_hover_controls", UniformType::_1f),
+                UniformName::new("u_hover_button", UniformType::_1f),
                 UniformName::new("u_buttons_right", UniformType::_1f),
                 UniformName::new("u_opacity", UniformType::_1f),
             ],

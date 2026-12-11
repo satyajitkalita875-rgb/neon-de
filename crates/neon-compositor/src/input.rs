@@ -510,19 +510,26 @@ fn apply_pointer_motion_at(
     state.pointer_location = pos;
     state.needs_redraw = true;
 
-    // Update hover highlight for macOS SSD traffic-light controls (×, −, + glyphs on hover).
-    let hovered_tb = if !state.is_locked() && state.upper_layer_surface_under(pos).is_none() {
-        state.ssd_titlebar_hit_test(pos).and_then(|(id, _, hit)| {
-            matches!(
-                hit,
-                TitlebarHit::Close | TitlebarHit::Minimize | TitlebarHit::Maximize
-            )
-            .then_some(id)
-        })
-    } else {
-        None
-    };
-    state.hovered_titlebar_window = hovered_tb;
+    // Update hover highlight for SSD titlebar controls (Close=1, Minimize=2, Maximize=3).
+    let (hovered_tb, hovered_btn) =
+        if !state.is_locked() && state.upper_layer_surface_under(pos).is_none() {
+            state
+                .ssd_titlebar_hit_test(pos)
+                .and_then(|(id, _, hit)| match hit {
+                    TitlebarHit::Close => Some((Some(id), 1u8)),
+                    TitlebarHit::Minimize => Some((Some(id), 2u8)),
+                    TitlebarHit::Maximize => Some((Some(id), 3u8)),
+                    TitlebarHit::Drag => None,
+                })
+                .unwrap_or((None, 0))
+        } else {
+            (None, 0)
+        };
+    if state.hovered_titlebar_window != hovered_tb || state.hovered_titlebar_button != hovered_btn {
+        state.hovered_titlebar_window = hovered_tb;
+        state.hovered_titlebar_button = hovered_btn;
+        state.needs_redraw = true;
+    }
 
     // Show crisp resize cursor when hovering an interactive gap/divider between tiled windows.
     let pointer_grabbed = state
@@ -568,7 +575,7 @@ fn apply_pointer_motion_at(
     }
 
     let serial = SERIAL_COUNTER.next_serial();
-    let under = if state.is_locked() {
+    let mut under = if state.is_locked() {
         state
             .lock_state
             .primary_surface()
@@ -577,6 +584,25 @@ fn apply_pointer_motion_at(
     } else {
         state.surface_under(pos)
     };
+
+    let mut routed_to_xdnd = false;
+    if state.active_dnd_source.is_some()
+        && !state.is_locked()
+        && state.seat.get_pointer().is_some_and(|p| p.is_grabbed())
+    {
+        if state.upper_layer_surface_under(pos).is_none()
+            && let Some((window, loc)) = state.window_under(pos)
+            && let Some(x11) = window.x11_surface()
+            && let Some(bridge) = state.xdnd_bridge.clone()
+            && let Some(ref bridge_surf) = state.xdnd_bridge_surface
+            && bridge.borrow_mut().on_drag_motion(x11.window_id(), pos, time)
+        {
+            under = Some((bridge_surf.clone().into(), loc.to_f64()));
+            routed_to_xdnd = true;
+        } else if let Some(ref bridge) = state.xdnd_bridge {
+            bridge.borrow_mut().on_drag_leave();
+        }
+    }
 
     // Optional FocusFollowsMouse policy (ClickToFocus remains default; disabled while locked).
     // Never pull focus off a visible transient/modal child dialog (e.g. DaVinci Resolve's
@@ -602,6 +628,13 @@ fn apply_pointer_motion_at(
             },
         );
         pointer.frame(state);
+    }
+
+    if routed_to_xdnd {
+        let _ = state.display_handle.flush_clients();
+        if let Some(ref bridge) = state.xdnd_bridge {
+            bridge.borrow_mut().pump_wayland();
+        }
     }
 }
 
@@ -1167,41 +1200,173 @@ fn handle_pointer_button_raw(
     pointer.frame(state);
 }
 
+/// Per-axis payload derived from a backend scroll event before building [`AxisFrame`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointerAxisAction {
+    pub value: Option<f64>,
+    pub v120: Option<i32>,
+    pub stop: bool,
+    pub relative_direction: smithay::backend::input::AxisRelativeDirection,
+}
+
+/// Converts a backend pointer axis event into explicit horizontal/vertical actions.
+///
+/// Preserves the distinction between `None` (axis absent from this packet) and
+/// `Some(0.0)` (finger lifted on an active `AxisSource::Finger` axis) so a pure
+/// vertical or horizontal touchpad scroll never emits spurious `axis_stop` events
+/// on the orthogonal axis.
+pub fn compute_pointer_axis_actions<B: InputBackend>(
+    event: &B::PointerAxisEvent,
+) -> (Option<PointerAxisAction>, Option<PointerAxisAction>) {
+    let source = event.source();
+    let per_axis = |axis: Axis| {
+        let discrete = event.amount_v120(axis);
+        let amount = event
+            .amount(axis)
+            .or_else(|| discrete.map(|v| v * 15.0 / 120.0));
+        match amount {
+            Some(val) if val != 0.0 => Some(PointerAxisAction {
+                value: Some(val),
+                v120: discrete.map(|d| d as i32),
+                stop: false,
+                relative_direction: event.relative_direction(axis),
+            }),
+            Some(_) if source == AxisSource::Finger => Some(PointerAxisAction {
+                value: None,
+                v120: None,
+                stop: true,
+                relative_direction: event.relative_direction(axis),
+            }),
+            _ => None,
+        }
+    };
+    (per_axis(Axis::Horizontal), per_axis(Axis::Vertical))
+}
+
 fn handle_pointer_axis<B: InputBackend>(state: &mut NeonState, event: B::PointerAxisEvent) {
     let source = event.source();
-
-    let horizontal_amount = event
-        .amount(Axis::Horizontal)
-        .unwrap_or_else(|| event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.0);
-    let vertical_amount = event
-        .amount(Axis::Vertical)
-        .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.0);
-
-    let horizontal_amount_discrete = event.amount_v120(Axis::Horizontal);
-    let vertical_amount_discrete = event.amount_v120(Axis::Vertical);
-
-    let mut frame = AxisFrame::new(event.time_msec()).source(source);
-    if horizontal_amount != 0.0 {
-        frame = frame.value(Axis::Horizontal, horizontal_amount);
-        if let Some(discrete) = horizontal_amount_discrete {
-            frame = frame.v120(Axis::Horizontal, discrete as i32);
-        }
-    } else if source == AxisSource::Finger {
-        frame = frame.stop(Axis::Horizontal);
+    let (horiz, vert) = compute_pointer_axis_actions::<B>(&event);
+    if horiz.is_none() && vert.is_none() {
+        return;
     }
 
-    if vertical_amount != 0.0 {
-        frame = frame.value(Axis::Vertical, vertical_amount);
-        if let Some(discrete) = vertical_amount_discrete {
-            frame = frame.v120(Axis::Vertical, discrete as i32);
+    let mut frame = AxisFrame::new(event.time_msec()).source(source);
+    for (axis, action) in [(Axis::Horizontal, horiz), (Axis::Vertical, vert)] {
+        let Some(action) = action else {
+            continue;
+        };
+        if let Some(val) = action.value {
+            frame = frame
+                .value(axis, val)
+                .relative_direction(axis, action.relative_direction);
+            if let Some(discrete) = action.v120 {
+                frame = frame.v120(axis, discrete);
+            }
+        } else if action.stop {
+            frame = frame.stop(axis);
         }
-    } else if source == AxisSource::Finger {
-        frame = frame.stop(Axis::Vertical);
     }
 
     if let Some(pointer) = state.seat.get_pointer() {
         pointer.axis(state, frame);
         pointer.frame(state);
+    }
+}
+
+/// Applies configured NEON DE pointer and touchpad settings to a newly attached libinput device.
+pub fn apply_libinput_device_config(
+    device: &mut smithay::reexports::input::Device,
+    cfg: &neon_config::InputConfigData,
+) {
+    use smithay::reexports::input::{
+        AccelProfile as LibinputAccelProfile, ClickMethod as LibinputClickMethod,
+        DeviceCapability, ScrollMethod as LibinputScrollMethod, SendEventsMode,
+    };
+
+    if !device.has_capability(DeviceCapability::Pointer) {
+        return;
+    }
+
+    let is_touchpad = device.config_tap_finger_count() > 0
+        || device
+            .config_scroll_methods()
+            .contains(&LibinputScrollMethod::TwoFinger);
+
+    if is_touchpad {
+        let send_mode = if cfg.touchpad_enabled {
+            SendEventsMode::ENABLED
+        } else {
+            SendEventsMode::DISABLED
+        };
+        if cfg.touchpad_enabled
+            || device
+                .config_send_events_modes()
+                .contains(SendEventsMode::DISABLED)
+        {
+            let _ = device.config_send_events_set_mode(send_mode);
+        }
+
+        if device.config_tap_finger_count() > 0 {
+            let _ = device.config_tap_set_enabled(cfg.tap_to_click);
+        }
+
+        if device.config_dwt_is_available() {
+            let _ = device.config_dwt_set_enabled(cfg.disable_while_typing);
+        }
+
+        let scroll_methods = device.config_scroll_methods();
+        let desired_scroll = if cfg.two_finger_scroll
+            && scroll_methods.contains(&LibinputScrollMethod::TwoFinger)
+        {
+            Some(LibinputScrollMethod::TwoFinger)
+        } else if !cfg.two_finger_scroll && scroll_methods.contains(&LibinputScrollMethod::Edge) {
+            Some(LibinputScrollMethod::Edge)
+        } else if !cfg.two_finger_scroll && scroll_methods.contains(&LibinputScrollMethod::NoScroll)
+        {
+            Some(LibinputScrollMethod::NoScroll)
+        } else {
+            None
+        };
+        if let Some(method) = desired_scroll {
+            let _ = device.config_scroll_set_method(method);
+        }
+
+        let click_methods = device.config_click_methods();
+        let desired_click = match cfg.click_method {
+            neon_config::TouchpadClickMethod::Clickfinger => LibinputClickMethod::Clickfinger,
+            neon_config::TouchpadClickMethod::ButtonAreas => LibinputClickMethod::ButtonAreas,
+        };
+        if click_methods.contains(&desired_click) {
+            let _ = device.config_click_set_method(desired_click);
+        }
+    } else if device.config_accel_is_available() {
+        let desired_profile = if !cfg.mouse_accel_enabled
+            || cfg.mouse_accel_profile == neon_config::AccelProfile::Flat
+        {
+            LibinputAccelProfile::Flat
+        } else {
+            LibinputAccelProfile::Adaptive
+        };
+        if device.config_accel_profiles().contains(&desired_profile) {
+            let _ = device.config_accel_set_profile(desired_profile);
+        }
+    }
+
+    if device.config_scroll_has_natural_scroll() {
+        let _ = device.config_scroll_set_natural_scroll_enabled(cfg.natural_scroll);
+    }
+
+    if device.config_left_handed_is_available() {
+        let _ = device.config_left_handed_set(cfg.left_handed);
+    }
+
+    if device.config_accel_is_available() {
+        let speed = if is_touchpad {
+            cfg.touchpad_speed
+        } else {
+            cfg.pointer_speed
+        };
+        let _ = device.config_accel_set_speed(speed.clamp(-1.0, 1.0));
     }
 }
 

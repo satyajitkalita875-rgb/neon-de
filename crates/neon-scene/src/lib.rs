@@ -35,16 +35,18 @@ pub enum SceneLayer {
 /// Standard logical height (in px) of NEON DE's macOS server-side window titlebar.
 pub const MACOS_TITLEBAR_HEIGHT: i32 = 28;
 
-/// Visual parameters for a macOS-style server-side titlebar with traffic-light buttons.
+/// Visual parameters for a server-side window titlebar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TitlebarStyle {
     pub height: i32,
     pub corner_radius: f32,
     pub focused: bool,
     pub light_theme: bool,
-    /// `true` when the pointer hovers over the traffic-light button cluster (reveals ×, −, + glyphs).
+    /// `true` when the pointer hovers over the titlebar button cluster.
     pub hover_controls: bool,
-    /// `false` = Left (macOS: Close, Minimize, Maximize); `true` = Right (Standard: Minimize, Maximize, Close).
+    /// Specific hovered button: `0` = none, `1` = Close, `2` = Minimize, `3` = Maximize.
+    pub hovered_button: u8,
+    /// `false` = Left (macOS traffic lights); `true` = Right (Standard: Minimize, Maximize, Close).
     pub buttons_right: bool,
 }
 

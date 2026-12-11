@@ -13,6 +13,10 @@
 use std::f64::consts::{PI, TAU};
 
 use gtk4::{cairo, gdk, prelude::*};
+use neon_system::eq::{
+    EQ_MAX_FREQ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ, EQ_MIN_GAIN_DB, EQ_MIN_Q,
+    EQ_SAMPLE_RATE, EqBand, EqProfile, band_magnitude_db,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::island_data::NotchModule;
@@ -1752,6 +1756,12 @@ const fn module_badge_gradient(module: NotchModule) -> (Rgb, Rgb, Rgb, bool) {
             Rgb::new(0.388, 0.400, 0.945), // indigo-500
             false,
         ),
+        NotchModule::Eq => (
+            Rgb::new(0.031, 0.569, 0.698), // cyan-600
+            Rgb::new(0.055, 0.647, 0.914), // sky-500
+            Rgb::new(0.388, 0.400, 0.945), // indigo-500
+            false,
+        ),
         NotchModule::Store => (
             Rgb::new(0.145, 0.388, 0.922),
             Rgb::new(0.231, 0.510, 0.965),
@@ -1762,6 +1772,7 @@ const fn module_badge_gradient(module: NotchModule) -> (Rgb, Rgb, Rgb, bool) {
 }
 
 /// Returns the signature Apple vibrant badge color for each module.
+#[allow(dead_code)]
 pub const fn module_badge_rgb(module: NotchModule) -> Rgb {
     module_badge_gradient(module).1
 }
@@ -2390,6 +2401,37 @@ fn draw_module_vector_icon_raw(
             cr.arc(cx + 0.3 * s, cy, 5.4 * s, -0.34 * PI, 0.34 * PI);
             let _ = cr.stroke();
         }
+        NotchModule::Eq => {
+            // Precision parametric EQ curve + 3 control nodes
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_join(cairo::LineJoin::Round);
+            cr.set_line_width((1.45 * s).max(1.35));
+            cr.new_sub_path();
+            cr.move_to(cx - 6.0 * s, cy + 2.2 * s);
+            cr.curve_to(
+                cx - 3.2 * s,
+                cy - 4.8 * s,
+                cx - 0.6 * s,
+                cy + 4.8 * s,
+                cx + 2.2 * s,
+                cy - 2.6 * s,
+            );
+            cr.curve_to(
+                cx + 3.8 * s,
+                cy - 5.2 * s,
+                cx + 5.0 * s,
+                cy + 1.0 * s,
+                cx + 6.0 * s,
+                cy + 1.4 * s,
+            );
+            let _ = cr.stroke();
+
+            for (dx, dy) in [(-3.4, -1.7), (0.1, 1.5), (3.6, -2.5)] {
+                cr.new_sub_path();
+                cr.arc(cx + dx * s, cy + dy * s, 1.55 * s, 0.0, TAU);
+                let _ = cr.fill();
+            }
+        }
         NotchModule::Store => {
             // Crisp symmetric 2×2 Apple squircle grid (4× supersampled for glass-smooth corners)
             let box_s = 4.7 * s;
@@ -2591,6 +2633,309 @@ fn draw_ui_vector_icon_raw(
             let _ = cr.stroke();
         }
     }
+}
+
+/// Curated studio color per Parametric EQ band (`0..6`).
+pub const fn eq_band_color(idx: usize) -> Rgb {
+    match idx {
+        0 => Rgb::new(1.00, 0.42, 0.42), // Band 1: Coral
+        1 => Rgb::new(1.00, 0.70, 0.28), // Band 2: Amber
+        2 => Rgb::new(0.20, 0.83, 0.60), // Band 3: Emerald
+        3 => Rgb::new(0.22, 0.74, 0.97), // Band 4: Sky
+        4 => Rgb::new(0.51, 0.55, 0.97), // Band 5: Indigo
+        _ => Rgb::new(0.75, 0.52, 0.99), // Band 6: Violet
+    }
+}
+
+/// Returns `(plot_left, plot_top, plot_width, plot_height)` inside a Parametric EQ widget of `(w, h)`.
+pub fn eq_plot_bounds(w: f64, h: f64) -> (f64, f64, f64, f64) {
+    let pad_l = 30.0;
+    let pad_r = 12.0;
+    let pad_t = 10.0;
+    let pad_b = 18.0;
+    let pw = (w - pad_l - pad_r).max(40.0);
+    let ph = (h - pad_t - pad_b).max(30.0);
+    (pad_l, pad_t, pw, ph)
+}
+
+pub fn eq_freq_to_x(freq_hz: f64, pad_l: f64, plot_w: f64) -> f64 {
+    let f = freq_hz.clamp(EQ_MIN_FREQ, EQ_MAX_FREQ);
+    let t = (f / EQ_MIN_FREQ).ln() / (EQ_MAX_FREQ / EQ_MIN_FREQ).ln();
+    pad_l + t.clamp(0.0, 1.0) * plot_w
+}
+
+pub fn eq_x_to_freq(x: f64, pad_l: f64, plot_w: f64) -> f64 {
+    let t = ((x - pad_l) / plot_w.max(1.0)).clamp(0.0, 1.0);
+    EQ_MIN_FREQ * (EQ_MAX_FREQ / EQ_MIN_FREQ).powf(t)
+}
+
+pub fn eq_db_to_y(db: f64, pad_t: f64, plot_h: f64) -> f64 {
+    let clamped = db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+    let t = (EQ_MAX_GAIN_DB - clamped) / (EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB);
+    pad_t + t.clamp(0.0, 1.0) * plot_h
+}
+
+pub fn eq_y_to_db(y: f64, pad_t: f64, plot_h: f64) -> f64 {
+    let t = ((y - pad_t) / plot_h.max(1.0)).clamp(0.0, 1.0);
+    EQ_MAX_GAIN_DB - t * (EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB)
+}
+
+pub fn eq_q_to_y(q: f64, pad_t: f64, plot_h: f64) -> f64 {
+    let t = (q.clamp(EQ_MIN_Q, EQ_MAX_Q) / EQ_MIN_Q).ln() / (EQ_MAX_Q / EQ_MIN_Q).ln();
+    pad_t + (1.0 - t.clamp(0.0, 1.0)) * plot_h
+}
+
+pub fn eq_y_to_q(y: f64, pad_t: f64, plot_h: f64) -> f64 {
+    let t = 1.0 - ((y - pad_t) / plot_h.max(1.0)).clamp(0.0, 1.0);
+    EQ_MIN_Q * (EQ_MAX_Q / EQ_MIN_Q).powf(t)
+}
+
+pub fn eq_node_center(band: &EqBand, pad_l: f64, pad_t: f64, plot_w: f64, plot_h: f64) -> (f64, f64) {
+    let nx = eq_freq_to_x(band.freq_hz, pad_l, plot_w);
+    let ny = if band.kind.supports_gain() {
+        eq_db_to_y(band.gain_db, pad_t, plot_h)
+    } else {
+        eq_q_to_y(band.q, pad_t, plot_h)
+    };
+    (nx, ny)
+}
+
+/// Draws the interactive Dynamic Island Parametric EQ frequency-response analyzer + 6 control nodes.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_eq_response_graph(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    profile: &EqProfile,
+    selected_band: usize,
+    hover_band: Option<usize>,
+    accent: Rgb,
+    is_liquid_glass: bool,
+) {
+    cr.set_antialias(cairo::Antialias::Best);
+    let (pad_l, pad_t, plot_w, plot_h) = eq_plot_bounds(w, h);
+    let zero_y = eq_db_to_y(0.0, pad_t, plot_h);
+
+    // Subtle dark OLED / Liquid Glass analyzer surface well
+    rounded_rect_path(cr, 0.5, 0.5, (w - 1.0).max(2.0), (h - 1.0).max(2.0), 14.0);
+    if is_liquid_glass {
+        cr.set_source_rgba(0.05, 0.07, 0.12, 0.42);
+    } else {
+        cr.set_source_rgba(0.06, 0.07, 0.09, 0.94);
+    }
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 1.0, 1.0, if is_liquid_glass { 0.22 } else { 0.11 });
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Frequency vertical grid lines + labels
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(8.5);
+    for (freq, lbl) in [
+        (50.0, "50"),
+        (100.0, "100"),
+        (250.0, "250"),
+        (500.0, "500"),
+        (1000.0, "1k"),
+        (2000.0, "2k"),
+        (4000.0, "4k"),
+        (8000.0, "8k"),
+        (16000.0, "16k"),
+    ] {
+        let gx = eq_freq_to_x(freq, pad_l, plot_w).round() + 0.5;
+        cr.move_to(gx, pad_t);
+        cr.line_to(gx, pad_t + plot_h);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.065);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        if let Ok(ext) = cr.text_extents(lbl) {
+            cr.move_to(gx - ext.width() * 0.5, h - 5.0);
+            cr.set_source_rgba(0.80, 0.84, 0.90, 0.52);
+            let _ = cr.show_text(lbl);
+        }
+    }
+
+    // Gain horizontal grid lines (+12, +6, 0, -6, -12 dB)
+    for (db, lbl_opt) in [
+        (12.0, Some("+12")),
+        (6.0, None),
+        (0.0, Some("0")),
+        (-6.0, None),
+        (-12.0, Some("-12")),
+    ] {
+        let gy = eq_db_to_y(db, pad_t, plot_h).round() + 0.5;
+        cr.move_to(pad_l, gy);
+        cr.line_to(pad_l + plot_w, gy);
+        cr.set_source_rgba(1.0, 1.0, 1.0, if db == 0.0 { 0.18 } else { 0.06 });
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        if let Some(lbl) = lbl_opt
+            && let Ok(ext) = cr.text_extents(lbl)
+        {
+            cr.move_to((pad_l - 5.0 - ext.width()).max(3.0), gy + 3.0);
+            cr.set_source_rgba(0.80, 0.84, 0.90, if db == 0.0 { 0.72 } else { 0.48 });
+            let _ = cr.show_text(lbl);
+        }
+    }
+
+    // Clip curves strictly inside plot area
+    let _ = cr.save();
+    cr.rectangle(pad_l, pad_t, plot_w, plot_h);
+    cr.clip();
+
+    let steps = (plot_w / 2.0).ceil().clamp(64.0, 320.0) as usize;
+    let freqs_xs: Vec<(f64, f64)> = (0..=steps)
+        .map(|s| {
+            let t = f64::from(s as u32) / f64::from(steps as u32);
+            let px = pad_l + t * plot_w;
+            let freq = eq_x_to_freq(px, pad_l, plot_w);
+            (px, freq)
+        })
+        .collect();
+
+    // 1. Selected band solo response preview (subtle colored fill & hairline)
+    if let Some(sel) = profile.bands.get(selected_band)
+        && sel.enabled
+    {
+        let col = eq_band_color(selected_band);
+        cr.new_sub_path();
+        cr.move_to(pad_l, zero_y);
+        for &(px, freq) in &freqs_xs {
+            let db = band_magnitude_db(sel, freq, EQ_SAMPLE_RATE);
+            cr.line_to(px, eq_db_to_y(db, pad_t, plot_h));
+        }
+        cr.line_to(pad_l + plot_w, zero_y);
+        cr.close_path();
+        cr.set_source_rgba(col.r, col.g, col.b, if profile.enabled { 0.14 } else { 0.06 });
+        let _ = cr.fill();
+
+        cr.new_sub_path();
+        for (i, &(px, freq)) in freqs_xs.iter().enumerate() {
+            let py = eq_db_to_y(band_magnitude_db(sel, freq, EQ_SAMPLE_RATE), pad_t, plot_h);
+            if i == 0 {
+                cr.move_to(px, py);
+            } else {
+                cr.line_to(px, py);
+            }
+        }
+        cr.set_source_rgba(col.r, col.g, col.b, if profile.enabled { 0.48 } else { 0.22 });
+        cr.set_line_width(1.1);
+        let _ = cr.stroke();
+    }
+
+    // 2. Total composite EQ curve + soft gradient fill relative to 0 dB line
+    let curve_pts: Vec<(f64, f64)> = freqs_xs
+        .iter()
+        .map(|&(px, freq)| {
+            let total = profile.total_magnitude_db(freq, EQ_SAMPLE_RATE);
+            (px, eq_db_to_y(total, pad_t, plot_h))
+        })
+        .collect();
+
+    if let Some(&(first_x, _)) = curve_pts.first()
+        && let Some(&(last_x, _)) = curve_pts.last()
+    {
+        cr.new_sub_path();
+        cr.move_to(first_x, zero_y);
+        for &(px, py) in &curve_pts {
+            cr.line_to(px, py);
+        }
+        cr.line_to(last_x, zero_y);
+        cr.close_path();
+
+        let grad = cairo::LinearGradient::new(pad_l, pad_t, pad_l, pad_t + plot_h);
+        if profile.enabled {
+            grad.add_color_stop_rgba(0.0, accent.r, accent.g, accent.b, 0.24);
+            grad.add_color_stop_rgba(0.5, accent.r, accent.g, accent.b, 0.04);
+            grad.add_color_stop_rgba(1.0, accent.r, accent.g, accent.b, 0.20);
+        } else {
+            grad.add_color_stop_rgba(0.0, 0.70, 0.72, 0.76, 0.12);
+            grad.add_color_stop_rgba(0.5, 0.70, 0.72, 0.76, 0.02);
+            grad.add_color_stop_rgba(1.0, 0.70, 0.72, 0.76, 0.10);
+        }
+        let _ = cr.set_source(&grad);
+        let _ = cr.fill();
+
+        cr.new_sub_path();
+        for (i, &(px, py)) in curve_pts.iter().enumerate() {
+            if i == 0 {
+                cr.move_to(px, py);
+            } else {
+                cr.line_to(px, py);
+            }
+        }
+        if profile.enabled {
+            cr.set_source_rgba(0.96, 0.98, 1.0, 0.96);
+        } else {
+            cr.set_source_rgba(0.65, 0.68, 0.74, 0.55);
+        }
+        cr.set_line_width(2.0);
+        cr.set_line_join(cairo::LineJoin::Round);
+        let _ = cr.stroke();
+    }
+
+    // 3. Draggable frequency/gain nodes (`1..6`)
+    for (idx, band) in profile.bands.iter().enumerate() {
+        let (nx, ny) = eq_node_center(band, pad_l, pad_t, plot_w, plot_h);
+        let col = eq_band_color(idx);
+        let is_sel = idx == selected_band;
+        let is_hov = hover_band == Some(idx);
+        let rad = if is_sel || is_hov { 7.5 } else { 5.5 };
+        let alpha = if !profile.enabled {
+            0.48
+        } else if band.enabled {
+            0.96
+        } else {
+            0.35
+        };
+
+        if is_sel || is_hov {
+            cr.new_sub_path();
+            cr.arc(nx, ny, rad + 3.5, 0.0, TAU);
+            cr.set_source_rgba(col.r, col.g, col.b, alpha * 0.24);
+            let _ = cr.fill();
+        }
+
+        cr.new_sub_path();
+        cr.arc(nx, ny, rad, 0.0, TAU);
+        if band.enabled {
+            cr.set_source_rgba(col.r, col.g, col.b, alpha);
+            let _ = cr.fill();
+        } else {
+            cr.set_source_rgba(0.10, 0.12, 0.16, 0.88);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(col.r, col.g, col.b, 0.55);
+            cr.set_line_width(1.4);
+            let _ = cr.stroke();
+        }
+
+        // Crisp border ring + band index number inside selected/active handle
+        cr.new_sub_path();
+        cr.arc(nx, ny, rad, 0.0, TAU);
+        cr.set_source_rgba(
+            1.0,
+            1.0,
+            1.0,
+            if is_sel { 0.92 } else { alpha * 0.45 },
+        );
+        cr.set_line_width(if is_sel { 1.6 } else { 1.0 });
+        let _ = cr.stroke();
+
+        if is_sel {
+            let num = format!("{}", idx + 1);
+            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+            cr.set_font_size(8.5);
+            if let Ok(ext) = cr.text_extents(&num) {
+                cr.move_to(nx - ext.width() * 0.5, ny + ext.height() * 0.45);
+                cr.set_source_rgba(0.05, 0.07, 0.10, 0.96);
+                let _ = cr.show_text(&num);
+            }
+        }
+    }
+
+    let _ = cr.restore();
 }
 
 #[cfg(test)]

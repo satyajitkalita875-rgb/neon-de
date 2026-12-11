@@ -6,6 +6,7 @@ pub mod screencopy;
 pub mod seat;
 pub mod session_lock;
 mod xdg_shell;
+pub mod xdnd;
 pub mod xwayland;
 
 use smithay::{
@@ -33,5 +34,6 @@ delegate_shm!(NeonState);
 delegate_dmabuf!(NeonState);
 delegate_seat!(NeonState);
 delegate_data_device!(NeonState);
+smithay::delegate_primary_selection!(NeonState);
 delegate_data_control!(NeonState);
 delegate_output!(NeonState);
