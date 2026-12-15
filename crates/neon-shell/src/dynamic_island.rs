@@ -72,9 +72,7 @@ use crate::{
         draw_ui_vector_icon, eq_band_color, eq_node_center, eq_plot_bounds, eq_x_to_freq,
         eq_y_to_db, eq_y_to_q, extract_neon_palette_from_texture,
     },
-    notifications::{
-        activate_notification, build_notification_icon, visible_notification_actions,
-    },
+    notifications::{activate_notification, build_notification_icon},
 };
 
 const CANVAS_W: i32 = 760;
@@ -558,7 +556,6 @@ pub struct DynamicIsland {
     notif_app_lbl: Label,
     notif_sum_lbl: Label,
     notif_body_lbl: Label,
-    notif_actions_box: GtkBox,
     exp_rec_time_lbl: Label,
     exp_rec_media_strip: GtkBox,
     exp_rec_media_lbl: Label,
@@ -1898,9 +1895,9 @@ impl DynamicIsland {
         drawer_stack.add_named(&store_page, Some("store"));
 
         // ---------------------------------------------------------------------
-        // LIVE OVERLAY: INCOMING NOTIFICATION PILL (Apple iOS Call/Alert Style!)
+        // LIVE OVERLAY: INCOMING NOTIFICATION PILL (Clean 1s Glance Toast)
         // ---------------------------------------------------------------------
-        let notif_page = GtkBox::new(Orientation::Vertical, 8);
+        let notif_page = GtkBox::new(Orientation::Vertical, 0);
         notif_page.add_css_class("neon-ios-notif-page");
         notif_page.set_width_request(368);
 
@@ -1924,42 +1921,28 @@ impl DynamicIsland {
         notif_app_lbl.add_css_class("neon-ios-notif-eyebrow");
         notif_app_lbl.set_halign(Align::Start);
         notif_app_lbl.set_xalign(0.0);
-        notif_app_lbl.set_max_width_chars(24);
+        notif_app_lbl.set_max_width_chars(34);
         notif_app_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         let notif_sum_lbl = Label::new(Some("Notification Title"));
         notif_sum_lbl.add_css_class("neon-ios-notif-title");
         notif_sum_lbl.set_halign(Align::Start);
         notif_sum_lbl.set_xalign(0.0);
-        notif_sum_lbl.set_max_width_chars(24);
+        notif_sum_lbl.set_max_width_chars(34);
         notif_sum_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         let notif_body_lbl = Label::new(None);
         notif_body_lbl.add_css_class("neon-ios-notif-body");
         notif_body_lbl.set_halign(Align::Start);
         notif_body_lbl.set_xalign(0.0);
-        notif_body_lbl.set_max_width_chars(28);
+        notif_body_lbl.set_max_width_chars(40);
         notif_body_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         notif_col.append(&notif_app_lbl);
         notif_col.append(&notif_sum_lbl);
         notif_col.append(&notif_body_lbl);
         notif_body_btn.set_child(Some(&notif_col));
 
-        let notif_btns = GtkBox::new(Orientation::Horizontal, 10);
-        notif_btns.set_valign(Align::Center);
-
-        let notif_close_btn = build_notif_circle_btn(false, "Dismiss");
-        let notif_open_btn = build_notif_circle_btn(true, "Open");
-
-        notif_btns.append(&notif_close_btn);
-        notif_btns.append(&notif_open_btn);
-
         notif_row.append(&notif_icon_slot);
         notif_row.append(&notif_body_btn);
-        notif_row.append(&notif_btns);
         notif_page.append(&notif_row);
-
-        let notif_actions_box = GtkBox::new(Orientation::Horizontal, 6);
-        notif_actions_box.set_visible(false);
-        notif_page.append(&notif_actions_box);
         drawer_stack.add_named(&notif_page, Some("notif"));
 
         // ---------------------------------------------------------------------
@@ -2216,7 +2199,6 @@ impl DynamicIsland {
             notif_app_lbl,
             notif_sum_lbl,
             notif_body_lbl,
-            notif_actions_box,
             exp_rec_time_lbl,
             exp_rec_media_strip,
             exp_rec_media_lbl,
@@ -3691,21 +3673,6 @@ impl DynamicIsland {
         // Notification & Screen Recording buttons
         {
             let di = island.clone();
-            notif_close_btn.connect_clicked(move |_| {
-                if let Some(notif) = di.state.borrow_mut().active_notif.take() {
-                    di.store.dismiss(notif.id, 2);
-                }
-                di.sync_ui();
-            });
-            let di = island.clone();
-            notif_open_btn.connect_clicked(move |_| {
-                if let Some(notif) = di.state.borrow_mut().active_notif.take() {
-                    activate_notification(&notif, None, &di.store, &di.windows.borrow(), &di.ipc);
-                }
-                di.close_pinned();
-                di.sync_ui();
-            });
-            let di = island.clone();
             notif_body_btn.connect_clicked(move |_| {
                 if let Some(notif) = di.state.borrow_mut().active_notif.take() {
                     activate_notification(&notif, None, &di.store, &di.windows.borrow(), &di.ipc);
@@ -4399,7 +4366,7 @@ impl DynamicIsland {
             return;
         }
         let id = item.id;
-        let timeout_ms = (item.expire_timeout_ms.max(4200)).min(8000) as u64;
+        let timeout_ms = 1000u64;
         let epoch = {
             let mut st = self.state.borrow_mut();
             st.notif_gen = st.notif_gen.wrapping_add(1);
@@ -7397,31 +7364,6 @@ impl DynamicIsland {
                     self.notif_body_lbl.set_text(&item.body);
                     self.notif_body_lbl.set_visible(true);
                 }
-                while let Some(c) = self.notif_actions_box.first_child() {
-                    self.notif_actions_box.remove(&c);
-                }
-                let actions = visible_notification_actions(&item.actions);
-                self.notif_actions_box.set_visible(!actions.is_empty());
-                for act in actions {
-                    let abtn = Button::with_label(&act.label);
-                    abtn.add_css_class("neon-island-action-pill");
-                    let item_c = item.clone();
-                    let key_c = act.key.clone();
-                    let di = self.clone();
-                    abtn.connect_clicked(move |_| {
-                        di.state.borrow_mut().active_notif = None;
-                        di.close_pinned();
-                        activate_notification(
-                            &item_c,
-                            Some(&key_c),
-                            &di.store,
-                            &di.windows.borrow(),
-                            &di.ipc,
-                        );
-                        di.sync_ui();
-                    });
-                    self.notif_actions_box.append(&abtn);
-                }
             }
             self.drawer_stack.set_visible_child_name("notif");
             ("notif", IslandAuraKind::Notification)
@@ -7894,67 +7836,6 @@ fn build_round_close_btn(size: i32, tooltip: &str) -> Button {
             cr.set_line_width(0.9);
             let _ = cr.stroke();
         }
-    });
-
-    let h_in = Rc::clone(&hovered);
-    let c_in = canvas.clone();
-    let h_out = Rc::clone(&hovered);
-    let c_out = canvas.clone();
-    let mot = EventControllerMotion::new();
-    mot.connect_enter(move |_, _, _| {
-        h_in.set(true);
-        c_in.queue_draw();
-    });
-    mot.connect_leave(move |_| {
-        h_out.set(false);
-        c_out.queue_draw();
-    });
-    btn.add_controller(mot);
-    btn.set_child(Some(&canvas));
-    btn
-}
-
-fn build_notif_circle_btn(is_accept: bool, tooltip: &str) -> Button {
-    let btn = Button::new();
-    btn.add_css_class("neon-ios-frameless-btn");
-    btn.set_size_request(38, 38);
-    btn.set_halign(Align::Center);
-    btn.set_valign(Align::Center);
-    btn.set_tooltip_text(Some(tooltip));
-
-    let hovered = Rc::new(Cell::new(false));
-    let canvas = DrawingArea::new();
-    canvas.set_size_request(38, 38);
-    canvas.set_halign(Align::Center);
-    canvas.set_valign(Align::Center);
-    canvas.set_can_target(false);
-
-    let hov_draw = Rc::clone(&hovered);
-    canvas.set_draw_func(move |_, cr, w, h| {
-        let bg = if is_accept {
-            if hov_draw.get() {
-                (0.24, 0.86, 0.42, 1.0)
-            } else {
-                (0.20, 0.78, 0.35, 1.0)
-            }
-        } else if hov_draw.get() {
-            (1.0, 0.30, 0.25, 1.0)
-        } else {
-            (1.0, 0.23, 0.19, 1.0)
-        };
-        let icon = if is_accept {
-            UiVectorIcon::Check
-        } else {
-            UiVectorIcon::Close
-        };
-        draw_round_circle_button(
-            cr,
-            f64::from(w),
-            f64::from(h),
-            bg,
-            (1.0, 1.0, 1.0, 0.98),
-            icon,
-        );
     });
 
     let h_in = Rc::clone(&hovered);

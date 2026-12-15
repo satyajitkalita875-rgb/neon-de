@@ -1621,6 +1621,7 @@ pub fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r:
 pub enum UiVectorIcon {
     Pin { pinned: bool },
     Close,
+    #[allow(dead_code)]
     Check,
     Plus,
     Refresh,
