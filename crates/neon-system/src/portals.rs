@@ -465,9 +465,20 @@ pub fn update_gtk_context_menu_css_text(
         )
     };
 
+    let win_rim = if is_light {
+        "rgba(0, 0, 0, 0.07)"
+    } else {
+        "rgba(255, 255, 255, 0.08)"
+    };
+
     let block = if is_gtk4 {
         format!(
             r#"/* === NEON DE: Cohesive macOS Right-Click Context Menus (GTK4 / Libadwaita) === */
+window.csd,
+window.csd:backdrop {{
+    box-shadow: 0 0 0 1px {win_rim};
+}}
+
 popover.menu > contents {{
     background-color: {menu_bg};
     color: {menu_fg};
@@ -502,6 +513,17 @@ popover.menu separator {{
     } else {
         format!(
             r#"/* === NEON DE: Cohesive macOS Right-Click Context Menus (GTK3) === */
+window.csd > decoration,
+window.csd > decoration:backdrop {{
+    border: none;
+    box-shadow: 0 0 0 1px {win_rim};
+}}
+
+window.csd.popup > decoration,
+window.csd.popup > decoration:backdrop {{
+    box-shadow: none;
+}}
+
 menu,
 .context-menu {{
     background-color: {menu_bg};

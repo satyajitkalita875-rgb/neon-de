@@ -60,14 +60,14 @@ pub struct ShadowStyle {
 }
 
 impl ShadowStyle {
-    /// NEON DE soft shadow for focused / unfocused floating windows (`focus_progress` in `[0, 1]`).
+    /// NEON DE refined soft shadow for focused / unfocused floating windows (`focus_progress` in `[0, 1]`).
     pub fn for_window(focus_progress: f32, corner_radius: f32) -> Self {
         let f = focus_progress.clamp(0.0, 1.0);
         Self {
-            spread: 18.0 + 10.0 * f,
-            offset_y: 6.0 + 4.0 * f,
+            spread: 16.0 + 8.0 * f,
+            offset_y: 5.0 + 4.0 * f,
             corner_radius,
-            color: [0.0, 0.0, 0.0, 0.28 + 0.20 * f],
+            color: [0.0, 0.0, 0.0, 0.14 + 0.12 * f],
         }
     }
 }
