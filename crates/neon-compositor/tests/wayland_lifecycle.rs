@@ -2218,7 +2218,21 @@ fn super_left_move_super_right_resize_and_maximize_respects_topbar() {
     );
     let moved_loc = state.space.element_location(&win).unwrap();
     assert_eq!(moved_loc.x, 280);
-    assert_eq!(moved_loc.y, 31, "Super+Left drag must stay below top bar when autohide is off");
+    assert_eq!(moved_loc.y, -100, "Super+Left drag allows moving windows freely off-screen");
+
+    // 3b. Pressing Super+C gathers off-screen windows smoothly back to the display center.
+    let gathered = state.gather_windows_to_center();
+    assert_eq!(gathered, 1);
+    assert!(
+        state.pending_geometry_anims.contains_key(&wid),
+        "gather_windows_to_center must trigger NEON DE's smooth geometry transition animation"
+    );
+    let centered_loc = state.space.element_location(&win).unwrap();
+    assert!(
+        centered_loc.x >= 0 && centered_loc.y >= 31,
+        "gathered window must land cleanly inside the display work area (got {centered_loc:?})"
+    );
+    let moved_loc = centered_loc;
 
     // 4. Super + Right-Click + Drag resizes the window cleanly from bottom-right quadrant.
     state.pointer_location = (moved_loc.x as f64 + 320.0, moved_loc.y as f64 + 240.0).into();

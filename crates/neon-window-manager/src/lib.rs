@@ -1364,18 +1364,6 @@ impl WindowManager {
                 }
                 return Some(target_loc);
             }
-        } else if is_floating && !size.is_empty() {
-            // Keep already-mapped floating windows inside `work_area` if the client expands
-            // itself (e.g. sidebars opening or self-resize) or drifted beyond the screen edges.
-            let cur_loc = self.windows.get(&id)?.current_geometry.loc;
-            let clamped = work_area.clamp_origin(cur_loc, fit_size);
-            if clamped != cur_loc {
-                if let Some(win) = self.windows.get_mut(&id) {
-                    win.floating_geometry.loc = clamped;
-                    win.current_geometry.loc = clamped;
-                }
-                return Some(clamped);
-            }
         }
         None
     }
@@ -1548,6 +1536,66 @@ impl WindowManager {
         win.current_geometry.loc = centered;
         win.current_geometry.size = size;
         self.layout_update_for(id, work_area)
+    }
+
+    /// Gathers all visible floating & snapped windows on the active workspace smoothly back into
+    /// the center of `work_area` (pulling any off-screen windows inside and fitting oversized
+    /// dimensions cleanly), ordered so the focused window finishes cleanly centered on top.
+    pub fn gather_windows_to_center(&mut self, work_area: Rect) -> Vec<WindowLayoutUpdate> {
+        let active_ws = self.active_workspace_id();
+        let focused = self.focused_id();
+
+        let mut ids: Vec<WindowId> = self
+            .windows
+            .values()
+            .filter(|w| {
+                w.is_visible_on(active_ws)
+                    && (w.mode.is_floating() || matches!(w.mode, WindowMode::Snapped(_)))
+            })
+            .map(|w| w.id)
+            .collect();
+        ids.sort_by_key(|id| (Some(*id) == focused, id.0));
+
+        let count = ids.len();
+        let step = 24;
+        let mut updates = Vec::with_capacity(count);
+
+        for (idx, id) in ids.into_iter().enumerate() {
+            let Some(win) = self.windows.get_mut(&id) else {
+                continue;
+            };
+            if matches!(win.mode, WindowMode::Snapped(_)) {
+                win.mode.set_floating();
+                if !win.floating_geometry.size.is_empty() {
+                    win.current_geometry.size = win.floating_geometry.size;
+                }
+            }
+            let raw_size = if win.current_geometry.size.is_empty() {
+                if !win.floating_geometry.size.is_empty() {
+                    win.floating_geometry.size
+                } else {
+                    Size::new(800, 560)
+                }
+            } else {
+                win.current_geometry.size
+            };
+            let fit_size = work_area.clamp_size(raw_size);
+            let base = work_area.center_size(fit_size);
+            let target_loc = if count > 1 {
+                let offset = (idx as i32 * step) - (((count as i32 - 1) * step) / 2);
+                work_area.clamp_origin(Point::new(base.x + offset, base.y + offset), fit_size)
+            } else {
+                work_area.clamp_origin(base, fit_size)
+            };
+
+            win.floating_geometry = Rect::new(target_loc, fit_size);
+            win.current_geometry = Rect::new(target_loc, fit_size);
+
+            if let Some(update) = self.layout_update_for(id, work_area) {
+                updates.push(update);
+            }
+        }
+        updates
     }
 
     /// Relocates `id` cleanly onto another monitor's `target_work_area`.
@@ -2286,33 +2334,43 @@ mod tests {
     }
 
     #[test]
-    fn floating_windows_stay_clamped_on_self_resize_unmaximize_and_work_area_shrink() {
+    fn floating_windows_can_stay_offscreen_and_gather_to_center_cleanly() {
         let mut wm = WindowManager::default();
         let wa = Rect::new(Point::new(0, 0), Size::new(1920, 1028));
 
-        let win = wm.register_window(wa, None);
-        wm.update_committed_size(win.id, Size::new(584, 900), wa);
-        wm.set_floating_location(win.id, Point::new(1300, 120));
+        let w1 = wm.register_window(wa, None);
+        wm.update_committed_size(w1.id, Size::new(800, 600), wa);
+        wm.set_floating_location(w1.id, Point::new(-420, -120));
 
-        // 1. Mapped client grows taller so y + h = 120 + 992 = 1112 > 1028 -> pulls upward!
-        let adjusted = wm
-            .update_committed_size(win.id, Size::new(584, 992), wa)
-            .expect("growing floating window overflowing bottom must reposition in bounds");
-        assert_eq!(adjusted, Point::new(1300, 36));
-        assert!(adjusted.y + 992 <= 1028);
+        // 1. Mapped client committing a resize while off-screen stays freely off-screen.
+        assert_eq!(wm.update_committed_size(w1.id, Size::new(820, 620), wa), None);
+        assert_eq!(
+            wm.get(w1.id).unwrap().current_geometry.loc,
+            Point::new(-420, -120)
+        );
 
-        // 2. Unmaximizing clamps stale off-screen floating_geometry strictly inside work_area.
-        wm.set_floating_location(win.id, Point::new(-18, 103));
-        wm.set_maximized(win.id, true, wa);
-        let restored = wm.set_maximized(win.id, false, wa).unwrap();
-        assert_eq!(restored.target_location, Some(Point::new(0, 36)));
+        let w2 = wm.register_window(wa, None);
+        wm.update_committed_size(w2.id, Size::new(700, 500), wa);
+        wm.set_floating_location(w2.id, Point::new(1650, 740));
 
-        // 3. Shrinking work_area (e.g. dock/panel becomes always-visible) clamps & shrinks oversized window.
+        // 2. Gather brings all off-screen floating windows cleanly into the center of work_area.
+        let updates = wm.gather_windows_to_center(wa);
+        assert_eq!(updates.len(), 2);
+        for u in &updates {
+            let loc = u.target_location.unwrap();
+            let sz = u.configure_size.unwrap();
+            assert!(loc.x >= wa.loc.x && loc.x + sz.w <= wa.loc.x + wa.size.w);
+            assert!(loc.y >= wa.loc.y && loc.y + sz.h <= wa.loc.y + wa.size.h);
+        }
+
+        // 3. Explicit clamp_floating_window still shrinks oversized windows when called (e.g. monitor unplug).
+        wm.set_floating_location(w1.id, Point::new(100, 100));
+        wm.update_committed_size(w1.id, Size::new(584, 992), wa);
         let smaller_wa = Rect::new(Point::new(0, 27), Size::new(1920, 950));
         let clamped_up = wm
-            .clamp_floating_window(win.id, smaller_wa)
-            .expect("work_area shrink must clamp oversized floating window");
-        assert_eq!(clamped_up.target_location, Some(Point::new(0, 27)));
+            .clamp_floating_window(w1.id, smaller_wa)
+            .expect("explicit clamp must fit oversized floating window");
+        assert_eq!(clamped_up.target_location, Some(Point::new(100, 27)));
         assert_eq!(clamped_up.configure_size, Some(Size::new(584, 950)));
     }
 }

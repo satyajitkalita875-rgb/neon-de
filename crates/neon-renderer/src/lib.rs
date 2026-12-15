@@ -1084,6 +1084,7 @@ impl NeonRenderer {
 
                     let mut skip_glass_backdrop = *fullscreen;
                     let mut use_real_window_blur = false;
+                    let mut visible_eff_rect = eff_rect;
                     if let Some(window) = resolve_window(*window_id) {
                         if let WindowSurface::Wayland(s) = window.underlying_surface() {
                             use_real_window_blur = is_vibrant_window_surface(s.wl_surface());
@@ -1124,10 +1125,30 @@ impl NeonRenderer {
                         let phys_loc: Point<i32, Physical> =
                             render_loc.to_physical_precise_round(scale_f);
 
+                        let csd_inset = csd_border_inset_logical(
+                            window,
+                            win_geo,
+                            node.titlebar.is_some(),
+                            *fullscreen,
+                        );
+                        if csd_inset > 0
+                            && eff_rect.size.w > csd_inset * 2 + 8
+                            && eff_rect.size.h > csd_inset * 2 + 8
+                        {
+                            visible_eff_rect = Rectangle::new(
+                                (eff_rect.loc.x + csd_inset, eff_rect.loc.y + csd_inset).into(),
+                                (
+                                    eff_rect.size.w - csd_inset * 2,
+                                    eff_rect.size.h - csd_inset * 2,
+                                )
+                                    .into(),
+                            );
+                        }
+
                         let rounded_program = if !*fullscreen
-                            && node.corner_radius > 0.5
-                            && eff_rect.size.w > 0
-                            && eff_rect.size.h > 0
+                            && (node.corner_radius > 0.5 || csd_inset > 0)
+                            && visible_eff_rect.size.w > 0
+                            && visible_eff_rect.size.h > 0
                         {
                             self.shaders.as_ref().map(|s| s.rounded_window.clone())
                         } else {
@@ -1136,7 +1157,7 @@ impl NeonRenderer {
 
                         if let Some(program) = rounded_program {
                             let win_phys: Rectangle<i32, Physical> =
-                                eff_rect.to_physical_precise_round(scale_f);
+                                visible_eff_rect.to_physical_precise_round(scale_f);
                             let scale_min = sx.min(sy).clamp(0.1, 4.0);
                             let bot_r_phys = (node.corner_radius as f64 * scale_f * scale_min) as f32;
                             let top_r_phys = if node.titlebar.is_some() { 0.0 } else { bot_r_phys };
@@ -1299,7 +1320,7 @@ impl NeonRenderer {
                             (eff_rect.size.w, eff_rect.size.h + tb.height).into(),
                         )
                     } else {
-                        eff_rect
+                        visible_eff_rect
                     };
 
                     let blur_insert_idx = elements.len();
@@ -2489,6 +2510,65 @@ fn is_vibrant_window_surface(surface: &WlSurface) -> bool {
     })
 }
 
+/// Identifies Wayland CSD applications (Chromium/Chrome, Brave, Electron/Antigravity, VS Code,
+/// Discord, etc.) that paint a dark 1px client-side frame border right on the outer perimeter of
+/// `xdg_surface.window_geometry` when "Use system title bar and borders" is disabled.
+fn is_csd_border_app_id(app_id: &str) -> bool {
+    let lower = app_id.to_ascii_lowercase();
+    lower.contains("chrome")
+        || lower.contains("chromium")
+        || lower.contains("brave")
+        || lower.contains("antigravity")
+        || lower.contains("electron")
+        || lower.contains("cursor")
+        || lower.contains("discord")
+        || lower.contains("vesktop")
+        || lower.contains("slack")
+        || lower.contains("obsidian")
+        || lower.contains("spotify")
+        || lower.contains("vivaldi")
+        || lower.contains("opera")
+        || lower.contains("edge")
+        || lower == "code"
+        || lower.starts_with("code-")
+}
+
+/// Returns the logical pixel inset (`1` or `0`) to trim off a floating Wayland CSD window's
+/// dark 1px client-drawn frame outline while keeping SSD, maximized, and fullscreen windows exact.
+fn csd_border_inset_logical(
+    window: &Window,
+    win_geo: Rectangle<i32, Logical>,
+    has_ssd_titlebar: bool,
+    fullscreen: bool,
+) -> i32 {
+    if fullscreen || has_ssd_titlebar {
+        return 0;
+    }
+    let WindowSurface::Wayland(toplevel) = window.underlying_surface() else {
+        return 0;
+    };
+    let is_maximized = toplevel.with_pending_state(|s| {
+        s.states.contains(
+            smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Maximized,
+        )
+    });
+    if is_maximized {
+        return 0;
+    }
+    if win_geo.loc.x > 0 || win_geo.loc.y > 0 {
+        return 1;
+    }
+    let matches_app = with_states(toplevel.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok())
+            .and_then(|guard| guard.app_id.as_deref().map(is_csd_border_app_id))
+            .unwrap_or(false)
+    });
+    if matches_app { 1 } else { 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2499,6 +2579,20 @@ mod tests {
         assert!(is_vibrant_window_app_id("org.neonde.files"));
         assert!(!is_vibrant_window_app_id("firefox"));
         assert!(!is_vibrant_window_app_id("antigravity"));
+    }
+
+    #[test]
+    fn csd_border_app_ids_match_chromium_and_electron_clients() {
+        assert!(is_csd_border_app_id("google-chrome"));
+        assert!(is_csd_border_app_id("brave-browser"));
+        assert!(is_csd_border_app_id("brave-origin"));
+        assert!(is_csd_border_app_id("antigravity"));
+        assert!(is_csd_border_app_id("code"));
+        assert!(is_csd_border_app_id("code-url-handler"));
+        assert!(is_csd_border_app_id("discord"));
+        assert!(!is_csd_border_app_id("Alacritty"));
+        assert!(!is_csd_border_app_id("org.gnome.Rhythmbox3"));
+        assert!(!is_csd_border_app_id("org.neonde.settings"));
     }
 
     #[test]

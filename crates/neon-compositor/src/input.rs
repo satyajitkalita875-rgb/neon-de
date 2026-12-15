@@ -51,6 +51,7 @@ enum CompositorAction {
     ToggleFullscreen,
     MinimizeFocused,
     RestoreLastMinimized,
+    GatherWindowsToCenter,
     ArrowDir(i32, i32),
     ToggleAutoTiling,
     CycleTilingLayout,
@@ -279,6 +280,9 @@ fn handle_keyboard_raw(
                     if sym == Keysym::from(keysyms::KEY_F) || sym == Keysym::from(keysyms::KEY_f) {
                         return FilterResult::Intercept(CompositorAction::ToggleWindowFloat);
                     }
+                    if sym == Keysym::from(keysyms::KEY_C) || sym == Keysym::from(keysyms::KEY_c) {
+                        return FilterResult::Intercept(CompositorAction::GatherWindowsToCenter);
+                    }
                     if sym == Keysym::from(keysyms::KEY_Return) {
                         return FilterResult::Intercept(CompositorAction::PromoteToMaster);
                     }
@@ -354,6 +358,9 @@ fn handle_keyboard_raw(
                     }
                     if sym == Keysym::from(keysyms::KEY_h) || sym == Keysym::from(keysyms::KEY_H) {
                         return FilterResult::Intercept(CompositorAction::MinimizeFocused);
+                    }
+                    if sym == Keysym::from(keysyms::KEY_c) || sym == Keysym::from(keysyms::KEY_C) {
+                        return FilterResult::Intercept(CompositorAction::GatherWindowsToCenter);
                     }
                     if !modifiers.ctrl
                         && !modifiers.alt
@@ -448,6 +455,9 @@ fn handle_keyboard_raw(
             CompositorAction::ToggleFullscreen => state.toggle_fullscreen_focused(),
             CompositorAction::MinimizeFocused => state.minimize_focused(serial),
             CompositorAction::RestoreLastMinimized => state.restore_last_minimized(serial),
+            CompositorAction::GatherWindowsToCenter => {
+                state.gather_windows_to_center();
+            }
             CompositorAction::ArrowDir(dx, dy) => {
                 if state.wm.is_auto_tiling() {
                     let focused_maximized = state
@@ -1009,21 +1019,12 @@ fn handle_pointer_button_raw(
                                     .map(|s| s.w)
                                     .unwrap_or(old_size.w)
                                     .max(200);
-                                let new_h = update
-                                    .configure_size
-                                    .map(|s| s.h)
-                                    .unwrap_or(old_size.h)
-                                    .max(120);
                                 let ratio_x = ((pos.x - old_loc.x as f64) / old_size.w as f64)
                                     .clamp(0.12, 0.88);
                                 let raw_x = (pos.x - new_w as f64 * ratio_x).round() as i32;
                                 let raw_y = (pos.y - 24.0).round() as i32;
-                                let drag_bounds = state.drag_bounds_for(id);
-                                let adjusted = crate::grabs::clamp_move_location(
-                                    (raw_x, raw_y).into(),
-                                    (new_w, new_h).into(),
-                                    drag_bounds,
-                                );
+                                let adjusted: smithay::utils::Point<i32, smithay::utils::Logical> =
+                                    (raw_x, raw_y).into();
                                 state.space.map_element(window.clone(), adjusted, true);
                                 state
                                     .wm

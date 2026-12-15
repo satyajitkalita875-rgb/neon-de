@@ -91,6 +91,11 @@ const ACTIVE_SHORTCUTS: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         group: "Windows",
+        action: "Gather All Windows to Display Center",
+        keys: "Super + C  /  Super + Shift + C",
+    },
+    ShortcutEntry {
+        group: "Windows",
         action: "Toggle Floating Window",
         keys: "Super + Shift + F",
     },

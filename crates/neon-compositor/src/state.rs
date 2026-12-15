@@ -2582,14 +2582,11 @@ impl NeonState {
             }
             None => {
                 // If dragging a tiled window and released without swapping, snap smoothly back to its tile.
+                // Floating windows remain freely where dropped (even partially/fully off-screen).
                 if is_tiled
                     && let Some(ws_id) = self.wm.get(dragged_id).map(|w| w.workspace_id)
                 {
                     self.relayout_auto_tiling_for_workspace(ws_id);
-                } else {
-                    // Ensure a dropped floating window finishes cleanly inside the work area
-                    // (also prevents multi-monitor drag drops from straddling off-screen).
-                    self.clamp_floating_window_to_work_area(dragged_id);
                 }
             }
         }
@@ -2699,15 +2696,10 @@ impl NeonState {
             .unwrap_or(updated.current_geometry.size.h)
             .clamp(80, 4320);
 
-        let bounds = self.drag_bounds_for(id);
-        let clamped_rect = bounds.clamp_rect(WmRect::new(
-            neon_window_manager::geometry::Point::new(raw_x, raw_y),
-            neon_window_manager::geometry::Size::new(raw_w, raw_h),
-        ));
-        let target_w = clamped_rect.size.w;
-        let target_h = clamped_rect.size.h;
-        let target_loc: Point<i32, Logical> = from_wm_point(clamped_rect.loc);
-        let target_size: Size<i32, Logical> = from_wm_size(clamped_rect.size);
+        let target_w = raw_w;
+        let target_h = raw_h;
+        let target_loc: Point<i32, Logical> = (raw_x, raw_y).into();
+        let target_size: Size<i32, Logical> = (target_w, target_h).into();
         let size_changed =
             target_w != updated.current_geometry.size.w || target_h != updated.current_geometry.size.h;
 
@@ -2784,6 +2776,56 @@ impl NeonState {
         self.apply_layout_update(&update);
         self.needs_redraw = true;
         true
+    }
+
+    /// Gathers all visible floating & snapped windows on the active workspace smoothly back into
+    /// the center of the display using NEON DE's native geometry transition spring animation.
+    pub fn gather_windows_to_center(&mut self) -> usize {
+        let work_area = self.work_area();
+        let mut updates = self.wm.gather_windows_to_center(work_area);
+        if updates.is_empty() {
+            return 0;
+        }
+        for update in &mut updates {
+            // Keep SSD titlebar chrome below the top panel too.
+            if self.ssd_windows.contains(&update.id)
+                && let Some(mut loc) = update.target_location
+                && let Some(sz) = update.configure_size
+            {
+                let eff_wa = self.effective_work_area_for(update.id);
+                let fit_sz = eff_wa.clamp_size(sz);
+                loc = eff_wa.clamp_origin(loc, fit_sz);
+                update.target_location = Some(loc);
+                update.configure_size = Some(fit_sz);
+                if let Some(rec) = self.wm.get_mut(update.id) {
+                    let r = WmRect::new(loc, fit_sz);
+                    rec.floating_geometry = r;
+                    rec.current_geometry = r;
+                }
+            }
+
+            self.begin_geometry_transition(update.id, update.configure_size);
+            if let Some(window) = self.find_window_by_id(update.id)
+                && let Some(x11) = window.x11_surface()
+            {
+                let _ = x11.set_maximized(false);
+                let _ = x11.set_fullscreen(false);
+                if let (Some(loc), Some(sz)) = (update.target_location, update.configure_size) {
+                    let _ = x11.configure(Rectangle::new(from_wm_point(loc), from_wm_size(sz)));
+                }
+            }
+            self.apply_layout_update(update);
+        }
+        // Raise in gathered order so the focused window finishes cleanly on top in the center.
+        for update in &updates {
+            if let Some(window) = self.find_window_by_id(update.id) {
+                self.space.raise_element(&window, false);
+            }
+        }
+        self.sync_x11_stacking_order();
+        info!(count = updates.len(), "Gathered windows smoothly to display center");
+        self.needs_redraw = true;
+        updates.len()
     }
 
     pub fn unmaximize_or_minimize_focused(&mut self, serial: Serial) {
@@ -3211,9 +3253,6 @@ impl NeonState {
                 self.apply_layout_update(&update);
             }
         }
-        // Keep floating windows inside the updated work area as well so changing dock/panel
-        // height, mode, or display geometry never strands windows off-screen or behind chrome.
-        self.clamp_floating_windows_to_work_area();
     }
 
     /// Spawns a Wayland client process wired strictly to NEON DE's Wayland & IPC sockets.

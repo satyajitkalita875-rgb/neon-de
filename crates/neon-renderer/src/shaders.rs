@@ -412,12 +412,8 @@ void main() {
     r = min(r, min(half_size.x, half_size.y));
 
     vec2 rel = abs(win_pos - half_size);
-    float mask = 1.0;
-
-    if (rel.x > half_size.x || rel.y > half_size.y) {
-        float d_box = length(max(rel - half_size, vec2(0.0)));
-        mask = 1.0 - smoothstep(0.0, 1.0, d_box);
-    }
+    float d_edge = max(rel.x - half_size.x, rel.y - half_size.y);
+    float mask = 1.0 - smoothstep(-0.5, 0.5, d_edge);
 
     if (r > 0.5) {
         vec2 corner_vec = rel - (half_size - vec2(r));

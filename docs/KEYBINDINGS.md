@@ -33,6 +33,7 @@ Complete reference of active keyboard shortcuts, Quick Look controls, pointer gr
 | Minimize Window | `Super + H` | |
 | Restore Last Minimized Window | `Super + Shift + H` | |
 | Snap Window Left / Right | `Super + Left` / `Super + Right` | In floating/snap mode |
+| Gather All Windows to Display Center | `Super + C`, `Super + Shift + C` | Pulls off-screen & scattered windows smoothly into the middle of the screen |
 | Toggle Fullscreen | `Super + F`, `Super + F11` | |
 | Toggle Floating / Tiled State | `Super + Shift + F` | |
 | Toggle Auto-Tiling | `Super + T` | |
