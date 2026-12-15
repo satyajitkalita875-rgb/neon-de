@@ -34,8 +34,8 @@ Only non-minimized windows belonging to the active workspace are mapped in Smith
 | `Super + Return` | Spawn terminal inside NEON DE |
 | `Alt + Tab` | Cycle focus across visible windows on active workspace |
 | `Alt + Q` / `Super + Q` | Graceful close (`xdg_toplevel.close`) on focused window |
-| `Alt + Left Drag` | Interactive move (auto-restores floating if maximized/snapped) |
-| `Alt + Right Drag` | Interactive resize |
+| `Super + Left Drag` | Interactive move (auto-restores floating if maximized/snapped; `Alt + Click` stays free for apps) |
+| `Super + Right Drag` | Interactive resize |
 | `Super + Left` / `Super + Right` | Toggle Left Half / Right Half smart snap |
 | `Super + Up` | Toggle Maximize |
 | `Super + Down` | Restore Floating (or Minimize if already Floating) |

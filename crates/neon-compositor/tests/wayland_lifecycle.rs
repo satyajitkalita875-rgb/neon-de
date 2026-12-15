@@ -2284,6 +2284,244 @@ fn super_left_move_super_right_resize_and_maximize_respects_topbar() {
 }
 
 #[test]
+fn alt_left_and_right_click_forward_to_maximized_app_without_unmaximizing() {
+    use std::sync::Mutex;
+    use neon_compositor::input::process_input_event;
+    use smithay::backend::input::{
+        ButtonState, Device, DeviceCapability, Event as InputEventTrait, InputBackend, InputEvent,
+        KeyState, KeyboardKeyEvent, PointerButtonEvent, UnusedEvent,
+    };
+
+    fn pump_display(display: &mut Display<NeonState>, state: &mut NeonState) {
+        display.dispatch_clients(state).unwrap();
+        display.flush_clients().unwrap();
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct Dev;
+    impl Device for Dev {
+        fn id(&self) -> String {
+            "mock-alt-click-dev".into()
+        }
+        fn name(&self) -> String {
+            "mock-alt-click-dev".into()
+        }
+        fn has_capability(&self, _: DeviceCapability) -> bool {
+            true
+        }
+        fn usb_id(&self) -> Option<(u32, u32)> {
+            None
+        }
+        fn syspath(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+    }
+    struct MockKey {
+        code: u32,
+        state: KeyState,
+    }
+    impl InputEventTrait<MockB> for MockKey {
+        fn time(&self) -> u64 {
+            1000
+        }
+        fn device(&self) -> Dev {
+            Dev
+        }
+    }
+    impl KeyboardKeyEvent<MockB> for MockKey {
+        fn key_code(&self) -> smithay::input::keyboard::Keycode {
+            smithay::input::keyboard::Keycode::new(self.code)
+        }
+        fn state(&self) -> KeyState {
+            self.state
+        }
+        fn count(&self) -> u32 {
+            1
+        }
+    }
+    struct MockBtn {
+        button: u32,
+        state: ButtonState,
+    }
+    impl InputEventTrait<MockB> for MockBtn {
+        fn time(&self) -> u64 {
+            1100
+        }
+        fn device(&self) -> Dev {
+            Dev
+        }
+    }
+    impl PointerButtonEvent<MockB> for MockBtn {
+        fn button_code(&self) -> u32 {
+            self.button
+        }
+        fn state(&self) -> ButtonState {
+            self.state
+        }
+    }
+    struct MockB;
+    impl InputBackend for MockB {
+        type Device = Dev;
+        type KeyboardKeyEvent = MockKey;
+        type PointerAxisEvent = UnusedEvent;
+        type PointerButtonEvent = MockBtn;
+        type PointerMotionEvent = UnusedEvent;
+        type PointerMotionAbsoluteEvent = UnusedEvent;
+        type GestureSwipeBeginEvent = UnusedEvent;
+        type GestureSwipeUpdateEvent = UnusedEvent;
+        type GestureSwipeEndEvent = UnusedEvent;
+        type GesturePinchBeginEvent = UnusedEvent;
+        type GesturePinchUpdateEvent = UnusedEvent;
+        type GesturePinchEndEvent = UnusedEvent;
+        type GestureHoldBeginEvent = UnusedEvent;
+        type GestureHoldEndEvent = UnusedEvent;
+        type TouchDownEvent = UnusedEvent;
+        type TouchUpEvent = UnusedEvent;
+        type TouchMotionEvent = UnusedEvent;
+        type TouchCancelEvent = UnusedEvent;
+        type TouchFrameEvent = UnusedEvent;
+        type TabletToolAxisEvent = UnusedEvent;
+        type TabletToolProximityEvent = UnusedEvent;
+        type TabletToolTipEvent = UnusedEvent;
+        type TabletToolButtonEvent = UnusedEvent;
+        type SwitchToggleEvent = UnusedEvent;
+        type SpecialEvent = UnusedEvent;
+    }
+
+    let (_el, mut display, mut state) = create_headless_server();
+    let (server_sock, client_sock) = UnixStream::pair().unwrap();
+    state.insert_client(server_sock);
+
+    let mapped = Arc::new(AtomicBool::new(false));
+    let allow_exit = Arc::new(AtomicBool::new(false));
+    let buttons = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let keys = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let mapped_c = Arc::clone(&mapped);
+    let allow_exit_c = Arc::clone(&allow_exit);
+    let buttons_c = Arc::clone(&buttons);
+    let keys_c = Arc::clone(&keys);
+
+    let client_handle = thread::spawn(move || {
+        let conn = Connection::from_socket(client_sock).unwrap();
+        let mut queue = conn.new_event_queue::<TestClientState>();
+        let qh = queue.handle();
+        let mut cstate = TestClientState::default();
+
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut cstate).unwrap();
+
+        let compositor = cstate.compositor.clone().unwrap();
+        let shm = cstate.shm.clone().unwrap();
+        let wm_base = cstate.wm_base.clone().unwrap();
+
+        let surface = compositor.create_surface(&qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        toplevel.set_title("PhotoScape X".into());
+        surface.commit();
+        queue.roundtrip(&mut cstate).unwrap();
+
+        let (_f, pool, buffer) = create_shm_buffer(&shm, &qh, 400, 300);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut cstate).unwrap();
+
+        mapped_c.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !allow_exit_c.load(Ordering::SeqCst) && Instant::now() < deadline {
+            queue.roundtrip(&mut cstate).unwrap();
+            *buttons_c.lock().unwrap() = cstate.received_pointer_buttons.clone();
+            *keys_c.lock().unwrap() = cstate.received_keys.clone();
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        toplevel.destroy();
+        xdg_surface.destroy();
+        buffer.destroy();
+        pool.destroy();
+        surface.destroy();
+        conn.flush().unwrap();
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !mapped.load(Ordering::SeqCst) && Instant::now() < deadline {
+        pump_display(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    pump_display(&mut display, &mut state);
+
+    let wid = state.wm.all_window_ids()[0];
+    state.toggle_maximize_window(wid);
+    pump_display(&mut display, &mut state);
+    assert!(state.wm.get(wid).unwrap().mode.is_maximized());
+
+    // Move pointer inside the maximized window canvas and hold Alt_L (evdev 56 + 8 = 64).
+    state.pointer_location = (320.0, 220.0).into();
+    process_input_event::<MockB>(
+        &mut state,
+        InputEvent::Keyboard {
+            event: MockKey {
+                code: 64,
+                state: KeyState::Pressed,
+            },
+        },
+    );
+
+    // Alt + Left-Click and Alt + Right-Click must pass directly through to the app
+    // without unmaximizing ("shrinking") the window or starting a compositor grab.
+    for btn in [0x110_u32, 0x111_u32] {
+        process_input_event::<MockB>(
+            &mut state,
+            InputEvent::PointerButton {
+                event: MockBtn {
+                    button: btn,
+                    state: ButtonState::Pressed,
+                },
+            },
+        );
+        process_input_event::<MockB>(
+            &mut state,
+            InputEvent::PointerButton {
+                event: MockBtn {
+                    button: btn,
+                    state: ButtonState::Released,
+                },
+            },
+        );
+    }
+
+    for _ in 0..8 {
+        pump_display(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let rec = state.wm.get(wid).unwrap();
+    assert!(
+        rec.mode.is_maximized(),
+        "Alt+Click must NOT unmaximize or shrink the active window (mode={:?})",
+        rec.mode
+    );
+    let btns = buttons.lock().unwrap().clone();
+    let rx_keys = keys.lock().unwrap().clone();
+    assert!(
+        rx_keys.contains(&56),
+        "Application must receive Alt_L modifier key press (got {rx_keys:?})"
+    );
+    assert!(
+        btns.contains(&0x110) && btns.contains(&0x111),
+        "Application must receive both Alt+Left-Click and Alt+Right-Click (got {btns:?})"
+    );
+
+    allow_exit.store(true, Ordering::SeqCst);
+    let end_deadline = Instant::now() + Duration::from_secs(2);
+    while !client_handle.is_finished() && Instant::now() < end_deadline {
+        pump_display(&mut display, &mut state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    client_handle.join().unwrap();
+}
+
+#[test]
 fn window_buttons_double_click_maximize_and_dock_minimize_close_animations() {
     use neon_compositor::{input::process_input_event, state::TitlebarHit};
     use neon_config::WindowButtonLayout;

@@ -96,6 +96,16 @@ const ACTIVE_SHORTCUTS: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         group: "Windows",
+        action: "Move Window with Mouse",
+        keys: "Super + Left-Drag",
+    },
+    ShortcutEntry {
+        group: "Windows",
+        action: "Resize Window or Tiling Divider",
+        keys: "Super + Right-Drag",
+    },
+    ShortcutEntry {
+        group: "Windows",
         action: "Toggle Floating Window",
         keys: "Super + Shift + F",
     },

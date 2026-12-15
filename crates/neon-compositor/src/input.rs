@@ -979,9 +979,10 @@ fn handle_pointer_button_raw(
                 return;
             }
 
-            // Super+Left-Click or Alt+Left-Click interactive window Move (auto-unmaximizes/unsnaps cleanly;
-            // keeps tiled windows tiled so Hyprland drag-to-swap works smoothly).
-            if (super_held || alt_held) && button == BTN_LEFT {
+            // Super+Left-Click interactive window Move (keeps Alt+Left-Click free for in-app
+            // shortcuts such as color pickers / clone tools in image editors, multi-cursor, etc.;
+            // auto-unmaximizes/unsnaps cleanly; keeps tiled windows tiled so drag-to-swap works).
+            if super_held && button == BTN_LEFT {
                 let old_loc = window_loc;
                 let old_size = window.geometry().size;
                 if let Some(id) = window_id(&window) {
@@ -1068,9 +1069,10 @@ fn handle_pointer_button_raw(
                 return;
             }
 
-            // Super+Right-Click or Alt+Right-Click interactive quadrant-smart window Resize
-            // (live split-divider resize when the window is tiled!).
-            if (super_held || alt_held) && button == BTN_RIGHT {
+            // Super+Right-Click interactive quadrant-smart window Resize (keeps Alt+Right-Click free
+            // for in-app shortcuts such as brush size / zoom in creative tools; live split-divider
+            // resize when the window is tiled!).
+            if super_held && button == BTN_RIGHT {
                 if let Some(id) = window_id(&window) {
                     let is_tiled = state.wm.is_auto_tiling()
                         && state.wm.get(id).is_some_and(|w| w.mode.is_tiled());

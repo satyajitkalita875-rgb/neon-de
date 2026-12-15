@@ -44,8 +44,8 @@ Complete reference of active keyboard shortcuts, Quick Look controls, pointer gr
 | Promote Window to Master | `Super + Shift + Return` | |
 | Resize Tile Split Ratio | `Super + Ctrl + Left / Right / Up / Down` | |
 | Reset Tile Split Ratios | `Super + Ctrl + 0`, `Super + Ctrl + =` | |
-| Move Window with Mouse | `Super + Left-Drag`, `Alt + Left-Drag` | |
-| Resize Window or Tiling Divider | `Super + Right-Drag`, `Alt + Right-Drag` | Quadrant-smart edge resize |
+| Move Window with Mouse | `Super + Left-Drag` | `Alt + Left-Click` stays free for apps |
+| Resize Window or Tiling Divider | `Super + Right-Drag` | Quadrant-smart edge resize (`Alt + Right-Click` stays free for apps) |
 
 ---
 

@@ -29,7 +29,7 @@ Inside the nested NEON DE window:
 - Press `Super + Space` (or click **Activities** / the Dock app grid button) to open the **Activities Overview** with live search, workspace previews, open window cards, and the XDG Application Grid; press `Esc` to close.
 - Type commands into the terminal to verify keyboard focus and XKB translation.
 - Click between multiple windows to verify click-to-focus and stacking raise.
-- Drag with `Alt + Left Mouse` to move windows, `Alt + Right Mouse` to resize.
+- Drag with `Super + Left Mouse` to move windows, `Super + Right Mouse` to resize (`Alt + Click` stays reserved for apps).
 - Use `Super + Left/Right` (smart snap), `Super + Up` (maximize), `Super + H` / `Super + Shift + H` (minimize/restore), and `Super + Page_Up/Page_Down` or `Ctrl + Alt + Left/Right` (dynamic workspaces).
 - Press `Super + Return` to spawn an additional terminal.
 - Press `Alt + Tab` to cycle focus.
