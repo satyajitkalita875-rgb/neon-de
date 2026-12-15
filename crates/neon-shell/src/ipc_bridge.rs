@@ -18,11 +18,13 @@ use tracing::{debug, info, warn};
 #[allow(clippy::large_enum_variant)]
 pub enum ShellIpcUpdate {
     Snapshot(DesktopSnapshot),
+    Diagnostics(neon_ipc::DiagnosticsInfo),
     OverviewToggled(bool),
     ScreenshotUiRequested,
     ClipboardToggleRequested,
     DynamicIslandToggleRequested,
     SpotlightToggleRequested,
+    QuickLookToggleRequested,
     DragStateChanged(bool),
     ContextMenuRequested {
         x: i32,
@@ -64,6 +66,7 @@ pub fn start_ipc_bridge(socket_path: PathBuf) -> (IpcCommandSender, Receiver<She
     // Command sender thread
     {
         let cmd_socket = socket_path.clone();
+        let diag_tx = update_tx.clone();
         thread::spawn(move || {
             let mut client: Option<IpcClient> = None;
             while let Ok(req) = cmd_rx.recv() {
@@ -85,6 +88,11 @@ pub fn start_ipc_bridge(socket_path: PathBuf) -> (IpcCommandSender, Receiver<She
                             } = res
                             {
                                 persist_legacy_window_behavior_update(&req, behavior);
+                            } else if let IpcResult::Ok {
+                                payload: IpcPayload::Diagnostics { diagnostics },
+                            } = res
+                            {
+                                let _ = diag_tx.send(ShellIpcUpdate::Diagnostics(diagnostics));
                             }
                         }
                         Err(err) => {
@@ -166,6 +174,14 @@ pub fn start_ipc_bridge(socket_path: PathBuf) -> (IpcCommandSender, Receiver<She
                                     IpcEvent::SpotlightToggleRequested => {
                                         if update_tx
                                             .send(ShellIpcUpdate::SpotlightToggleRequested)
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
+                                    IpcEvent::QuickLookToggleRequested => {
+                                        if update_tx
+                                            .send(ShellIpcUpdate::QuickLookToggleRequested)
                                             .is_err()
                                         {
                                             return;

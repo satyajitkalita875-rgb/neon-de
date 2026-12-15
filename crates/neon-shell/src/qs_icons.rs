@@ -62,6 +62,12 @@ pub enum QsIconKind {
     LogOut,
     AppDrawer,
     SettingsGear,
+    Expand,
+    Collapse,
+    Play,
+    Pause,
+    SeekBack,
+    SeekForward,
     #[allow(dead_code)]
     Search,
 }
@@ -1097,6 +1103,79 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
             cr.arc(12.0, 12.0, 2.5, 0.0, 2.0 * PI);
             let _ = cr.stroke();
         }
+        QsIconKind::Expand => {
+            cr.set_line_width(2.2);
+            // Top-right outward arrow
+            cr.new_path();
+            cr.move_to(14.5, 4.6);
+            cr.line_to(19.4, 4.6);
+            cr.line_to(19.4, 9.5);
+            cr.move_to(13.6, 10.4);
+            cr.line_to(19.4, 4.6);
+            // Bottom-left outward arrow
+            cr.move_to(9.5, 19.4);
+            cr.line_to(4.6, 19.4);
+            cr.line_to(4.6, 14.5);
+            cr.move_to(10.4, 13.6);
+            cr.line_to(4.6, 19.4);
+            let _ = cr.stroke();
+        }
+        QsIconKind::Collapse => {
+            cr.set_line_width(2.2);
+            // Top-right inward arrow
+            cr.new_path();
+            cr.move_to(19.4, 4.6);
+            cr.line_to(13.8, 10.2);
+            cr.move_to(13.8, 5.4);
+            cr.line_to(13.8, 10.2);
+            cr.line_to(18.6, 10.2);
+            // Bottom-left inward arrow
+            cr.move_to(4.6, 19.4);
+            cr.line_to(10.2, 13.8);
+            cr.move_to(5.4, 13.8);
+            cr.line_to(10.2, 13.8);
+            cr.line_to(10.2, 18.6);
+            let _ = cr.stroke();
+        }
+        QsIconKind::Play => {
+            cr.new_path();
+            cr.move_to(8.4, 6.2);
+            cr.curve_to(8.4, 5.2, 9.5, 4.7, 10.4, 5.25);
+            cr.line_to(18.6, 10.8);
+            cr.curve_to(19.4, 11.35, 19.4, 12.65, 18.6, 13.2);
+            cr.line_to(10.4, 18.75);
+            cr.curve_to(9.5, 19.3, 8.4, 18.8, 8.4, 17.8);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        QsIconKind::Pause => {
+            rounded_rect(cr, 7.2, 5.6, 3.3, 12.8, 1.4);
+            let _ = cr.fill();
+            rounded_rect(cr, 13.5, 5.6, 3.3, 12.8, 1.4);
+            let _ = cr.fill();
+        }
+        QsIconKind::SeekBack => {
+            cr.set_line_width(2.25);
+            cr.new_path();
+            cr.move_to(11.4, 6.8);
+            cr.line_to(6.0, 12.0);
+            cr.line_to(11.4, 17.2);
+            cr.move_to(17.8, 6.8);
+            cr.line_to(12.4, 12.0);
+            cr.line_to(17.8, 17.2);
+            let _ = cr.stroke();
+        }
+        QsIconKind::SeekForward => {
+            cr.set_line_width(2.25);
+            cr.new_path();
+            cr.move_to(6.2, 6.8);
+            cr.line_to(11.6, 12.0);
+            cr.line_to(6.2, 17.2);
+            cr.move_to(12.6, 6.8);
+            cr.line_to(18.0, 12.0);
+            cr.line_to(12.6, 17.2);
+            let _ = cr.stroke();
+        }
         QsIconKind::Search => {
             cr.set_line_width(2.3);
             cr.new_path();
@@ -1278,6 +1357,12 @@ mod tests {
             QsIconKind::LogOut,
             QsIconKind::AppDrawer,
             QsIconKind::SettingsGear,
+            QsIconKind::Expand,
+            QsIconKind::Collapse,
+            QsIconKind::Play,
+            QsIconKind::Pause,
+            QsIconKind::SeekBack,
+            QsIconKind::SeekForward,
             QsIconKind::Search,
         ];
 

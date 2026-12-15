@@ -2218,6 +2218,100 @@ button.neon-android-status-pill-btn:active {{
     color: {on_tertiary_container};
 }}
 
+.ui-android .neon-quicklook-backdrop {{
+    background-color: {sl_backdrop};
+}}
+
+.neon-quicklook-card.ui-android,
+.ui-android .neon-quicklook-card {{
+    background-color: {shade_bg};
+    background-image: none;
+    border: 1px solid {card_border};
+    border-radius: 28px;
+    box-shadow: {card_shadow};
+    color: {on_surface};
+}}
+
+.ui-android .neon-quicklook-badge {{
+    background-color: {primary};
+    color: {on_primary};
+    border-radius: 999px;
+}}
+
+.ui-android .neon-quicklook-title,
+.ui-android .neon-quicklook-track-title,
+.ui-android .neon-quicklook-meta-val,
+.ui-android .neon-quicklook-list-name,
+.ui-android textview.neon-quicklook-textview text {{
+    color: {on_surface};
+}}
+
+.ui-android .neon-quicklook-sub,
+.ui-android .neon-quicklook-track-artist,
+.ui-android .neon-quicklook-track-album,
+.ui-android .neon-quicklook-track-tech,
+.ui-android .neon-quicklook-meta-key,
+.ui-android .neon-quicklook-list-meta,
+.ui-android .neon-quicklook-time,
+.ui-android .neon-quicklook-hints {{
+    color: {on_surface_variant};
+}}
+
+.ui-android .neon-quicklook-meta-card,
+.ui-android .neon-quicklook-transport,
+.ui-android .neon-quicklook-album-art {{
+    background-color: {surface_container_high};
+    border-color: {tile_border};
+    border-radius: 20px;
+    box-shadow: none;
+}}
+
+.ui-android .neon-quicklook-pdf-bar,
+.ui-android .neon-quicklook-badge,
+.ui-android .neon-quicklook-counter {{
+    background-color: {surface_container_highest};
+    border-color: transparent;
+    color: {on_surface_variant};
+    border-radius: 999px;
+    box-shadow: none;
+}}
+
+.ui-android button.neon-quicklook-primary-btn,
+.ui-android button.neon-quicklook-transport-play,
+.ui-android button.neon-quicklook-strip-chip.active {{
+    background-color: {primary};
+    color: {on_primary};
+    border-radius: 999px;
+    box-shadow: none;
+}}
+
+.ui-android button.neon-quicklook-icon-btn,
+.ui-android button.neon-quicklook-close-btn {{
+    background-color: {surface_container_highest};
+    color: {on_surface};
+    border: none;
+    border-radius: 999px;
+    box-shadow: none;
+}}
+
+.ui-android button.neon-quicklook-icon-btn:hover,
+.ui-android button.neon-quicklook-close-btn:hover {{
+    background-color: {secondary_container};
+    color: {on_secondary_container};
+}}
+
+.ui-android button.neon-quicklook-strip-chip {{
+    background-color: {secondary_container};
+    color: {on_secondary_container};
+    border: none;
+    border-radius: 999px;
+    box-shadow: none;
+}}
+
+.ui-android separator.neon-quicklook-sep {{
+    background-color: {outline_variant};
+}}
+
 /* ===================== 7. ANDROID CONTEXT MENUS, WORKSPACES & LIVE UPDATES ISLAND ===================== */
 
 .neon-ctx-menu.ui-android,
@@ -2999,6 +3093,7 @@ mod tests {
             ".neon-toast-card.ui-android",
             ".neon-power-menu-card.ui-android",
             ".neon-spotlight-card.ui-android",
+            ".neon-quicklook-card.ui-android",
             ".neon-ctx-menu.ui-android",
             ".neon-island-canvas.ui-android .neon-island-shell",
         ] {

@@ -43,6 +43,7 @@ cargo run -p neon-compositor -- --command weston-terminal
 
 ## Documentation
 
+- [Keybindings & Gestures](docs/KEYBINDINGS.md)
 - [System Architecture](docs/SYSTEM_ARCHITECTURE.md)
 - [Development Roadmap](docs/DEVELOPMENT_ROADMAP.md)
 - [Wayland Protocols](docs/WAYLAND_PROTOCOLS.md)

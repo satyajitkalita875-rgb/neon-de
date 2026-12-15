@@ -5,15 +5,18 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{Mutex, OnceLock},
     time::UNIX_EPOCH,
 };
 
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, ContentFit, GestureClick, Grid,
-    Label, Orientation, Overlay, Picture, gdk, gdk_pixbuf, gio, glib, prelude::*,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, ContentFit, EventControllerKey,
+    GestureClick, Grid, Label, Orientation, Overlay, Picture, gdk, gdk_pixbuf, gio, glib,
+    prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use neon_ipc::{AppearanceInfo, IpcRequest};
@@ -287,6 +290,9 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     }
 }
 
+const DESKTOP_ROWS_PER_COL: usize = 6;
+type QuickLookHook = Rc<RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>>;
+
 /// Live background wallpaper + interactive Desktop Icons (`~/Desktop`) surface managed by `neon-shell`.
 #[derive(Clone)]
 pub struct WallpaperLayer {
@@ -298,7 +304,9 @@ pub struct WallpaperLayer {
     sort_by: Rc<RefCell<String>>,
     last_icon_theme: Rc<RefCell<String>>,
     last_dir_sig: Rc<Cell<u64>>,
-    selected_tile: Rc<RefCell<Option<Button>>>,
+    item_tiles: Rc<RefCell<Vec<(PathBuf, Button)>>>,
+    selected_paths: Rc<RefCell<Vec<PathBuf>>>,
+    on_quick_look: QuickLookHook,
     context_menu: ContextMenuOverlay,
     ipc: IpcCommandSender,
 }
@@ -325,7 +333,7 @@ impl WallpaperLayer {
             window.set_anchor(Edge::Left, true);
             window.set_anchor(Edge::Right, true);
             window.set_exclusive_zone(-1);
-            window.set_keyboard_mode(KeyboardMode::None);
+            window.set_keyboard_mode(KeyboardMode::OnDemand);
         }
 
         let overlay = Overlay::new();
@@ -347,16 +355,20 @@ impl WallpaperLayer {
         icons_grid.set_visible(true);
         overlay.add_overlay(&icons_grid);
 
-        let selected_tile: Rc<RefCell<Option<Button>>> = Rc::new(RefCell::new(None));
+        let item_tiles: Rc<RefCell<Vec<(PathBuf, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+        let selected_paths: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+        let on_quick_look: QuickLookHook = Rc::new(RefCell::new(None));
 
         // Left-clicking empty wallpaper clears Desktop icon selection.
         {
             let clear_click = GestureClick::new();
             clear_click.set_button(1);
-            let sel = Rc::clone(&selected_tile);
+            let tiles_c = Rc::clone(&item_tiles);
+            let sel_c = Rc::clone(&selected_paths);
             clear_click.connect_pressed(move |_, _, _, _| {
-                if let Some(prev) = sel.borrow_mut().take() {
-                    prev.remove_css_class("selected");
+                sel_c.borrow_mut().clear();
+                for (_, btn) in tiles_c.borrow().iter() {
+                    btn.remove_css_class("selected");
                 }
             });
             picture.add_controller(clear_click);
@@ -387,15 +399,128 @@ impl WallpaperLayer {
             sort_by: Rc::new(RefCell::new("name".to_string())),
             last_icon_theme: Rc::new(RefCell::new(String::new())),
             last_dir_sig: Rc::new(Cell::new(0)),
-            selected_tile,
+            item_tiles,
+            selected_paths,
+            on_quick_look,
             context_menu,
             ipc,
         };
+        layer.wire_keyboard();
         if let Some(default_wp) = resolve_wallpaper_path(None, false) {
             layer.apply_path(&default_wp);
         }
         layer.refresh_icons();
         layer
+    }
+
+    /// Registers a hook launched when Desktop files are opened in Quick Look (`Ctrl+Space`/`Space`).
+    pub fn set_on_quick_look<F: Fn(Vec<PathBuf>) + 'static>(&self, cb: F) {
+        *self.on_quick_look.borrow_mut() = Some(Box::new(cb));
+    }
+
+    /// Returns currently selected Desktop icon paths (or empty if none are selected).
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selected_paths.borrow().clone()
+    }
+
+    /// Moves Desktop selection one cell in `(dx, dy)` and returns the newly selected path list.
+    pub fn step_selection(&self, dx: i32, dy: i32) -> Vec<PathBuf> {
+        let tiles = self.item_tiles.borrow();
+        if tiles.is_empty() {
+            return Vec::new();
+        }
+        let cur_first = self.selected_paths.borrow().first().cloned();
+        let next_idx = if let Some(ref cur) = cur_first
+            && let Some(idx) = tiles.iter().position(|(p, _)| p == cur)
+        {
+            step_desktop_selection_index(idx, tiles.len(), DESKTOP_ROWS_PER_COL, dx, dy)
+        } else {
+            0
+        };
+        let next_path = tiles[next_idx].0.clone();
+        drop(tiles);
+        self.set_single_selection(&next_path);
+        vec![next_path]
+    }
+
+    fn set_single_selection(&self, path: &Path) {
+        {
+            let mut sel = self.selected_paths.borrow_mut();
+            sel.clear();
+            sel.push(path.to_path_buf());
+        }
+        for (p, btn) in self.item_tiles.borrow().iter() {
+            if p == path {
+                btn.add_css_class("selected");
+            } else {
+                btn.remove_css_class("selected");
+            }
+        }
+    }
+
+    fn trigger_quick_look_selected(&self) -> bool {
+        let paths = self.selected_paths.borrow().clone();
+        if paths.is_empty() {
+            return false;
+        }
+        if let Some(cb) = self.on_quick_look.borrow().as_ref() {
+            cb(paths);
+            return true;
+        }
+        false
+    }
+
+    fn wire_keyboard(&self) {
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let wl = self.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| match key {
+            gdk::Key::space => {
+                if wl.trigger_quick_look_selected() {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+            gdk::Key::Left => {
+                wl.step_selection(-1, 0);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Right => {
+                wl.step_selection(1, 0);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Up => {
+                wl.step_selection(0, -1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Down => {
+                wl.step_selection(0, 1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter => {
+                let paths = wl.selected_paths.borrow().clone();
+                if paths.is_empty() {
+                    return glib::Propagation::Proceed;
+                }
+                for p in &paths {
+                    open_path(p);
+                }
+                glib::Propagation::Stop
+            }
+            gdk::Key::Escape => {
+                if wl.selected_paths.borrow().is_empty() {
+                    return glib::Propagation::Proceed;
+                }
+                wl.selected_paths.borrow_mut().clear();
+                for (_, btn) in wl.item_tiles.borrow().iter() {
+                    btn.remove_css_class("selected");
+                }
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        self.window.add_controller(key_ctrl);
     }
 
     /// Updates wallpaper, desktop icon visibility, and sort mode when appearance changes.
@@ -460,7 +585,7 @@ impl WallpaperLayer {
     pub fn refresh_icons(&self) {
         let dir = desktop_dir();
         self.last_dir_sig.set(desktop_dir_signature(&dir));
-        self.selected_tile.borrow_mut().take();
+        self.item_tiles.borrow_mut().clear();
 
         while let Some(child) = self.icons_grid.first_child() {
             self.icons_grid.remove(&child);
@@ -468,6 +593,7 @@ impl WallpaperLayer {
 
         if !self.show_icons.get() {
             self.icons_grid.set_visible(false);
+            self.selected_paths.borrow_mut().clear();
             return;
         }
         self.icons_grid.set_visible(true);
@@ -562,14 +688,19 @@ impl WallpaperLayer {
             }
         });
 
-        const MAX_ROWS_PER_COL: usize = 6;
+        let prev_sel = self.selected_paths.borrow().clone();
+        let mut retained_sel: Vec<PathBuf> = Vec::new();
         for (idx, item) in entries.into_iter().take(42).enumerate() {
-            let col = (idx / MAX_ROWS_PER_COL) as i32;
-            let row = (idx % MAX_ROWS_PER_COL) as i32;
+            let col = (idx / DESKTOP_ROWS_PER_COL) as i32;
+            let row = (idx % DESKTOP_ROWS_PER_COL) as i32;
 
             let tile = Button::new();
             tile.add_css_class("neon-desktop-icon-tile");
             tile.set_tooltip_text(Some(&item.display_name));
+            if prev_sel.iter().any(|p| p == &item.path) {
+                tile.add_css_class("selected");
+                retained_sel.push(item.path.clone());
+            }
 
             let vbox = GtkBox::new(Orientation::Vertical, 6);
             vbox.set_halign(Align::Center);
@@ -618,21 +749,42 @@ impl WallpaperLayer {
 
             tile.set_child(Some(&vbox));
 
-            // Single-click selects; double-click launches/opens with Android launch-origin tracking.
+            // Single-click selects (Ctrl+Click toggles multi-select); double-click launches/opens
+            // with Android launch-origin tracking.
             {
                 let click = GestureClick::new();
                 click.set_button(1);
-                let sel = Rc::clone(&self.selected_tile);
+                let sel_c = Rc::clone(&self.selected_paths);
+                let tiles_c = Rc::clone(&self.item_tiles);
                 let tile_c = tile.clone();
                 let win_c = self.window.clone();
                 let ipc_c = self.ipc.clone();
                 let p = item.path.clone();
                 click.connect_pressed(move |gesture, n_press, _, _| {
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
-                    if let Some(prev) = sel.borrow_mut().replace(tile_c.clone()) {
-                        prev.remove_css_class("selected");
+                    let ctrl = gesture
+                        .current_event_state()
+                        .contains(gdk::ModifierType::CONTROL_MASK);
+                    if ctrl && n_press == 1 {
+                        let mut sel = sel_c.borrow_mut();
+                        if let Some(pos) = sel.iter().position(|x| x == &p) {
+                            sel.remove(pos);
+                            tile_c.remove_css_class("selected");
+                        } else {
+                            sel.push(p.clone());
+                            tile_c.add_css_class("selected");
+                        }
+                    } else {
+                        {
+                            let mut sel = sel_c.borrow_mut();
+                            sel.clear();
+                            sel.push(p.clone());
+                        }
+                        for (_, btn) in tiles_c.borrow().iter() {
+                            btn.remove_css_class("selected");
+                        }
+                        tile_c.add_css_class("selected");
                     }
-                    tile_c.add_css_class("selected");
                     if n_press >= 2 {
                         if let Some(bounds) = tile_c.compute_bounds(&win_c) {
                             let cx = (bounds.x() + bounds.width() * 0.5).round() as i32;
@@ -645,21 +797,30 @@ impl WallpaperLayer {
                 tile.add_controller(click);
             }
 
-            // Right-click selects tile & opens the Files & Folders macOS context menu!
+            // Right-click selects tile (preserving multi-selection when already selected)
+            // and opens the Files & Folders macOS context menu!
             {
                 let rc = GestureClick::new();
                 rc.set_button(3);
                 let cm = self.context_menu.clone();
-                let sel = Rc::clone(&self.selected_tile);
+                let sel_c = Rc::clone(&self.selected_paths);
+                let tiles_c = Rc::clone(&self.item_tiles);
                 let win_c = self.window.clone();
                 let tile_c = tile.clone();
-                let p = item.path;
+                let p = item.path.clone();
                 rc.connect_pressed(move |gesture, _, lx, ly| {
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
-                    if let Some(prev) = sel.borrow_mut().replace(tile_c.clone()) {
-                        prev.remove_css_class("selected");
+                    {
+                        let mut sel = sel_c.borrow_mut();
+                        if !sel.iter().any(|x| x == &p) {
+                            sel.clear();
+                            sel.push(p.clone());
+                            for (_, btn) in tiles_c.borrow().iter() {
+                                btn.remove_css_class("selected");
+                            }
+                            tile_c.add_css_class("selected");
+                        }
                     }
-                    tile_c.add_css_class("selected");
                     let (sx, sy) = tile_c
                         .compute_bounds(&win_c)
                         .map(|b| ((b.x() as f64 + lx).round() as i32, (b.y() as f64 + ly).round() as i32))
@@ -669,8 +830,10 @@ impl WallpaperLayer {
                 tile.add_controller(rc);
             }
 
+            self.item_tiles.borrow_mut().push((item.path, tile.clone()));
             self.icons_grid.attach(&tile, col, row, 1, 1);
         }
+        *self.selected_paths.borrow_mut() = retained_sel;
     }
 
     fn apply_path(&self, path: &Path) {
@@ -781,4 +944,384 @@ pub fn resolve_wallpaper_path(explicit: Option<&str>, is_light: bool) -> Option<
     }
 
     candidates.into_iter().find(|p| p.exists())
+}
+
+/// Computes the next Desktop icon index when stepping `(dx, dy)` in a column-major grid.
+pub fn step_desktop_selection_index(
+    current: usize,
+    total: usize,
+    rows_per_col: usize,
+    dx: i32,
+    dy: i32,
+) -> usize {
+    if total == 0 || rows_per_col == 0 {
+        return 0;
+    }
+    let cur = current.min(total - 1);
+    let step = dx * (rows_per_col as i32) + dy;
+    let next = cur as isize + step as isize;
+    if next < 0 {
+        0
+    } else if next as usize >= total {
+        total - 1
+    } else {
+        next as usize
+    }
+}
+
+/// Edge of the screen where a translucent panel or dock sits over the wallpaper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WallpaperBarEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct WallpaperSampleCacheKey {
+    path: PathBuf,
+    mtime_ns: u128,
+    len: u64,
+    aspect_milli: u32,
+}
+
+static WALLPAPER_EDGE_CACHE: OnceLock<Mutex<HashMap<WallpaperSampleCacheKey, [[f64; 3]; 4]>>> =
+    OnceLock::new();
+
+fn cover_crop_rect(w: usize, h: usize, out_aspect: f64) -> (usize, usize, usize, usize) {
+    if w == 0 || h == 0 {
+        return (0, 0, 0, 0);
+    }
+    let aspect = out_aspect.clamp(0.4, 4.0);
+    let img_aspect = w as f64 / h as f64;
+    if img_aspect > aspect {
+        let vis_w = ((h as f64 * aspect).round() as usize).clamp(1, w);
+        let x0 = (w - vis_w) / 2;
+        (x0, 0, x0 + vis_w, h)
+    } else {
+        let vis_h = ((w as f64 / aspect).round() as usize).clamp(1, h);
+        let y0 = (h - vis_h) / 2;
+        (0, y0, w, y0 + vis_h)
+    }
+}
+
+fn edge_band_rect(
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    edge: WallpaperBarEdge,
+) -> (usize, usize, usize, usize) {
+    let vw = x1.saturating_sub(x0);
+    let vh = y1.saturating_sub(y0);
+    let band_h = ((vh * 10) / 100).max(1).min(vh);
+    let band_w = ((vw * 8) / 100).max(1).min(vw);
+    match edge {
+        WallpaperBarEdge::Top => (x0, y0, x1, y0 + band_h),
+        WallpaperBarEdge::Bottom => (x0, y1 - band_h, x1, y1),
+        WallpaperBarEdge::Left => (x0, y0, x0 + band_w, y1),
+        WallpaperBarEdge::Right => (x1 - band_w, y0, x1, y1),
+    }
+}
+
+/// Samples mean sRGB `[r, g, b]` (`0.0..=1.0`) along the visible `ContentFit::Cover` strip at
+/// `edge` so translucent bars adapt independently when top and bottom wallpaper edges differ.
+pub(crate) fn sample_pixbuf_edge_srgb(
+    pb: &gdk_pixbuf::Pixbuf,
+    edge: WallpaperBarEdge,
+    out_aspect: f64,
+) -> Option<[f64; 3]> {
+    let w = usize::try_from(pb.width()).ok()?;
+    let h = usize::try_from(pb.height()).ok()?;
+    let stride = usize::try_from(pb.rowstride()).ok()?;
+    let n_channels = usize::try_from(pb.n_channels()).ok()?;
+    if w == 0 || h == 0 || n_channels < 3 || stride < w * n_channels {
+        return None;
+    }
+
+    let (vx0, vy0, vx1, vy1) = cover_crop_rect(w, h, out_aspect);
+    let (bx0, by0, bx1, by1) = edge_band_rect(vx0, vy0, vx1, vy1, edge);
+    let pixels = unsafe { pb.pixels() };
+
+    let mut sum_r = 0.0_f64;
+    let mut sum_g = 0.0_f64;
+    let mut sum_b = 0.0_f64;
+    let mut count = 0_usize;
+    for y in by0..by1 {
+        let row = &pixels[y * stride..y * stride + w * n_channels];
+        for x in bx0..bx1 {
+            let off = x * n_channels;
+            sum_r += f64::from(row[off]) / 255.0;
+            sum_g += f64::from(row[off + 1]) / 255.0;
+            sum_b += f64::from(row[off + 2]) / 255.0;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let denom = count as f64;
+    Some([sum_r / denom, sum_g / denom, sum_b / denom])
+}
+
+/// Converts normalized sRGB `[r, g, b]` into WCAG relative luminance (`0.0..=1.0`).
+pub fn srgb_relative_luminance(rgb: [f64; 3]) -> f64 {
+    let lin = |c: f64| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+}
+
+fn edge_index(edge: WallpaperBarEdge) -> usize {
+    match edge {
+        WallpaperBarEdge::Top => 0,
+        WallpaperBarEdge::Bottom => 1,
+        WallpaperBarEdge::Left => 2,
+        WallpaperBarEdge::Right => 3,
+    }
+}
+
+/// Resolves and memoizes the sampled sRGB edge color behind a shell bar or dock.
+pub fn wallpaper_edge_srgb(
+    explicit: Option<&str>,
+    is_light: bool,
+    edge: WallpaperBarEdge,
+    out_w: i32,
+    out_h: i32,
+) -> Option<[f64; 3]> {
+    let path = resolve_wallpaper_path(explicit, is_light)?;
+    let meta = fs::metadata(&path).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let out_aspect = (f64::from(out_w.max(320)) / f64::from(out_h.max(240))).clamp(0.4, 4.0);
+    let key = WallpaperSampleCacheKey {
+        path: path.clone(),
+        mtime_ns,
+        len: meta.len(),
+        aspect_milli: (out_aspect * 1000.0).round() as u32,
+    };
+
+    let cache = WALLPAPER_EDGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(edges) = guard.get(&key)
+    {
+        return Some(edges[edge_index(edge)]);
+    }
+
+    let pb = gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 96, 96, true).ok()?;
+    let edges = [
+        sample_pixbuf_edge_srgb(&pb, WallpaperBarEdge::Top, out_aspect)?,
+        sample_pixbuf_edge_srgb(&pb, WallpaperBarEdge::Bottom, out_aspect)?,
+        sample_pixbuf_edge_srgb(&pb, WallpaperBarEdge::Left, out_aspect)?,
+        sample_pixbuf_edge_srgb(&pb, WallpaperBarEdge::Right, out_aspect)?,
+    ];
+    let result = edges[edge_index(edge)];
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 16 {
+            guard.clear();
+        }
+        guard.insert(key, edges);
+    }
+    Some(result)
+}
+
+/// Returns `true` when bar text/icons should be light (`#F8FAFC`/`#FFFFFF`) and `false` for dark
+/// ink (`#0B1220`), compositing the bar's own translucent tint over `wall_rgb`.
+pub fn effective_bar_uses_light_fg(
+    theme_is_light: bool,
+    high_contrast: bool,
+    is_android: bool,
+    reduce_blur: bool,
+    is_dock_pill: bool,
+    transparency: f32,
+    wall_rgb: Option<[f64; 3]>,
+) -> bool {
+    let fallback_light_fg = !theme_is_light;
+    if high_contrast {
+        return fallback_light_fg;
+    }
+
+    let (bar_rgb, bar_a) = if is_android {
+        let a = if is_dock_pill { 0.96 } else { 0.94 };
+        let rgb = if theme_is_light {
+            [0.94, 0.95, 0.97]
+        } else {
+            [0.10, 0.11, 0.14]
+        };
+        (rgb, a)
+    } else {
+        let raw_t = f64::from(transparency).clamp(0.0, 1.0);
+        let a = if reduce_blur {
+            raw_t
+        } else if is_dock_pill {
+            (raw_t * 0.56).clamp(0.0, 0.90)
+        } else {
+            (raw_t * 0.62).clamp(0.0, 0.92)
+        };
+        let rgb = if theme_is_light {
+            [246.0 / 255.0, 248.0 / 255.0, 253.0 / 255.0]
+        } else {
+            [16.0 / 255.0, 18.0 / 255.0, 26.0 / 255.0]
+        };
+        (rgb, a)
+    };
+
+    let Some(wall) = wall_rgb else {
+        return fallback_light_fg;
+    };
+
+    let eff = [
+        bar_rgb[0] * bar_a + wall[0] * (1.0 - bar_a),
+        bar_rgb[1] * bar_a + wall[1] * (1.0 - bar_a),
+        bar_rgb[2] * bar_a + wall[2] * (1.0 - bar_a),
+    ];
+    let bg_luma = srgb_relative_luminance(eff);
+    // Exact WCAG contrast ratio against `#F8FAFC` (`L ≈ 0.956`) vs `#0B1220` (`L ≈ 0.0053`).
+    let contrast_light = (0.956 + 0.05) / (bg_luma + 0.05);
+    let contrast_dark = (bg_luma + 0.05) / (0.0053 + 0.05);
+    contrast_light >= contrast_dark
+}
+
+/// Evaluates [`effective_bar_uses_light_fg`] for the live `AppearanceInfo` and bar placement.
+pub fn appearance_bar_uses_light_fg(
+    appearance: &AppearanceInfo,
+    is_dock_pill: bool,
+    edge: WallpaperBarEdge,
+    out_w: i32,
+    out_h: i32,
+) -> bool {
+    let theme_is_light = appearance.theme == "neon_light" || appearance.theme == "light";
+    let is_android = appearance.ui_style.eq_ignore_ascii_case("android");
+    let reduce_blur = appearance.reduce_blur || appearance.blur_strength <= 0.01;
+    let transparency = if is_dock_pill {
+        appearance.dock_transparency
+    } else {
+        appearance.panel_transparency
+    };
+    let wall_rgb = wallpaper_edge_srgb(
+        appearance.wallpaper.as_deref(),
+        theme_is_light,
+        edge,
+        out_w,
+        out_h,
+    );
+    effective_bar_uses_light_fg(
+        theme_is_light,
+        appearance.high_contrast,
+        is_android,
+        reduce_blur,
+        is_dock_pill,
+        transparency,
+        wall_rgb,
+    )
+}
+
+/// Applies `.bar-on-dark` or `.bar-on-light` on `widget`, returning `true` when the class state
+/// changed (including first-time assignment).
+pub fn sync_bar_contrast_classes(widget: &impl IsA<gtk4::Widget>, light_fg: bool) -> bool {
+    let want = if light_fg {
+        "bar-on-dark"
+    } else {
+        "bar-on-light"
+    };
+    let stale = if light_fg {
+        "bar-on-light"
+    } else {
+        "bar-on-dark"
+    };
+    let mut changed = false;
+    if widget.has_css_class(stale) {
+        widget.remove_css_class(stale);
+        changed = true;
+    }
+    if !widget.has_css_class(want) {
+        widget.add_css_class(want);
+        changed = true;
+    }
+    changed
+}
+
+/// Removes both adaptive contrast classes when a container is inactive (e.g. dock inside taskbar).
+pub fn clear_bar_contrast_classes(widget: &impl IsA<gtk4::Widget>) {
+    widget.remove_css_class("bar-on-dark");
+    widget.remove_css_class("bar-on-light");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_selection_steps_across_rows_and_columns_clamped() {
+        assert_eq!(step_desktop_selection_index(0, 10, 6, 0, 1), 1);
+        assert_eq!(step_desktop_selection_index(1, 10, 6, 1, 0), 7);
+        assert_eq!(step_desktop_selection_index(7, 10, 6, -1, 0), 1);
+        assert_eq!(step_desktop_selection_index(0, 10, 6, -1, 0), 0);
+        assert_eq!(step_desktop_selection_index(8, 10, 6, 1, 0), 9);
+    }
+
+    #[test]
+    fn transparent_bar_adapts_text_polarity_to_wallpaper_brightness() {
+        let dark_wall = Some([0.07, 0.06, 0.12]);
+        let light_wall = Some([0.90, 0.92, 0.96]);
+
+        // Transparent Light theme bar over a dark wallpaper must render white text/icons.
+        assert!(effective_bar_uses_light_fg(
+            true, false, false, false, false, 0.0, dark_wall
+        ));
+        // Transparent Dark theme bar over a light wallpaper must render dark text/icons.
+        assert!(!effective_bar_uses_light_fg(
+            false, false, false, false, false, 0.0, light_wall
+        ));
+        // Mostly opaque Light theme bar stays dark text even on a dark wallpaper.
+        assert!(!effective_bar_uses_light_fg(
+            true, false, false, false, false, 0.90, dark_wall
+        ));
+        // Android M3 opaque Light bar and High Contrast always keep theme polarity.
+        assert!(!effective_bar_uses_light_fg(
+            true, false, true, false, false, 0.0, dark_wall
+        ));
+        assert!(effective_bar_uses_light_fg(
+            false, true, false, false, false, 0.0, light_wall
+        ));
+    }
+
+    #[test]
+    fn split_wallpaper_samples_top_and_bottom_strips_independently() {
+        let mut raw = vec![0_u8; 64 * 36 * 3];
+        for y in 0..36_usize {
+            let val = if y < 18 { 20_u8 } else { 235_u8 };
+            for x in 0..64_usize {
+                let off = (y * 64 + x) * 3;
+                raw[off] = val;
+                raw[off + 1] = val;
+                raw[off + 2] = val;
+            }
+        }
+        let pb = gdk_pixbuf::Pixbuf::from_bytes(
+            &glib::Bytes::from_owned(raw),
+            gdk_pixbuf::Colorspace::Rgb,
+            false,
+            8,
+            64,
+            36,
+            64 * 3,
+        );
+        let top = sample_pixbuf_edge_srgb(&pb, WallpaperBarEdge::Top, 16.0 / 9.0)
+            .expect("sample top");
+        let bottom = sample_pixbuf_edge_srgb(&pb, WallpaperBarEdge::Bottom, 16.0 / 9.0)
+            .expect("sample bottom");
+        assert!(srgb_relative_luminance(top) < 0.05);
+        assert!(srgb_relative_luminance(bottom) > 0.75);
+    }
 }

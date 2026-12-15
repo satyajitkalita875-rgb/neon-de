@@ -43,6 +43,7 @@ enum CompositorAction {
     ToggleClipboard,
     ToggleDynamicIsland,
     ToggleSpotlight,
+    ToggleQuickLook,
     TakeScreenshot,
     CloseFocused,
     CycleFocus,
@@ -68,6 +69,12 @@ enum CompositorAction {
 
 /// Processes a backend-agnostic Smithay [`InputEvent`] and routes it through NEON DE's seat.
 pub fn process_input_event<B: InputBackend>(state: &mut NeonState, event: InputEvent<B>) {
+    if !matches!(
+        event,
+        InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+    ) {
+        state.last_input_activity = std::time::Instant::now();
+    }
     match event {
         InputEvent::Keyboard { event } => handle_keyboard::<B>(state, event),
         InputEvent::PointerMotion { event } => handle_pointer_motion::<B>(state, event),
@@ -150,6 +157,9 @@ fn handle_keyboard_raw(
     };
 
     let is_locked = state.is_locked();
+    let kbd_has_focus = keyboard.current_focus().is_some();
+    let no_focused_window = state.wm.focused_id().is_none();
+    let overview_open = state.overview_open;
     let action = keyboard.input::<CompositorAction, _>(
         state,
         keycode,
@@ -372,6 +382,18 @@ fn handle_keyboard_raw(
                 return FilterResult::Intercept(CompositorAction::ToggleSpotlight);
             }
 
+            if modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.logo
+                && !modifiers.shift
+                && sym == Keysym::from(keysyms::KEY_space)
+                && no_focused_window
+                && !overview_open
+                && !kbd_has_focus
+            {
+                return FilterResult::Intercept(CompositorAction::ToggleQuickLook);
+            }
+
             if modifiers.alt && sym == Keysym::from(keysyms::KEY_F1) {
                 return FilterResult::Intercept(CompositorAction::ToggleOverview);
             }
@@ -411,6 +433,10 @@ fn handle_keyboard_raw(
             }
             CompositorAction::ToggleSpotlight => {
                 state.pending_spotlight_toggle = true;
+                state.needs_redraw = true;
+            }
+            CompositorAction::ToggleQuickLook => {
+                state.pending_quick_look_toggle = true;
                 state.needs_redraw = true;
             }
             CompositorAction::TakeScreenshot => {
@@ -1161,22 +1187,24 @@ fn handle_pointer_button_raw(
                 return;
             }
         } else {
-            // Clicking empty desktop canvas clears window focus cleanly.
+            // Clicking empty desktop canvas or Desktop icons clears app window focus cleanly
+            // and gives keyboard focus to the interactive Desktop (`neon-wallpaper`) surface.
             state.focus_window(None, serial);
-            // If a Background/Bottom layer surface (such as `neon-wallpaper` with interactive
-            // Desktop Icons) sits under the pointer, let the right-click flow directly to it so
-            // it can distinguish File/Folder icon right-clicks from empty Desktop right-clicks.
-            if button == BTN_RIGHT
-                && state
-                    .layer_surface_under(
-                        pos,
-                        &[
-                            smithay::wayland::shell::wlr_layer::Layer::Bottom,
-                            smithay::wayland::shell::wlr_layer::Layer::Background,
-                        ],
-                    )
-                    .is_none()
-            {
+            if let Some((bg_surface, _, interactivity)) = state.layer_surface_under(
+                pos,
+                &[
+                    smithay::wayland::shell::wlr_layer::Layer::Bottom,
+                    smithay::wayland::shell::wlr_layer::Layer::Background,
+                ],
+            ) {
+                if matches!(
+                    interactivity,
+                    KeyboardInteractivity::OnDemand | KeyboardInteractivity::Exclusive
+                ) && let Some(keyboard) = state.seat.get_keyboard()
+                {
+                    keyboard.set_focus(state, Some(bg_surface.into()), serial);
+                }
+            } else if button == BTN_RIGHT {
                 state.pending_context_menu = Some((
                     pos.x.round() as i32,
                     pos.y.round() as i32,

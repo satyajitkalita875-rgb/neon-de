@@ -421,8 +421,11 @@ pub fn eq_profile_path() -> PathBuf {
 pub fn load_eq_profile() -> EqProfile {
     let path = eq_profile_path();
     if let Ok(raw) = fs::read_to_string(&path)
-        && let Ok(parsed) = serde_json::from_str::<EqProfile>(&raw)
+        && let Ok(mut parsed) = serde_json::from_str::<EqProfile>(&raw)
     {
+        // Never restore a stale hardcoded hardware sink from disk; output routing
+        // is resolved dynamically from live WirePlumber/PipeWire state.
+        parsed.target_sink_name = None;
         return parsed.sanitized();
     }
     EqProfile::default()
@@ -433,7 +436,9 @@ pub fn save_eq_profile(profile: &EqProfile) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Ok(bytes) = serde_json::to_vec_pretty(&profile.clone().sanitized()) {
+    let mut to_save = profile.clone().sanitized();
+    to_save.target_sink_name = None;
+    if let Ok(bytes) = serde_json::to_vec_pretty(&to_save) {
         let tmp = path.with_extension("json.tmp");
         if fs::write(&tmp, bytes).is_ok() {
             let _ = fs::rename(&tmp, &path);
@@ -455,6 +460,29 @@ fn eq_conf_path() -> PathBuf {
 
 fn eq_pid_path() -> PathBuf {
     eq_runtime_dir().join("neon-eq.pid")
+}
+
+fn eq_target_path() -> PathBuf {
+    eq_runtime_dir().join("neon-eq-target")
+}
+
+fn read_runtime_target_sink() -> Option<String> {
+    let raw = fs::read_to_string(eq_target_path()).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == EQ_SINK_NODE_NAME {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn write_runtime_target_sink(node_name: &str) {
+    if node_name.is_empty() || node_name == EQ_SINK_NODE_NAME {
+        return;
+    }
+    let dir = eq_runtime_dir();
+    let _ = fs::create_dir_all(&dir);
+    let _ = fs::write(eq_target_path(), node_name);
 }
 
 /// Generates a complete standalone `pipewire -c` filter-chain config for `profile`.
@@ -569,6 +597,10 @@ struct EqRuntimeState {
     node_id: Option<u32>,
     active_profile: Option<EqProfile>,
     saved_hw_sink_name: Option<String>,
+    active_target_sink_name: Option<String>,
+    active_target_sink_id: Option<u32>,
+    known_hw_sink_ids: Vec<u32>,
+    hw_tracking_initialized: bool,
 }
 
 static EQ_RUNTIME: Mutex<EqRuntimeState> = Mutex::new(EqRuntimeState {
@@ -576,7 +608,205 @@ static EQ_RUNTIME: Mutex<EqRuntimeState> = Mutex::new(EqRuntimeState {
     node_id: None,
     active_profile: None,
     saved_hw_sink_name: None,
+    active_target_sink_name: None,
+    active_target_sink_id: None,
+    known_hw_sink_ids: Vec::new(),
+    hw_tracking_initialized: false,
 });
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PhysicalSinkInfo {
+    id: u32,
+    node_name: String,
+    priority: i64,
+    is_usb_or_bt: bool,
+}
+
+fn list_physical_sinks_from_pw() -> Vec<PhysicalSinkInfo> {
+    let Ok(dump_out) = Command::new("pw-dump").output() else {
+        return Vec::new();
+    };
+    if !dump_out.status.success() {
+        return Vec::new();
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&dump_out.stdout) else {
+        return Vec::new();
+    };
+    let Some(arr) = json.as_array() else {
+        return Vec::new();
+    };
+
+    let mut sinks = Vec::new();
+    for obj in arr {
+        let media_class = obj
+            .pointer("/info/props/media.class")
+            .and_then(|v| v.as_str());
+        let name = obj
+            .pointer("/info/props/node.name")
+            .and_then(|v| v.as_str());
+        let id = obj.get("id").and_then(|v| v.as_u64());
+        if media_class == Some("Audio/Sink")
+            && let (Some(n), Some(i)) = (name, id)
+            && n != EQ_SINK_NODE_NAME
+        {
+            let priority = obj
+                .pointer("/info/props/priority.session")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let lower = n.to_ascii_lowercase();
+            let is_usb_or_bt = lower.contains(".usb-")
+                || lower.contains("bluez")
+                || lower.contains("bluetooth")
+                || lower.contains("headphone");
+            sinks.push(PhysicalSinkInfo {
+                id: i as u32,
+                node_name: n.to_string(),
+                priority,
+                is_usb_or_bt,
+            });
+        }
+    }
+    sinks
+}
+
+fn find_current_default_physical_sink_id() -> Option<u32> {
+    let status_out = Command::new("wpctl").arg("status").output().ok()?;
+    if !status_out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&status_out.stdout);
+    audio::parse_wpctl_sinks(&text)
+        .into_iter()
+        .find(|s| s.is_default && !s.name.contains("NEON Parametric EQ"))
+        .map(|s| s.id)
+}
+
+fn pick_best_physical_sink_from(
+    phys: &[PhysicalSinkInfo],
+    live_default_id: Option<u32>,
+    preferred_name: Option<&str>,
+) -> Option<PhysicalSinkInfo> {
+    // 1. If a real physical sink currently holds WirePlumber's default marker (e.g. user
+    //    switched to their USB DAC or plugged in headphones), always honor it first.
+    if let Some(def_id) = live_default_id
+        && let Some(found) = phys.iter().find(|p| p.id == def_id)
+    {
+        return Some(found.clone());
+    }
+
+    // 2. Otherwise keep the explicitly selected / remembered physical sink if still plugged in.
+    if let Some(pref) = preferred_name
+        && let Some(found) = phys.iter().find(|p| p.node_name == pref)
+    {
+        return Some(found.clone());
+    }
+
+    // 3. Otherwise prefer external USB DACs / Bluetooth headphones and highest WirePlumber
+    //    session priority (never blindly grabbing PCI laptop speakers first).
+    phys.iter()
+        .max_by_key(|p| (p.is_usb_or_bt, p.priority, p.id))
+        .cloned()
+}
+
+fn pick_best_physical_sink(
+    phys: &[PhysicalSinkInfo],
+    preferred_name: Option<&str>,
+) -> Option<PhysicalSinkInfo> {
+    let live_default_id = find_current_default_physical_sink_id();
+    pick_best_physical_sink_from(phys, live_default_id, preferred_name)
+}
+
+fn move_sink_inputs_matching(target_sink_name: &str, move_eq_only: bool) {
+    let Ok(out) = Command::new("pactl")
+        .args(["list", "sink-inputs"])
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut current_id: Option<String> = None;
+    let mut is_eq_stream = false;
+
+    let flush = |id_opt: &mut Option<String>, eq_flag: &mut bool| {
+        if let Some(id) = id_opt.take()
+            && (*eq_flag == move_eq_only)
+        {
+            let _ = Command::new("pactl")
+                .args(["move-sink-input", &id, target_sink_name])
+                .output();
+        }
+        *eq_flag = false;
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
+            flush(&mut current_id, &mut is_eq_stream);
+            current_id = Some(rest.trim().to_string());
+        } else if trimmed.contains(EQ_PLAYBACK_NODE_NAME)
+            || trimmed.contains("NEON Parametric EQ")
+        {
+            is_eq_stream = true;
+        }
+    }
+    flush(&mut current_id, &mut is_eq_stream);
+}
+
+/// Moves active application playback streams to `target_sink_name` via `pactl`,
+/// carefully skipping the EQ filter-chain's own playback stream (`neon_eq_playback`)
+/// to prevent feedback loops.
+pub(crate) fn move_app_streams_to_sink_name(target_sink_name: &str) {
+    move_sink_inputs_matching(target_sink_name, false);
+}
+
+/// Ensures the EQ filter-chain's playback stream (`neon_eq_playback`) is routed into the
+/// requested physical hardware sink even if WirePlumber's stream-restore state pointed elsewhere.
+fn move_eq_playback_to_sink_name(target_sink_name: &str) {
+    if !target_sink_name.is_empty() && target_sink_name != EQ_SINK_NODE_NAME {
+        move_sink_inputs_matching(target_sink_name, true);
+    }
+}
+
+/// Returns the PipeWire `node.name` of the physical hardware sink currently targeted by EQ.
+pub fn active_target_sink_name() -> Option<String> {
+    let runtime_target = read_runtime_target_sink();
+    EQ_RUNTIME.lock().ok().and_then(|st| {
+        runtime_target
+            .or_else(|| st.active_target_sink_name.clone())
+            .or_else(|| st.saved_hw_sink_name.clone())
+    })
+}
+
+/// Returns the PipeWire node ID of the physical hardware sink currently targeted by EQ.
+pub fn active_target_sink_id() -> Option<u32> {
+    let runtime_target = read_runtime_target_sink();
+    if let Ok(st) = EQ_RUNTIME.lock()
+        && let Some(cached_id) = st.active_target_sink_id
+        && (runtime_target.is_none() || runtime_target == st.active_target_sink_name)
+    {
+        return Some(cached_id);
+    }
+    let target = active_target_sink_name()?;
+    let id = find_hw_sink_id_by_name(&target)?;
+    if let Ok(mut st) = EQ_RUNTIME.lock() {
+        st.active_target_sink_name = Some(target);
+        st.active_target_sink_id = Some(id);
+    }
+    Some(id)
+}
+
+/// Returns whether the Parametric EQ filter-chain is currently enabled/running.
+pub fn is_eq_active() -> bool {
+    if let Ok(st) = EQ_RUNTIME.lock()
+        && let Some(ref p) = st.active_profile
+    {
+        return p.enabled;
+    }
+    find_eq_node_info().is_some()
+}
 
 fn kill_stale_pid_if_any() {
     let pid_path = eq_pid_path();
@@ -634,52 +864,15 @@ fn find_eq_node_info() -> Option<(u32, Option<u32>)> {
 }
 
 fn resolve_physical_sink_name() -> Option<(u32, String)> {
-    let dump_out = Command::new("pw-dump").output().ok()?;
-    if !dump_out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&dump_out.stdout).ok()?;
-    let arr = json.as_array()?;
+    let phys = list_physical_sinks_from_pw();
+    pick_best_physical_sink(&phys, None).map(|p| (p.id, p.node_name))
+}
 
-    // Check WirePlumber status for current non-EQ default sink first.
-    let status_out = Command::new("wpctl").arg("status").output().ok();
-    let preferred_wp_id = status_out.as_ref().and_then(|o| {
-        if !o.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&o.stdout);
-        let sinks = audio::parse_wpctl_sinks(&text);
-        sinks
-            .iter()
-            .find(|s| s.is_default && !s.name.contains("NEON Parametric EQ"))
-            .or_else(|| sinks.iter().find(|s| !s.name.contains("NEON Parametric EQ")))
-            .map(|s| s.id)
-    });
-
-    if let Some(target_id) = preferred_wp_id
-        && let Some(obj) = arr
-            .iter()
-            .find(|o| o.get("id").and_then(|v| v.as_u64()) == Some(u64::from(target_id)))
-        && let Some(name) = obj.pointer("/info/props/node.name").and_then(|v| v.as_str())
-        && name != EQ_SINK_NODE_NAME
-    {
-        return Some((target_id, name.to_string()));
-    }
-
-    for obj in arr {
-        let media_class = obj
-            .pointer("/info/props/media.class")
-            .and_then(|v| v.as_str());
-        let name = obj.pointer("/info/props/node.name").and_then(|v| v.as_str());
-        let id = obj.get("id").and_then(|v| v.as_u64());
-        if media_class == Some("Audio/Sink")
-            && let (Some(n), Some(i)) = (name, id)
-            && n != EQ_SINK_NODE_NAME
-        {
-            return Some((i as u32, n.to_string()));
-        }
-    }
-    None
+fn find_hw_sink_name_by_id(sink_id: u32) -> Option<String> {
+    list_physical_sinks_from_pw()
+        .into_iter()
+        .find(|p| p.id == sink_id)
+        .map(|p| p.node_name)
 }
 
 fn find_hw_sink_id_by_name(node_name: &str) -> Option<u32> {
@@ -703,6 +896,156 @@ fn stop_eq_process(st: &mut EqRuntimeState) {
     }
     kill_stale_pid_if_any();
     st.node_id = None;
+    st.active_target_sink_name = None;
+    st.active_target_sink_id = None;
+}
+
+/// Called when the user explicitly selects a physical output sink (e.g. Jade Audio JA11 USB DAC
+/// or built-in laptop speakers) in Quick Settings or NEON Settings.
+///
+/// - If Parametric EQ is currently active: retargets `neon_eq_sink -> <selected_hw_sink>` so
+///   audio switches immediately to the chosen device *without* losing EQ or snapping back to
+///   laptop speakers when EQ sliders are adjusted.
+/// - If Parametric EQ is disabled: records the chosen device as the preferred EQ target and
+///   switches default sink + moves active playback streams directly to it.
+pub fn select_output_sink(sink_id: u32) -> Result<(), String> {
+    // Ignore direct selection of the virtual EQ sink itself.
+    if let Some((eq_id, _)) = find_eq_node_info()
+        && eq_id == sink_id
+    {
+        let _ = audio::set_default_sink_raw(sink_id);
+        move_app_streams_to_sink_name(EQ_SINK_NODE_NAME);
+        return Ok(());
+    }
+
+    let hw_name = find_hw_sink_name_by_id(sink_id);
+    let eq_running = {
+        let mut st = EQ_RUNTIME.lock().map_err(|_| "EQ mutex poisoned".to_string())?;
+        if let Some(ref name) = hw_name {
+            st.saved_hw_sink_name = Some(name.clone());
+            write_runtime_target_sink(name);
+        }
+        st.active_profile.as_ref().is_some_and(|p| p.enabled) || find_eq_node_info().is_some()
+    };
+
+    if eq_running && let Some(ref target_name) = hw_name {
+        let mut prof = {
+            let st = EQ_RUNTIME.lock().map_err(|_| "EQ mutex poisoned".to_string())?;
+            st.active_profile.clone().unwrap_or_else(load_eq_profile)
+        };
+        prof.enabled = true;
+        prof.target_sink_name = Some(target_name.clone());
+        info!(sink_id, target_sink = %target_name, "Retargeting Parametric EQ to selected output device");
+        return apply_eq_profile(&prof, false);
+    }
+
+    audio::set_default_sink_raw(sink_id)?;
+    if let Some(ref name) = hw_name {
+        move_app_streams_to_sink_name(name);
+    }
+    Ok(())
+}
+
+/// Watches for USB DAC / headphone hot-plug & unplug events on the background monitor tick.
+///
+/// When EQ is active:
+/// - Plugging in a new physical output (e.g. Jade Audio JA11 USB DAC) automatically retargets
+///   `neon_eq_sink -> <new_device>` so audio routes immediately to the headphones with EQ intact.
+/// - Unplugging the active target device cleanly falls back to the best remaining physical sink.
+/// - External default-sink switches (e.g. via `wpctl` / `pavucontrol` / `neon-settings`) are honored too.
+pub fn sync_eq_routing_with_live_sinks(sinks: &[audio::AudioSink]) {
+    let hw_ids: Vec<u32> = sinks
+        .iter()
+        .filter(|s| !s.name.contains("NEON Parametric EQ"))
+        .map(|s| s.id)
+        .collect();
+
+    let runtime_target = read_runtime_target_sink();
+    let (newly_added, eq_enabled, prev_target_name, prev_target_id, live_default_hw_id) = {
+        let Ok(mut st) = EQ_RUNTIME.lock() else {
+            return;
+        };
+        let is_enabled = st.active_profile.as_ref().is_some_and(|p| p.enabled);
+        let first_run = !st.hw_tracking_initialized;
+        let added: Vec<u32> = if first_run {
+            Vec::new()
+        } else {
+            hw_ids
+                .iter()
+                .copied()
+                .filter(|id| !st.known_hw_sink_ids.contains(id))
+                .collect()
+        };
+        st.known_hw_sink_ids = hw_ids.clone();
+        st.hw_tracking_initialized = true;
+
+        // If another process (e.g. `neon-settings`) switched the active EQ target,
+        // refresh our cached target ID cleanly without respawning.
+        if let Some(ref rt) = runtime_target
+            && st.active_target_sink_name.as_deref() != Some(rt.as_str())
+        {
+            st.active_target_sink_name = Some(rt.clone());
+            st.saved_hw_sink_name = Some(rt.clone());
+            st.active_target_sink_id = None;
+        }
+
+        let live_def = sinks
+            .iter()
+            .find(|s| s.is_default && !s.name.contains("NEON Parametric EQ"))
+            .map(|s| s.id);
+        (
+            added,
+            is_enabled,
+            st.active_target_sink_name.clone(),
+            st.active_target_sink_id,
+            live_def,
+        )
+    };
+
+    if !eq_enabled {
+        return;
+    }
+
+    // 1. Hot-plugged external output device (e.g. USB DAC / Bluetooth headphones) -> route EQ there!
+    if let Some(&new_id) = newly_added.last() {
+        info!(new_id, "Detected newly connected audio output; routing Parametric EQ to it");
+        let _ = select_output_sink(new_id);
+        return;
+    }
+
+    // Fast path: cached target sink ID is still plugged in and matches live default -> zero subprocesses!
+    if let Some(target_id) = prev_target_id
+        && hw_ids.contains(&target_id)
+        && (live_default_hw_id.is_none() || live_default_hw_id == Some(target_id))
+    {
+        return;
+    }
+
+    // 2. Active target sink was unplugged -> fall back cleanly to best remaining physical sink.
+    if let Some(ref cur_target) = prev_target_name
+        && find_hw_sink_id_by_name(cur_target).is_none()
+        && let Some((fallback_id, fallback_name)) = resolve_physical_sink_name()
+    {
+        info!(
+            old = %cur_target,
+            new = %fallback_name,
+            "Active EQ output disconnected; falling back to available hardware sink"
+        );
+        let _ = select_output_sink(fallback_id);
+        return;
+    }
+
+    // 3. External tool switched WirePlumber default to a different physical sink while EQ is active.
+    if let Some(def_id) = live_default_hw_id
+        && let Some(def_name) = find_hw_sink_name_by_id(def_id)
+        && prev_target_name.as_deref() != Some(def_name.as_str())
+    {
+        info!(
+            target = %def_name,
+            "Following live default hardware sink for Parametric EQ"
+        );
+        let _ = select_output_sink(def_id);
+    }
 }
 
 /// Applies or updates the live PipeWire Parametric EQ backend.
@@ -720,32 +1063,67 @@ pub fn apply_eq_profile(profile: &EqProfile, persist: bool) -> Result<(), String
 
     let mut st = EQ_RUNTIME.lock().map_err(|_| "EQ mutex poisoned".to_string())?;
 
+    let prior_eq_vol_mute = st
+        .node_id
+        .and_then(audio::query_node_volume)
+        .or_else(|| find_eq_node_info().and_then(|(id, _)| audio::query_node_volume(id)));
+
     if !profile.enabled {
-        stop_eq_process(&mut st);
+        let restore_vol_mute = prior_eq_vol_mute.or_else(audio::query_default_sink_volume);
         let restore_name = st
-            .saved_hw_sink_name
+            .active_target_sink_name
             .clone()
-            .or(profile.target_sink_name.clone());
+            .or_else(read_runtime_target_sink)
+            .or_else(|| st.saved_hw_sink_name.clone())
+            .or(profile.target_sink_name.clone())
+            .or_else(|| resolve_physical_sink_name().map(|(_, n)| n));
+        stop_eq_process(&mut st);
         if let Some(hw_name) = restore_name
             && let Some(hw_id) = find_hw_sink_id_by_name(&hw_name)
         {
-            let _ = audio::set_default_sink(hw_id);
+            if let Some((vol, muted)) = restore_vol_mute {
+                let _ = audio::set_node_volume(hw_id, vol);
+                let _ = audio::set_node_mute(hw_id, muted);
+            }
+            let _ = audio::set_default_sink_raw(hw_id);
+            move_app_streams_to_sink_name(&hw_name);
         }
         st.active_profile = Some(profile);
         info!("Disabled NEON Parametric EQ virtual sink");
         return Ok(());
     }
 
-    // Resolve target physical output sink if unset or unavailable.
-    if profile.target_sink_name.is_none() {
-        if let Some((_, hw_name)) = resolve_physical_sink_name() {
-            profile.target_sink_name = Some(hw_name.clone());
-            st.saved_hw_sink_name = Some(hw_name);
-        }
-    } else if st.saved_hw_sink_name.is_none() {
-        st.saved_hw_sink_name = profile.target_sink_name.clone();
+    // Resolve the active physical output sink dynamically:
+    //  1. Explicit target passed by `select_output_sink` (`!persist`, if still connected)
+    //  2. Live WirePlumber default physical sink (e.g. user plugged in / selected USB DAC!)
+    //  3. Shared runtime target / saved hardware sink (if still connected)
+    //  4. Highest-priority physical sink (preferring USB DAC / BT over PCI laptop speakers)
+    let phys_sinks = list_physical_sinks_from_pw();
+    let explicit_target = if !persist {
+        profile
+            .target_sink_name
+            .as_deref()
+            .filter(|n| phys_sinks.iter().any(|p| p.node_name == *n))
+            .map(str::to_string)
+    } else {
+        None
+    };
+
+    let preferred_name = read_runtime_target_sink().or_else(|| st.saved_hw_sink_name.clone());
+    let chosen_phys = if let Some(ref explicit) = explicit_target {
+        phys_sinks.iter().find(|p| &p.node_name == explicit).cloned()
+    } else {
+        pick_best_physical_sink(&phys_sinks, preferred_name.as_deref())
+    };
+
+    if let Some(ref phys) = chosen_phys {
+        profile.target_sink_name = Some(phys.node_name.clone());
+        st.saved_hw_sink_name = Some(phys.node_name.clone());
+        write_runtime_target_sink(&phys.node_name);
     }
     let target_name = profile.target_sink_name.clone();
+    let hw_id = chosen_phys.as_ref().map(|p| p.id);
+    let hw_vol_mute = hw_id.and_then(audio::query_node_volume);
 
     // Verify child process is still alive if we think we're running.
     let child_alive = st
@@ -755,10 +1133,17 @@ pub fn apply_eq_profile(profile: &EqProfile, persist: bool) -> Result<(), String
     if !child_alive {
         st.child = None;
         st.node_id = None;
+        st.active_target_sink_name = None;
+        st.active_target_sink_id = None;
     }
 
-    // Fast live update via `pw-cli set-param` when topology is unchanged!
+    let target_matches = st.active_target_sink_name.is_some()
+        && st.active_target_sink_name == target_name;
+    let eq_still_default = find_current_default_physical_sink_id().is_none();
+
+    // Fast live update via `pw-cli set-param` ONLY when topology AND target hardware sink match!
     if child_alive
+        && target_matches
         && let (Some(node_id), Some(prev)) = (st.node_id, st.active_profile.as_ref())
         && prev.same_topology(&profile)
     {
@@ -769,6 +1154,13 @@ pub fn apply_eq_profile(profile: &EqProfile, persist: bool) -> Result<(), String
             .output()
             .map_err(|e| format!("failed to run pw-cli set-param: {e}"))?;
         if out.status.success() {
+            if !eq_still_default {
+                let _ = audio::set_default_sink_raw(node_id);
+                move_app_streams_to_sink_name(EQ_SINK_NODE_NAME);
+            }
+            if let Some(ref hw_name) = target_name {
+                move_eq_playback_to_sink_name(hw_name);
+            }
             st.active_profile = Some(profile);
             debug!(node_id, "Updated live Parametric EQ parameters via pw-cli");
             return Ok(());
@@ -778,6 +1170,14 @@ pub fn apply_eq_profile(profile: &EqProfile, persist: bool) -> Result<(), String
             "Live pw-cli set-param failed; respawning filter-chain"
         );
     }
+
+    // Preserve effective user volume before respawning EQ (or inherit physical sink volume)
+    // and set the physical sink to unity 1.00 so two volume nodes never multiply (1.5x * 1.5x).
+    let effective_vol_mute = if target_matches {
+        prior_eq_vol_mute.or(hw_vol_mute)
+    } else {
+        hw_vol_mute.or(prior_eq_vol_mute)
+    };
 
     // Spawn or respawn PipeWire filter-chain client.
     stop_eq_process(&mut st);
@@ -814,8 +1214,22 @@ pub fn apply_eq_profile(profile: &EqProfile, persist: bool) -> Result<(), String
 
     if let Some(node_id) = found_id {
         st.node_id = Some(node_id);
-        let _ = audio::set_default_sink(node_id);
-        info!(node_id, pid, "Activated NEON Parametric EQ sink");
+        st.active_target_sink_name = target_name.clone();
+        st.active_target_sink_id = hw_id;
+        if let Some(target_hw_id) = hw_id {
+            let _ = audio::set_node_volume(target_hw_id, 1.0);
+            let _ = audio::set_node_mute(target_hw_id, false);
+        }
+        if let Some((vol, muted)) = effective_vol_mute {
+            let _ = audio::set_node_volume(node_id, vol);
+            let _ = audio::set_node_mute(node_id, muted);
+        }
+        if let Some(ref hw_name) = target_name {
+            move_eq_playback_to_sink_name(hw_name);
+        }
+        let _ = audio::set_default_sink_raw(node_id);
+        move_app_streams_to_sink_name(EQ_SINK_NODE_NAME);
+        info!(node_id, pid, target = ?target_name, "Activated NEON Parametric EQ sink");
     } else {
         warn!(pid, "Spawned PipeWire EQ filter-chain, waiting for node registration");
     }
@@ -936,5 +1350,42 @@ mod tests {
         let mut c = b.clone();
         c.bands[0].kind = EqFilterKind::HighPass;
         assert!(!a.same_topology(&c));
+    }
+
+    #[test]
+    fn physical_sink_selection_prefers_usb_dac_and_honors_user_choice() {
+        let speakers = PhysicalSinkInfo {
+            id: 56,
+            node_name: "alsa_output.pci-0000_00_1f.3.analog-stereo".into(),
+            priority: 1009,
+            is_usb_or_bt: false,
+        };
+        let dac = PhysicalSinkInfo {
+            id: 4695,
+            node_name: "alsa_output.usb-FIIO_JadeAudio_JA11_2020-02-20.analog-stereo".into(),
+            priority: 1008,
+            is_usb_or_bt: true,
+        };
+        let sinks = vec![speakers.clone(), dac.clone()];
+
+        // 1. With no live physical default and no saved preference, USB DAC wins over PCI speakers
+        //    even if PCI speakers have slightly higher raw PipeWire priority.
+        let picked = pick_best_physical_sink_from(&sinks, None, None).unwrap();
+        assert_eq!(picked.id, dac.id);
+
+        // 2. If user explicitly selected speakers while USB DAC is connected, honor preferred_name.
+        let picked_pref =
+            pick_best_physical_sink_from(&sinks, None, Some(&speakers.node_name)).unwrap();
+        assert_eq!(picked_pref.id, speakers.id);
+
+        // 3. If WirePlumber's live default physical sink is the USB DAC, it overrides stale pref.
+        let picked_live =
+            pick_best_physical_sink_from(&sinks, Some(dac.id), Some(&speakers.node_name)).unwrap();
+        assert_eq!(picked_live.id, dac.id);
+
+        // 4. If preferred USB DAC is unplugged, cleanly fall back to remaining speakers.
+        let picked_fallback =
+            pick_best_physical_sink_from(&[speakers.clone()], None, Some(&dac.node_name)).unwrap();
+        assert_eq!(picked_fallback.id, speakers.id);
     }
 }

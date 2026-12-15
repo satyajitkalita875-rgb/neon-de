@@ -17,8 +17,10 @@ mod panel;
 mod polkit_dialog;
 mod power_menu;
 mod qs_icons;
+mod quick_look;
 mod quick_settings;
 mod screenshot_ui;
+mod sleep_timer;
 mod spotlight;
 mod spotlight_engine;
 mod style;
@@ -36,6 +38,7 @@ use neon_system::{
         start_notification_daemon,
     },
     polkit::{PolkitAgentState, start_polkit_agent},
+    previewer::{PreviewerCommand, start_previewer_daemon},
     start_system_monitor,
     tray::{TrayEvent, start_tray_service},
 };
@@ -58,6 +61,7 @@ use crate::{
     panel::TopPanel,
     polkit_dialog::PolkitDialog,
     power_menu::PowerMenuOverlay,
+    quick_look::QuickLookOverlay,
     quick_settings::QuickSettingsPanel,
     screenshot_ui::ScreenshotOverlay,
     spotlight::{
@@ -244,6 +248,18 @@ fn main() {
         }
     };
 
+    let (previewer_daemon, previewer_rx) = if spotlight_only {
+        (None, None)
+    } else {
+        match start_previewer_daemon(None) {
+            Ok((handle, rx)) => (Some(handle), Some(rx)),
+            Err(err) => {
+                warn!(%err, "NautilusPreviewer2 Quick Look D-Bus service could not bind");
+                (None, None)
+            }
+        }
+    };
+
     let (sys_tx, sys_rx) = start_system_monitor(Duration::from_secs(2));
     let (tray_tx, tray_rx) = start_tray_service();
     let clipboard_store = Arc::new(ClipboardStore::new());
@@ -258,6 +274,10 @@ fn main() {
     let notif_rx = std::cell::RefCell::new(Some(notif_rx));
     let polkit_rx = std::cell::RefCell::new(Some(polkit_rx));
     let polkit_state_ui = Arc::clone(&polkit_state);
+    let previewer_rx = std::cell::RefCell::new(previewer_rx);
+    let previewer_handle_ui = previewer_daemon.clone();
+    let ql_shutdown_ref: Rc<RefCell<Option<QuickLookOverlay>>> = Rc::new(RefCell::new(None));
+    let ql_for_shutdown = Rc::clone(&ql_shutdown_ref);
     let sys_rx = std::cell::RefCell::new(Some(sys_rx));
     let tray_rx = std::cell::RefCell::new(Some(tray_rx));
     let clipboard_rx = std::cell::RefCell::new(Some(clipboard_rx));
@@ -621,6 +641,11 @@ fn main() {
             ipc_sender.clone(),
             sys_tx.clone(),
         );
+        let quick_look = QuickLookOverlay::build(app);
+        if let Some(ref handle) = previewer_handle_ui {
+            quick_look.attach_dbus_handle(handle.clone());
+        }
+        *ql_shutdown_ref.borrow_mut() = Some(quick_look.clone());
         if open_spotlight_on_start {
             let sl_open = spotlight.clone();
             glib::timeout_add_local_once(Duration::from_millis(600), move || {
@@ -711,7 +736,8 @@ fn main() {
                 isl_nc.set_suppressed(open);
             });
         }
-        let overview = Overview::build(app, Rc::clone(&shared_apps), ipc_sender, context_menu.clone());
+        let overview =
+            Overview::build(app, Rc::clone(&shared_apps), ipc_sender.clone(), context_menu.clone());
         if open_overview_on_start {
             let ov_open = Rc::clone(&overview);
             glib::timeout_add_local_once(Duration::from_millis(650), move || {
@@ -729,6 +755,16 @@ fn main() {
             context_menu.set_on_open_workspaces(move || {
                 ws_open.open();
             });
+            let ql_cm = quick_look.clone();
+            context_menu.set_on_quick_look(move |paths| {
+                ql_cm.open_desktop(paths);
+            });
+            let ql_wl = quick_look.clone();
+            wallpaper_layer.set_on_quick_look(move |paths| {
+                ql_wl.open_desktop(paths);
+            });
+            let wl_step = wallpaper_layer.clone();
+            quick_look.set_on_step_desktop(move |dx, dy| wl_step.step_selection(dx, dy));
             let qs_open = quick_settings.clone();
             context_menu.set_on_open_quick_settings(move || {
                 qs_open.open();
@@ -849,6 +885,7 @@ fn main() {
             let shot = screenshot_overlay.clone();
             let ov = Rc::clone(&overview);
             let sl = spotlight.clone();
+            let ql = quick_look.clone();
             workspaces_panel.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -857,6 +894,7 @@ fn main() {
                 pm.close_immediate();
                 shot.close_immediate();
                 sl.close_immediate();
+                ql.close_immediate();
                 ov.set_open_immediate(false);
             });
         }
@@ -870,6 +908,7 @@ fn main() {
             let shot = screenshot_overlay.clone();
             let ov = Rc::clone(&overview);
             let isl = dynamic_island.clone();
+            let ql = quick_look.clone();
             spotlight.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -878,6 +917,31 @@ fn main() {
                 pm.close_immediate();
                 ws.close_immediate();
                 shot.close_immediate();
+                ql.close_immediate();
+                ov.set_open_immediate(false);
+                isl.close_clipboard();
+            });
+        }
+        {
+            let cm = context_menu.clone();
+            let dp = dock_preview.clone();
+            let qs = quick_settings.clone();
+            let nc = notification_center.clone();
+            let pm = power_menu.clone();
+            let ws = workspaces_panel.clone();
+            let shot = screenshot_overlay.clone();
+            let ov = Rc::clone(&overview);
+            let isl = dynamic_island.clone();
+            let sl = spotlight.clone();
+            quick_look.set_on_before_open(move || {
+                cm.close_immediate();
+                dp.hide_immediate();
+                qs.close_immediate();
+                nc.close_immediate();
+                pm.close_immediate();
+                ws.close_immediate();
+                shot.close_immediate();
+                sl.close_immediate();
                 ov.set_open_immediate(false);
                 isl.close_clipboard();
             });
@@ -892,6 +956,7 @@ fn main() {
             let ov = Rc::clone(&overview);
             let isl = dynamic_island.clone();
             let sl = spotlight.clone();
+            let ql = quick_look.clone();
             quick_settings.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -900,6 +965,7 @@ fn main() {
                 ws.close_immediate();
                 shot.close_immediate();
                 sl.close_immediate();
+                ql.close_immediate();
                 ov.set_open_immediate(false);
                 isl.close_clipboard();
             });
@@ -914,6 +980,7 @@ fn main() {
             let ov = Rc::clone(&overview);
             let isl = dynamic_island.clone();
             let sl = spotlight.clone();
+            let ql = quick_look.clone();
             notification_center.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -922,6 +989,7 @@ fn main() {
                 ws.close_immediate();
                 shot.close_immediate();
                 sl.close_immediate();
+                ql.close_immediate();
                 ov.set_open_immediate(false);
                 isl.clear_notifications();
                 isl.close_clipboard();
@@ -937,6 +1005,7 @@ fn main() {
             let ov = Rc::clone(&overview);
             let isl = dynamic_island.clone();
             let sl = spotlight.clone();
+            let ql = quick_look.clone();
             power_menu.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -945,6 +1014,7 @@ fn main() {
                 ws.close_immediate();
                 shot.close_immediate();
                 sl.close_immediate();
+                ql.close_immediate();
                 ov.set_open_immediate(false);
                 isl.close_clipboard();
             });
@@ -960,6 +1030,7 @@ fn main() {
             let ov = Rc::clone(&overview);
             let isl = dynamic_island.clone();
             let sl = spotlight.clone();
+            let ql = quick_look.clone();
             polkit_dialog.set_on_before_open(move || {
                 cm.close_immediate();
                 dp.hide_immediate();
@@ -969,6 +1040,7 @@ fn main() {
                 ws.close_immediate();
                 shot.close_immediate();
                 sl.close_immediate();
+                ql.close_immediate();
                 ov.set_open_immediate(false);
                 isl.close_clipboard();
             });
@@ -977,6 +1049,7 @@ fn main() {
         let sys_rx_local = sys_rx.borrow_mut().take();
         let notif_rx_local = notif_rx.borrow_mut().take();
         let polkit_rx_local = polkit_rx.borrow_mut().take();
+        let previewer_rx_local = previewer_rx.borrow_mut().take();
         let tray_rx_local = tray_rx.borrow_mut().take();
         let clipboard_rx_local = clipboard_rx.borrow_mut().take();
         let spotlight_ctrl_rx_local = spotlight_ctrl_rx.borrow_mut().take();
@@ -1011,6 +1084,7 @@ fn main() {
         toast_overlay.set_ui_style(initial_is_android);
         power_menu.set_ui_style(initial_is_android);
         spotlight.set_ui_style(initial_is_android);
+        quick_look.set_ui_style(initial_is_android);
         context_menu.set_ui_style(initial_is_android);
         workspaces_panel.set_ui_style(initial_is_android);
         dynamic_island.set_ui_style(initial_is_android);
@@ -1028,6 +1102,16 @@ fn main() {
         let mut legacy_cfg: Option<neon_config::NeonConfig> = None;
         let mut last_raw_snapshot: Option<neon_ipc::DesktopSnapshot> = None;
         let mut legacy_poll_ticks: u32 = 0;
+        let sleep_timeout_secs = Rc::new(std::cell::Cell::new(u64::from(
+            startup_cfg.power.suspend_timeout_seconds,
+        )));
+        let sleep_timeout_for_snap = Rc::clone(&sleep_timeout_secs);
+        let mut has_power_snapshot = false;
+        let mut latest_idle_secs: Option<u64> = None;
+        let mut diag_poll_ticks: u32 = 0;
+        let mut sleep_monitor = sleep_timer::IdleSleepMonitor::new();
+        let ipc_for_sleep = ipc_sender.clone();
+        let sys_for_sleep = sys_tx.clone();
 
         let open_island_timer = open_island_on_start.clone();
         glib::timeout_add_local(Duration::from_millis(50), move || {
@@ -1053,6 +1137,14 @@ fn main() {
                         return;
                     }
                     let mut snapshot = raw_snapshot.into_owned();
+                    let next_sleep_timeout = if need_legacy
+                        && let Some(ref cfg) = legacy_cfg
+                    {
+                        u64::from(cfg.power.suspend_timeout_seconds)
+                    } else {
+                        u64::from(snapshot.power.suspend_timeout_seconds)
+                    };
+                    sleep_timeout_for_snap.set(next_sleep_timeout);
                     if need_legacy
                         && let Some(ref cfg) = legacy_cfg
                     {
@@ -1115,6 +1207,7 @@ fn main() {
                         toast_overlay.set_ui_style(is_android);
                         power_menu.set_ui_style(is_android);
                         spotlight.set_ui_style(is_android);
+                        quick_look.set_ui_style(is_android);
                         context_menu.set_ui_style(is_android);
                         workspaces_panel.set_ui_style(is_android);
                         dynamic_island.set_ui_style(is_android);
@@ -1131,6 +1224,7 @@ fn main() {
                     context_menu.update_snapshot(&snapshot);
                     screenshot_overlay.update_snapshot(&snapshot);
                     spotlight.update_snapshot(&snapshot);
+                    quick_look.update_snapshot(&snapshot);
                     top_panel.update(&snapshot);
                     workspaces_panel.update(&snapshot);
                     dock.update(&snapshot);
@@ -1175,6 +1269,9 @@ fn main() {
                         }
                         match other {
                             ShellIpcUpdate::Snapshot(_) => unreachable!(),
+                            ShellIpcUpdate::Diagnostics(diag) => {
+                                latest_idle_secs = Some(diag.idle_secs);
+                            }
                             ShellIpcUpdate::OverviewToggled(open) => {
                                 context_menu.close_immediate();
                                 dock_preview.hide_immediate();
@@ -1185,6 +1282,7 @@ fn main() {
                                     screenshot_overlay.close_immediate();
                                     workspaces_panel.close_immediate();
                                     spotlight.close_immediate();
+                                    quick_look.close_immediate();
                                 }
                                 overview.set_open(open);
                                 dynamic_island.set_overview_open(open);
@@ -1197,6 +1295,7 @@ fn main() {
                                 power_menu.close_immediate();
                                 workspaces_panel.close_immediate();
                                 spotlight.close_immediate();
+                                quick_look.close_immediate();
                                 overview.set_open_immediate(false);
                                 dynamic_island.close_clipboard();
                                 screenshot_overlay.open();
@@ -1210,6 +1309,7 @@ fn main() {
                                 workspaces_panel.close_immediate();
                                 screenshot_overlay.close_immediate();
                                 spotlight.close_immediate();
+                                quick_look.close_immediate();
                                 overview.set_open_immediate(false);
                                 dynamic_island.toggle_clipboard();
                             }
@@ -1222,11 +1322,22 @@ fn main() {
                                 workspaces_panel.close_immediate();
                                 screenshot_overlay.close_immediate();
                                 spotlight.close_immediate();
+                                quick_look.close_immediate();
                                 overview.set_open_immediate(false);
                                 dynamic_island.toggle_island();
                             }
                             ShellIpcUpdate::SpotlightToggleRequested => {
                                 spotlight.toggle();
+                            }
+                            ShellIpcUpdate::QuickLookToggleRequested => {
+                                if quick_look.is_open() {
+                                    quick_look.close();
+                                } else {
+                                    let selected = wallpaper_layer.selected_paths();
+                                    if !selected.is_empty() {
+                                        quick_look.open_desktop(selected);
+                                    }
+                                }
                             }
                             ShellIpcUpdate::DragStateChanged(active) => {
                                 dynamic_island.set_desktop_drag_active(active);
@@ -1284,6 +1395,7 @@ fn main() {
                     latest_sys = Some(sys_snap);
                 }
                 if let Some(sys_snap) = latest_sys {
+                    has_power_snapshot = true;
                     last_sys = sys_snap;
                     let unread = store_for_loop.active_count();
                     let dnd = store_for_loop.is_do_not_disturb();
@@ -1359,6 +1471,23 @@ fn main() {
                 }
             }
 
+            if let Some(rx) = previewer_rx_local.as_ref() {
+                while let Ok(cmd) = rx.try_recv() {
+                    match cmd {
+                        PreviewerCommand::ShowFiles {
+                            paths,
+                            close_if_already_visible,
+                            ..
+                        } => {
+                            quick_look.handle_dbus_show(paths, close_if_already_visible);
+                        }
+                        PreviewerCommand::Close => {
+                            quick_look.close();
+                        }
+                    }
+                }
+            }
+
             if let Some(rx) = polkit_rx_local.as_ref() {
                 while let Ok(evt) = rx.try_recv() {
                     polkit_dialog.handle_event(evt);
@@ -1370,7 +1499,7 @@ fn main() {
                     match evt {
                         TrayEvent::ItemsUpdated(items) => {
                             top_panel.update_tray_items(items.clone());
-                            dock.update_tray_items(items);
+                    dock.update_tray_items(items);
                         }
                         TrayEvent::MenuLoaded {
                             key,
@@ -1390,14 +1519,54 @@ fn main() {
                 }
             }
 
+            if open_island_timer.is_none() {
+                diag_poll_ticks = diag_poll_ticks.wrapping_add(1);
+                let configured_sleep_secs = sleep_timeout_secs.get();
+                if configured_sleep_secs == 0 {
+                    latest_idle_secs = None;
+                } else if diag_poll_ticks.is_multiple_of(100) {
+                    ipc_for_sleep.send(neon_ipc::IpcRequest::GetDiagnostics);
+                }
+
+                if let Some(idle_secs) = latest_idle_secs.take() {
+                    let should_suspend = sleep_monitor.evaluate(
+                        sleep_timer::SleepCheckInput {
+                            timeout_secs: configured_sleep_secs,
+                            compositor_idle_secs: idle_secs,
+                            has_power_snapshot,
+                            media_playing: last_sys.media.available && last_sys.media.playing,
+                            recording_active: last_rec_state.is_some(),
+                            keep_awake_active: dynamic_island.is_keep_awake_active(),
+                            can_suspend: last_sys.power.can_suspend,
+                        },
+                        std::time::Instant::now(),
+                        std::time::SystemTime::now(),
+                    );
+                    if should_suspend {
+                        info!(
+                            idle_secs,
+                            timeout_secs = configured_sleep_secs,
+                            "Sleep timer elapsed; suspending system"
+                        );
+                        sys_for_sleep.send(neon_system::SystemAction::InvokePowerAction(
+                            "Suspend".into(),
+                        ));
+                    }
+                }
+            }
+
             glib::ControlFlow::Continue
         });
     });
 
-    app.connect_shutdown(|_| {
+    app.connect_shutdown(move |_| {
+        if let Some(ql) = ql_for_shutdown.borrow().as_ref() {
+            ql.close_immediate();
+        }
         neon_system::eq::shutdown_eq_runtime();
     });
     let _keep_daemon = notif_daemon;
     let _keep_polkit = polkit_agent;
+    let _keep_previewer = previewer_daemon;
     app.run_with_args::<&str>(&[]);
 }

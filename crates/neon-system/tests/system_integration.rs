@@ -5,6 +5,9 @@ use neon_system::{
         NOTIFICATIONS_IFACE, NOTIFICATIONS_PATH, NotificationEvent, NotificationStore,
         NotificationUrgency, send_dbus_notification, start_notification_daemon,
     },
+    previewer::{
+        PREVIEWER2_IFACE, PREVIEWER_PATH, PreviewerCommand, start_previewer_daemon,
+    },
     query_system_snapshot,
 };
 use zbus::blocking::{Connection, Proxy};
@@ -99,4 +102,91 @@ fn query_system_snapshot_completes_cleanly() {
         snap.portals.desktop_portal_running,
     );
     assert!(!snap.polkit.agent_object_path.is_empty());
+}
+
+#[test]
+fn dbus_previewer2_roundtrip_show_close_visible_and_selection() {
+    let test_bus = format!("org.neonde.PreviewerTest{}", std::process::id());
+    let (handle, rx) = match start_previewer_daemon(Some(&test_bus)) {
+        Ok(res) => res,
+        Err(err) => {
+            eprintln!("Skipping D-Bus previewer test (no session bus): {err}");
+            return;
+        }
+    };
+    assert_eq!(handle.bus_name, test_bus);
+
+    let conn = Connection::session().expect("session bus must connect");
+    let proxy = Proxy::new(&conn, test_bus.as_str(), PREVIEWER_PATH, PREVIEWER2_IFACE)
+        .expect("previewer proxy must connect");
+
+    let initial_visible: bool = proxy.get_property("Visible").unwrap();
+    assert!(!initial_visible);
+
+    proxy
+        .call::<_, _, ()>(
+            "ShowFile",
+            &("file:///tmp/Demo%20Video.mp4", "wayland:abc", true, ""),
+        )
+        .expect("ShowFile must succeed");
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+        PreviewerCommand::ShowFiles {
+            paths: vec![std::path::PathBuf::from("/tmp/Demo Video.mp4")],
+            parent_handle: "wayland:abc".into(),
+            close_if_already_visible: true,
+        }
+    );
+
+    handle.set_visible(true);
+    let vis_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !proxy.get_property::<bool>("Visible").unwrap() {
+        assert!(
+            std::time::Instant::now() < vis_deadline,
+            "PropertiesChanged should update Visible=true within 2s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    proxy
+        .call::<_, _, ()>(
+            "ShowFiles",
+            &(
+                vec![
+                    "file:///tmp/song.mp3".to_string(),
+                    "file:///tmp/photo.png".to_string(),
+                ],
+                "wayland:abc",
+                false,
+                "",
+            ),
+        )
+        .expect("ShowFiles must succeed");
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+        PreviewerCommand::ShowFiles {
+            paths: vec![
+                std::path::PathBuf::from("/tmp/song.mp3"),
+                std::path::PathBuf::from("/tmp/photo.png"),
+            ],
+            parent_handle: "wayland:abc".into(),
+            close_if_already_visible: false,
+        }
+    );
+
+    proxy.call::<_, _, ()>("Close", &()).expect("Close must succeed");
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+        PreviewerCommand::Close
+    );
+
+    handle.set_visible(false);
+    let hide_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while proxy.get_property::<bool>("Visible").unwrap() {
+        assert!(
+            std::time::Instant::now() < hide_deadline,
+            "PropertiesChanged should update Visible=false within 2s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }

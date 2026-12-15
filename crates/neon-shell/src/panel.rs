@@ -1018,26 +1018,35 @@ impl TopPanel {
     }
 
     pub fn update(&self, snapshot: &DesktopSnapshot) {
-        let light =
-            snapshot.appearance.theme == "neon_light" || snapshot.appearance.theme == "light";
-        if self.is_light_theme.get() != light {
+        // Compute fullscreen & smart-hide overlap strictly on the active workspace (an empty
+        // active workspace must NEVER inherit fullscreen/overlap state from another workspace).
+        let (out_w, out_h) = snapshot
+            .outputs
+            .iter()
+            .find(|o| o.primary)
+            .or_else(|| snapshot.outputs.first())
+            .map(|o| (o.width.max(320), o.height.max(240)))
+            .unwrap_or((1920, 1080));
+
+        let light_fg = crate::wallpaper::appearance_bar_uses_light_fg(
+            &snapshot.appearance,
+            false,
+            crate::wallpaper::WallpaperBarEdge::Top,
+            out_w,
+            out_h,
+        );
+        let contrast_class_changed =
+            crate::wallpaper::sync_bar_contrast_classes(&self.bar, light_fg);
+        let light = !light_fg;
+        if self.is_light_theme.get() != light || contrast_class_changed {
             self.is_light_theme.set(light);
             self.cc_icon_area.queue_draw();
             self.spotlight_icon_area.queue_draw();
             self.ws_icon_area.queue_draw();
             self.wifi_icon_area.queue_draw();
             self.bt_icon_area.queue_draw();
+            self.bar.queue_draw();
         }
-
-        // Compute fullscreen & smart-hide overlap strictly on the active workspace (an empty
-        // active workspace must NEVER inherit fullscreen/overlap state from another workspace).
-        let out_w = snapshot
-            .outputs
-            .iter()
-            .find(|o| o.primary)
-            .or_else(|| snapshot.outputs.first())
-            .map(|o| o.width.max(320))
-            .unwrap_or(1920);
         if self.last_sensor_width.get() != out_w {
             self.last_sensor_width.set(out_w);
             self.sensor_strip.set_size_request(out_w, 5);
@@ -1979,6 +1988,7 @@ mod tests {
                 button_layout: "left_traffic_lights".into(),
                 ..Default::default()
             },
+            power: neon_ipc::PowerInfo::default(),
             xwayland_display: None,
         };
 

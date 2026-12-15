@@ -11,8 +11,8 @@ use neon_config::{DockPosition, FocusMode, PanelMode, ThemeMode, WindowButtonLay
 use neon_ipc::{
     AppearanceInfo, DesktopSnapshot, DiagnosticsInfo, EffectsInfo, EventTopic, IpcEvent,
     IpcPayload, IpcRequest, IpcRequestEnvelope, IpcResult, IpcServerMessage, MAX_FRAME_BYTES,
-    OutputInfo, PROTOCOL_VERSION, WindowBehaviorInfo, WindowInfo, WorkspaceInfo, bind_ipc_listener,
-    encode_frame, verify_peer_credentials,
+    OutputInfo, PROTOCOL_VERSION, PowerInfo, WindowBehaviorInfo, WindowInfo, WorkspaceInfo,
+    bind_ipc_listener, encode_frame, verify_peer_credentials,
 };
 use neon_output::{OutputConfigPatch, OutputTransform};
 use neon_window_manager::{WindowId, geometry::Point as WmPoint};
@@ -240,6 +240,15 @@ impl IpcServer {
         } else {
             None
         };
+        let quick_look_frame = if state.pending_quick_look_toggle {
+            state.pending_quick_look_toggle = false;
+            Some(encode_frame(&IpcServerMessage::Event {
+                version: PROTOCOL_VERSION,
+                event: IpcEvent::QuickLookToggleRequested,
+            }))
+        } else {
+            None
+        };
         let drag_frame = state.pending_drag_state.take().map(|active| {
             encode_frame(&IpcServerMessage::Event {
                 version: PROTOCOL_VERSION,
@@ -262,6 +271,7 @@ impl IpcServer {
             && clipboard_frame.is_none()
             && island_frame.is_none()
             && spotlight_frame.is_none()
+            && quick_look_frame.is_none()
             && drag_frame.is_none()
             && context_menu_frame.is_none()
             && self.last_broadcast_snapshot.as_ref() == Some(&snapshot)
@@ -344,6 +354,14 @@ impl IpcServer {
 
             if !failed
                 && !client.subscriptions.is_empty()
+                && let Some(Ok(bytes)) = &quick_look_frame
+                && client.stream.write_all(bytes).is_err()
+            {
+                failed = true;
+            }
+
+            if !failed
+                && !client.subscriptions.is_empty()
                 && let Some(Ok(bytes)) = &drag_frame
                 && client.stream.write_all(bytes).is_err()
             {
@@ -399,6 +417,7 @@ fn handle_ipc_request(
                     workspace_count: state.wm.workspaces().len(),
                     output_count: state.output_manager.all_outputs().len(),
                     safe_mode: state.safe_mode,
+                    idle_secs: state.last_input_activity.elapsed().as_secs(),
                 },
             },
         },
@@ -1429,6 +1448,33 @@ fn handle_ipc_request(
                 },
             }
         }
+        IpcRequest::UpdatePower {
+            screen_dim_seconds,
+            screen_blank_seconds,
+            suspend_timeout_seconds,
+        } => {
+            if let Some(secs) = screen_dim_seconds {
+                state.config.power.screen_dim_seconds = secs.clamp(0, 86_400);
+            }
+            if let Some(secs) = screen_blank_seconds {
+                state.config.power.screen_blank_seconds = secs.clamp(0, 86_400);
+            }
+            if let Some(secs) = suspend_timeout_seconds {
+                state.config.power.suspend_timeout_seconds = secs.clamp(0, 86_400);
+            }
+            state.config.validate_and_clamp();
+            if state.backend_name != "headless" {
+                let cfg_path = neon_config::default_config_path();
+                if let Err(err) = neon_config::save_atomic(&cfg_path, &state.config) {
+                    warn!(?err, "Failed to persist live power settings update");
+                }
+            }
+            IpcResult::Ok {
+                payload: IpcPayload::Power {
+                    power: build_power(state),
+                },
+            }
+        }
         IpcRequest::Subscribe { topics } => {
             for topic in topics {
                 subscriptions.insert(topic);
@@ -1484,6 +1530,7 @@ pub fn build_snapshot(state: &NeonState) -> DesktopSnapshot {
         effects: build_effects(state),
         appearance: build_appearance(state),
         window_behavior: build_window_behavior(state),
+        power: build_power(state),
         xwayland_display: state.xwayland_display.map(|d| format!(":{d}")),
     }
 }
@@ -1657,5 +1704,13 @@ fn build_window_behavior(state: &NeonState) -> WindowBehaviorInfo {
         tiling_layout: state.wm.tiling_layout().as_str().into(),
         auto_snap: state.config.windows.auto_snap,
         snap_layouts_bar: state.config.windows.snap_layouts_bar,
+    }
+}
+
+fn build_power(state: &NeonState) -> PowerInfo {
+    PowerInfo {
+        screen_dim_seconds: state.config.power.screen_dim_seconds,
+        screen_blank_seconds: state.config.power.screen_blank_seconds,
+        suspend_timeout_seconds: state.config.power.suspend_timeout_seconds,
     }
 }

@@ -946,7 +946,8 @@ window.neon-dialog-window,
 window.neon-polkit-window,
 window.neon-notification-center-window,
 window.neon-dynamic-island-window,
-window.neon-dock-tooltip-window {{
+window.neon-dock-tooltip-window,
+window.neon-quicklook-window {{
     background-color: transparent;
     background-image: none;
     box-shadow: none;
@@ -1532,6 +1533,165 @@ button.neon-dock-item.focused {{
     min-width: 1px;
     min-height: 24px;
     margin: 0 5px;
+}}
+
+/* ===================== ADAPTIVE WALLPAPER CONTRAST FOR TRANSLUCENT BARS ===================== */
+.neon-top-panel.bar-on-dark:not(.ui-android),
+.neon-taskbar-combined.bar-on-dark:not(.ui-android),
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) .neon-taskbar-left,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) .neon-taskbar-right,
+.neon-dock-container.bar-on-dark:not(.ui-android) {{
+    color: #F8FAFC;
+}}
+
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-brand-button,
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-ws-taskview-btn,
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-clock-btn,
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-tray-btn,
+.neon-top-panel.bar-on-dark:not(.ui-android) .neon-app-title,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-ws-taskview-btn,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-clock-btn,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-tray-btn,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) .neon-taskbar-clock-time,
+.neon-dock-container.bar-on-dark:not(.ui-android) button.neon-dock-item {{
+    color: #F8FAFC;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.42);
+}}
+
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) .neon-taskbar-clock-date {{
+    color: rgba(248, 250, 252, 0.80);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.42);
+}}
+
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-brand-button:hover,
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-ws-taskview-btn:hover,
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-clock-btn:hover,
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-tray-btn:hover,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-ws-taskview-btn:hover,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-clock-btn:hover,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-tray-btn:hover,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-dock-item:hover,
+.neon-dock-container.bar-on-dark:not(.ui-android) button.neon-dock-item:hover {{
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #FFFFFF;
+}}
+
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-ws-taskview-btn.active,
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-tray-btn.active,
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-cc-toggle-btn.active,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-ws-taskview-btn.active,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-tray-btn.active,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-cc-toggle-btn.active {{
+    color: #FFFFFF;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+}}
+
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-ws-dot,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-ws-dot {{
+    background-color: rgba(248, 250, 252, 0.36);
+}}
+
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-ws-dot.occupied,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-ws-dot.occupied {{
+    background-color: rgba(248, 250, 252, 0.66);
+}}
+
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-ws-dot:hover,
+.neon-top-panel.bar-on-dark:not(.ui-android) button.neon-ws-dot.active,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-ws-dot:hover,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) button.neon-ws-dot.active {{
+    background-color: #FFFFFF;
+}}
+
+.neon-top-panel.bar-on-dark:not(.ui-android) .neon-tray-sep,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) .neon-tray-sep,
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) .neon-dock-separator,
+.neon-dock-container.bar-on-dark:not(.ui-android) .neon-dock-separator {{
+    background-color: rgba(255, 255, 255, 0.24);
+}}
+
+.neon-taskbar-combined.bar-on-dark:not(.ui-android) .neon-dock-dot.running,
+.neon-dock-container.bar-on-dark:not(.ui-android) .neon-dock-dot.running {{
+    background-color: rgba(248, 250, 252, 0.80);
+}}
+
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android),
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android),
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) .neon-taskbar-left,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) .neon-taskbar-right,
+.neon-dock-container.bar-on-light:not(.drawer-open):not(.ui-android) {{
+    color: #0B1220;
+}}
+
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-brand-button,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-taskview-btn,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-clock-btn,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-tray-btn,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) .neon-app-title,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-taskview-btn,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-clock-btn,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-tray-btn,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) .neon-taskbar-clock-time,
+.neon-dock-container.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-dock-item {{
+    color: #0B1220;
+    text-shadow: none;
+}}
+
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) .neon-taskbar-clock-date {{
+    color: rgba(15, 23, 42, 0.72);
+    text-shadow: none;
+}}
+
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-brand-button:hover,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-taskview-btn:hover,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-clock-btn:hover,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-tray-btn:hover,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-taskview-btn:hover,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-clock-btn:hover,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-tray-btn:hover,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-dock-item:hover,
+.neon-dock-container.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-dock-item:hover {{
+    background-color: rgba(15, 23, 42, 0.10);
+    color: #0B1220;
+}}
+
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-taskview-btn.active,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-tray-btn.active,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-cc-toggle-btn.active,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-taskview-btn.active,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-tray-btn.active,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-cc-toggle-btn.active {{
+    color: #0B1220;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.18);
+}}
+
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-dot,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-dot {{
+    background-color: rgba(15, 23, 42, 0.30);
+}}
+
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-dot.occupied,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-dot.occupied {{
+    background-color: rgba(15, 23, 42, 0.56);
+}}
+
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-dot:hover,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-dot.active,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-dot:hover,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-dot.active {{
+    background-color: #0B1220;
+}}
+
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) .neon-tray-sep,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) .neon-tray-sep,
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) .neon-dock-separator,
+.neon-dock-container.bar-on-light:not(.drawer-open):not(.ui-android) .neon-dock-separator {{
+    background-color: rgba(15, 23, 42, 0.20);
+}}
+
+.neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) .neon-dock-dot.running,
+.neon-dock-container.bar-on-light:not(.drawer-open):not(.ui-android) .neon-dock-dot.running {{
+    background-color: rgba(15, 23, 42, 0.68);
 }}
 
 /* Minimal Long-Dwell Floating Dock App Name (plain normal text, no pill box) */
@@ -7289,6 +7449,25 @@ button.neon-dock-preview-close:hover {{
 }}
 "#
     ) + &build_spotlight_css(is_light, accent, d_fast_fx, d_fast_sp, m3_fast_fx, m3_def_sp)
+        + &build_quick_look_css(&QuickLookCssTokens {
+            is_light,
+            high_contrast,
+            scrim_bg: _scrim_bg,
+            card_sub_shadow: qs_card_shadow,
+            circle_shadow: qs_circle_shadow,
+            accent,
+            active_fg: qs_active_fg,
+            active_shadow: &qs_active_shadow,
+            d_fast_fx,
+            d_def_fx,
+            d_slow_fx,
+            d_fast_sp,
+            d_def_sp,
+            m3_fast_fx,
+            m3_slow_fx,
+            m3_fast_sp,
+            m3_def_sp,
+        })
         + &if neon_config::normalize_ui_style(&appearance.ui_style) == "android" {
             android_style::build_android_css(
                 appearance,
@@ -7762,6 +7941,488 @@ button.neon-spotlight-secondary-btn:hover {{
     )
 }
 
+struct QuickLookCssTokens<'a> {
+    is_light: bool,
+    high_contrast: bool,
+    scrim_bg: &'a str,
+    card_sub_shadow: &'a str,
+    circle_shadow: &'a str,
+    accent: &'a str,
+    active_fg: &'a str,
+    active_shadow: &'a str,
+    d_fast_fx: u32,
+    d_def_fx: u32,
+    d_slow_fx: u32,
+    d_fast_sp: u32,
+    d_def_sp: u32,
+    m3_fast_fx: &'a str,
+    m3_slow_fx: &'a str,
+    m3_fast_sp: &'a str,
+    m3_def_sp: &'a str,
+}
+
+fn build_quick_look_css(t: &QuickLookCssTokens<'_>) -> String {
+    let QuickLookCssTokens {
+        is_light,
+        high_contrast,
+        scrim_bg,
+        card_sub_shadow,
+        circle_shadow,
+        accent,
+        active_fg,
+        active_shadow,
+        d_fast_fx,
+        d_def_fx,
+        d_slow_fx,
+        d_fast_sp,
+        d_def_sp,
+        m3_fast_fx,
+        m3_slow_fx,
+        m3_fast_sp,
+        m3_def_sp,
+    } = *t;
+
+    let card_grad = "none";
+    let pill_shadow = "none";
+    let (
+        card_bg,
+        card_border,
+        card_shadow,
+        fg,
+        muted,
+        sep,
+        pill_bg,
+        sub_card_bg,
+        circle_bg,
+        circle_hover,
+        glass_border,
+        glass_border_strong,
+        slider_trough,
+        scroll_thumb,
+    ) = if is_light {
+        (
+            if high_contrast { "#FFFFFF" } else { "rgba(255, 255, 255, 0.90)" },
+            if high_contrast { "#0F172A" } else { "rgba(15, 23, 42, 0.12)" },
+            "0 24px 64px rgba(15, 23, 42, 0.22), 0 4px 16px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96)",
+            "#111827",
+            if high_contrast { "#1F2937" } else { "#4B5563" },
+            "rgba(15, 23, 42, 0.09)",
+            "rgba(15, 23, 42, 0.055)",
+            if high_contrast { "#F1F5F9" } else { "rgba(244, 246, 250, 0.90)" },
+            "rgba(15, 23, 42, 0.065)",
+            "rgba(15, 23, 42, 0.125)",
+            "rgba(15, 23, 42, 0.10)",
+            "rgba(15, 23, 42, 0.18)",
+            "rgba(15, 23, 42, 0.16)",
+            "rgba(15, 23, 42, 0.24)",
+        )
+    } else {
+        (
+            if high_contrast { "#0B1120" } else { "rgba(26, 28, 36, 0.90)" },
+            if high_contrast { "#F8FAFC" } else { "rgba(255, 255, 255, 0.16)" },
+            "0 26px 72px rgba(0, 0, 0, 0.54), 0 6px 18px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14)",
+            "#F8FAFC",
+            if high_contrast { "#E2E8F0" } else { "#CBD5E1" },
+            "rgba(255, 255, 255, 0.10)",
+            "rgba(255, 255, 255, 0.085)",
+            if high_contrast { "#111827" } else { "rgba(255, 255, 255, 0.075)" },
+            "rgba(255, 255, 255, 0.10)",
+            "rgba(255, 255, 255, 0.18)",
+            "rgba(255, 255, 255, 0.15)",
+            "rgba(255, 255, 255, 0.26)",
+            "rgba(255, 255, 255, 0.18)",
+            "rgba(255, 255, 255, 0.26)",
+        )
+    };
+
+    format!(
+        r#"
+/* ===================== NEON QUICK LOOK (System Liquid Glass) ===================== */
+
+window.neon-quicklook-window {{
+    background-color: transparent;
+    background-image: none;
+}}
+
+.neon-quicklook-backdrop {{
+    background-color: {scrim_bg};
+    opacity: 1;
+    transition: opacity {d_def_fx}ms {m3_fast_fx};
+}}
+
+.neon-quicklook-backdrop.ql-closed {{
+    opacity: 0;
+    transition: none;
+}}
+
+.neon-quicklook-backdrop.ql-open {{
+    opacity: 1;
+}}
+
+.neon-quicklook-backdrop.ql-closing {{
+    opacity: 0;
+    transition: opacity {d_fast_fx}ms {m3_fast_fx};
+}}
+
+.neon-quicklook-card {{
+    background-color: {card_bg};
+    background-image: {card_grad};
+    color: {fg};
+    border: 1px solid {card_border};
+    border-radius: 24px;
+    box-shadow: {card_shadow};
+    opacity: 1;
+    transform: translateY(0px) scale(1.0);
+    transition: opacity {d_def_fx}ms {m3_fast_fx},
+                transform {d_def_sp}ms {m3_def_sp};
+}}
+
+.neon-quicklook-card button,
+.neon-quicklook-card button:hover,
+.neon-quicklook-card button:active,
+.neon-quicklook-card button:focus,
+.neon-quicklook-card button:focus-visible {{
+    outline: none;
+    outline-width: 0;
+    outline-style: none;
+}}
+
+.neon-quicklook-card.ql-closed {{
+    opacity: 0;
+    transform: translateY(14px) scale(0.94);
+    transition: none;
+}}
+
+.neon-quicklook-card.ql-open {{
+    opacity: 1;
+    transform: translateY(0px) scale(1.0);
+}}
+
+.neon-quicklook-card.ql-closing {{
+    opacity: 0;
+    transform: translateY(10px) scale(0.95);
+    transition: transform {d_slow_fx}ms {m3_slow_fx},
+                opacity {d_fast_fx}ms {m3_fast_fx};
+}}
+
+.neon-quicklook-header {{
+    padding: 7px 12px;
+}}
+
+.neon-quicklook-badge {{
+    background-color: {pill_bg};
+    color: {muted};
+    border: 1px solid {glass_border};
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.45px;
+}}
+
+.neon-quicklook-title {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {fg};
+}}
+
+.neon-quicklook-sub {{
+    font-size: 10.5px;
+    font-weight: 500;
+    color: {muted};
+}}
+
+.neon-quicklook-counter {{
+    background-color: {pill_bg};
+    color: {fg};
+    border: 1px solid {glass_border};
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 10.5px;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}}
+
+/* True 1:1 26×26 System Circular Buttons (Prev / Next / Expand / Close / PDF / Transport) */
+button.neon-quicklook-icon-btn,
+button.neon-quicklook-close-btn {{
+    background-image: none;
+    background-color: {circle_bg};
+    color: {fg};
+    border: 1px solid {glass_border};
+    box-shadow: {circle_shadow};
+    border-radius: 999px;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    margin: 0;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-quicklook-icon-btn:hover,
+button.neon-quicklook-close-btn:hover {{
+    background-color: {circle_hover};
+    border-color: {glass_border_strong};
+}}
+
+button.neon-quicklook-icon-btn:active,
+button.neon-quicklook-close-btn:active {{
+    transform: scale(0.92);
+}}
+
+button.neon-quicklook-icon-btn:disabled {{
+    opacity: 0.38;
+}}
+
+button.neon-quicklook-primary-btn {{
+    background-image: none;
+    background-color: {accent};
+    color: {active_fg};
+    border: none;
+    border-radius: 999px;
+    padding: 0 12px;
+    min-height: 26px;
+    font-size: 11.5px;
+    font-weight: 650;
+    box-shadow: {active_shadow};
+    transition: opacity {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-quicklook-primary-btn:hover {{
+    opacity: 0.90;
+}}
+
+button.neon-quicklook-primary-btn:active {{
+    transform: scale(0.95);
+}}
+
+separator.neon-quicklook-sep {{
+    background-color: {sep};
+    min-height: 1px;
+}}
+
+.neon-quicklook-stage,
+.neon-quicklook-audio-stage {{
+    background-color: transparent;
+}}
+
+.neon-quicklook-picture,
+.neon-quicklook-video {{
+    margin: 10px 14px;
+    border-radius: 14px;
+}}
+
+.neon-quicklook-pdf-bar {{
+    background-color: {pill_bg};
+    border: 1px solid {glass_border};
+    border-radius: 999px;
+    box-shadow: {pill_shadow};
+    padding: 3px 6px;
+}}
+
+.neon-quicklook-album-art {{
+    background-color: {sub_card_bg};
+    border: 1px solid {glass_border};
+    border-radius: 16px;
+    box-shadow: {card_sub_shadow};
+}}
+
+.neon-quicklook-album-fallback {{
+    color: {muted};
+}}
+
+.neon-quicklook-album-pic {{
+    border-radius: 16px;
+}}
+
+.neon-quicklook-track-title {{
+    font-size: 17px;
+    font-weight: 700;
+    color: {fg};
+}}
+
+.neon-quicklook-track-artist {{
+    font-size: 13px;
+    font-weight: 500;
+    color: {muted};
+}}
+
+.neon-quicklook-track-album,
+.neon-quicklook-track-tech {{
+    font-size: 11.5px;
+    color: {muted};
+}}
+
+.neon-quicklook-transport {{
+    background-color: {sub_card_bg};
+    border: 1px solid {glass_border};
+    border-radius: 16px;
+    box-shadow: {card_sub_shadow};
+    margin: 0 12px 10px 12px;
+    padding: 7px 12px;
+}}
+
+button.neon-quicklook-transport-play {{
+    background-image: none;
+    background-color: {accent};
+    color: {active_fg};
+    border: none;
+    border-radius: 999px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    margin: 0;
+    box-shadow: {active_shadow};
+    transition: opacity {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_sp}ms {m3_fast_sp};
+}}
+
+button.neon-quicklook-transport-play:hover {{
+    opacity: 0.92;
+}}
+
+button.neon-quicklook-transport-play:active {{
+    transform: scale(0.92);
+}}
+
+scale.neon-quicklook-scrub > trough {{
+    min-height: 5px;
+    border-radius: 999px;
+    background-color: {slider_trough};
+}}
+
+scale.neon-quicklook-scrub > trough > highlight {{
+    border-radius: 999px;
+    background-color: {accent};
+}}
+
+scale.neon-quicklook-scrub > trough > slider {{
+    min-width: 13px;
+    min-height: 13px;
+    border-radius: 999px;
+    background-color: #FFFFFF;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}}
+
+.neon-quicklook-time {{
+    font-family: "JetBrains Mono", "Fira Code", "Ubuntu Mono", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+    color: {muted};
+}}
+
+.neon-quicklook-scroll {{
+    background-color: transparent;
+}}
+
+textview.neon-quicklook-textview,
+textview.neon-quicklook-textview text {{
+    background-color: transparent;
+    color: {fg};
+    font-family: "JetBrains Mono", "Fira Code", "Ubuntu Mono", monospace;
+    font-size: 12px;
+}}
+
+textview.neon-quicklook-textview text selection {{
+    background-color: {accent};
+    color: #FFFFFF;
+}}
+
+.neon-quicklook-meta-card {{
+    background-color: {sub_card_bg};
+    border: 1px solid {glass_border};
+    border-radius: 16px;
+    box-shadow: {card_sub_shadow};
+    padding: 10px 14px;
+}}
+
+.neon-quicklook-meta-key {{
+    font-size: 11.5px;
+    font-weight: 600;
+    color: {muted};
+}}
+
+.neon-quicklook-meta-val {{
+    font-size: 12px;
+    font-weight: 500;
+    color: {fg};
+}}
+
+.neon-quicklook-list-row {{
+    padding: 5px 10px;
+    border-radius: 10px;
+}}
+
+.neon-quicklook-list-row image {{
+    color: {muted};
+}}
+
+.neon-quicklook-list-row:hover {{
+    background-color: {circle_bg};
+}}
+
+.neon-quicklook-list-name {{
+    font-size: 12.5px;
+    color: {fg};
+}}
+
+.neon-quicklook-list-meta {{
+    font-size: 11.5px;
+    color: {muted};
+}}
+
+.neon-quicklook-strip {{
+    padding: 6px 12px 9px 12px;
+}}
+
+button.neon-quicklook-strip-chip {{
+    background-image: none;
+    background-color: {pill_bg};
+    color: {muted};
+    border: 1px solid {glass_border};
+    box-shadow: {pill_shadow};
+    border-radius: 999px;
+    padding: 3px 11px;
+    min-height: 24px;
+    font-size: 11.5px;
+    font-weight: 500;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-quicklook-strip-chip:hover:not(.active) {{
+    background-color: {circle_hover};
+    border-color: {glass_border_strong};
+    color: {fg};
+}}
+
+button.neon-quicklook-strip-chip.active {{
+    background-color: {accent};
+    color: {active_fg};
+    border-color: transparent;
+}}
+
+.neon-quicklook-empty {{
+    font-size: 13px;
+    color: {muted};
+}}
+
+.neon-quicklook-scroll scrollbar > range > trough > slider,
+.neon-quicklook-strip-scroll scrollbar > range > trough > slider {{
+    background-color: {scroll_thumb};
+    border-radius: 999px;
+    min-width: 5px;
+}}
+"#
+    )
+}
+
 fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
     let h = hex.trim().trim_start_matches('#');
     if h.len() == 6
@@ -7963,7 +8624,11 @@ mod tests {
         let qs = extract(&css_glass, ".neon-qs-panel-card {\n");
         let nc = extract(&css_glass, ".neon-nc-panel-card {\n");
 
-        for (name, block) in [("appdrawer", &ad), ("qs", &qs), ("nc", &nc)] {
+        for (name, block) in [
+            ("appdrawer", &ad),
+            ("qs", &qs),
+            ("nc", &nc),
+        ] {
             assert!(
                 block.contains("background-color: rgba(16, 18, 26, 0.28);"),
                 "{name} must use Liquid Glass dark overlay fill matching Dock/Top Bar: {block}"
@@ -7985,6 +8650,21 @@ mod tests {
         // Adjusting panel/dock transparency must visibly update overlay opacity too
         let ad_solid = extract(&css_solid, ".neon-appdrawer-card {\n");
         assert_ne!(ad, ad_solid, "overlay opacity must follow panel/dock transparency");
+
+        // Quick Look uses high-legibility frosted white (Light) / dark (Dark) with crisp circle contrast
+        let mut light_ql_app = glass_app.clone();
+        light_ql_app.theme = "neon_light".to_string();
+        let css_ql_light = build_shell_css(&light_ql_app, &EffectsInfo::default());
+        let ql_light_card = extract(&css_ql_light, ".neon-quicklook-card {\n");
+        assert!(ql_light_card.contains("rgba(255, 255, 255, 0.90)"));
+        assert!(ql_light_card.contains("color: #111827;"));
+        assert!(ql_light_card.contains("border-radius: 24px;"));
+        let ql_dark_card = extract(&css_glass, ".neon-quicklook-card {\n");
+        assert!(ql_dark_card.contains("rgba(26, 28, 36, 0.90)"));
+        assert!(ql_dark_card.contains("color: #F8FAFC;"));
+        let ql_light_circles = extract(&css_ql_light, "button.neon-quicklook-icon-btn,\nbutton.neon-quicklook-close-btn {\n");
+        assert!(ql_light_circles.contains("rgba(15, 23, 42, 0.065)"));
+        assert!(ql_light_circles.contains("border-radius: 999px;"));
     }
 
     #[test]
@@ -8017,5 +8697,14 @@ mod tests {
 
         let dot_unread = extract(&css_dark, ".neon-island-idle-dot.unread {\n");
         assert!(dot_unread.contains("box-shadow: none;"));
+    }
+
+    #[test]
+    fn adaptive_bar_contrast_rules_cover_both_polarities() {
+        let css = build_shell_css(&AppearanceInfo::default(), &EffectsInfo::default());
+        assert!(css.contains(".neon-taskbar-combined.bar-on-dark:not(.ui-android)"));
+        assert!(css.contains(".neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android)"));
+        assert!(css.contains(".neon-top-panel.bar-on-dark:not(.ui-android) button.neon-ws-dot.active"));
+        assert!(css.contains(".neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) .neon-taskbar-clock-time"));
     }
 }

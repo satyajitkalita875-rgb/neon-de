@@ -215,6 +215,7 @@ pub struct ContextMenuOverlay {
     on_desktop_refresh: VoidHook,
     on_open_workspaces: VoidHook,
     on_open_quick_settings: VoidHook,
+    on_quick_look: Rc<RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>>,
     sys_tx: SystemActionSender,
     ipc: IpcCommandSender,
 }
@@ -323,6 +324,7 @@ impl ContextMenuOverlay {
             on_desktop_refresh: Rc::new(RefCell::new(None)),
             on_open_workspaces: Rc::new(RefCell::new(None)),
             on_open_quick_settings: Rc::new(RefCell::new(None)),
+            on_quick_look: Rc::new(RefCell::new(None)),
             sys_tx,
             ipc,
         };
@@ -398,6 +400,11 @@ impl ContextMenuOverlay {
     /// Registers a hook to open Quick Settings from Panel menus.
     pub fn set_on_open_quick_settings<F: Fn() + 'static>(&self, cb: F) {
         *self.on_open_quick_settings.borrow_mut() = Some(Box::new(cb));
+    }
+
+    /// Registers a hook to open Quick Look for Desktop file selections.
+    pub fn set_on_quick_look<F: Fn(Vec<PathBuf>) + 'static>(&self, cb: F) {
+        *self.on_quick_look.borrow_mut() = Some(Box::new(cb));
     }
 
     /// Switches live between macOS Liquid Glass context menus (`is_android == false`)
@@ -1576,7 +1583,19 @@ impl ContextMenuOverlay {
         }
         {
             let p = path.clone();
-            items.push(ContextMenuItem::action("", "Quick Look", move || open_path(&p)));
+            let ql = Rc::clone(&self.on_quick_look);
+            items.push(ContextMenuItem::action_sc(
+                "",
+                "Quick Look",
+                "Ctrl+Space",
+                move || {
+                    if let Some(cb) = ql.borrow().as_ref() {
+                        cb(vec![p.clone()]);
+                    } else {
+                        open_path(&p);
+                    }
+                },
+            ));
         }
 
         items.push(ContextMenuItem::Separator);

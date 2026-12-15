@@ -639,6 +639,7 @@ mod tests {
             effects: neon_ipc::EffectsInfo::default(),
             appearance,
             window_behavior: neon_ipc::WindowBehaviorInfo::default(),
+            power: neon_ipc::PowerInfo::default(),
             xwayland_display: None,
         }
     }

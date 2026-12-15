@@ -578,6 +578,7 @@ pub struct DynamicIsland {
     motion_enabled: Rc<Cell<bool>>,
     speed_scale: Rc<Cell<f64>>,
     suppress_hud_sliders: Rc<Cell<bool>>,
+    last_hud_vol_edit: Rc<Cell<Option<(std::time::Instant, f64)>>>,
     last_sent_glass: Rc<RefCell<Vec<GlassShapeRect>>>,
     hover_motion: EventControllerMotion,
 }
@@ -1688,7 +1689,7 @@ impl DynamicIsland {
         hud_mute_canvas.set_valign(Align::Center);
         hud_mute_canvas.set_can_target(false);
         hud_mute_btn.set_child(Some(&hud_mute_canvas));
-        let hud_vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
+        let hud_vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
         hud_vol_scale.add_css_class("neon-island-slider");
         hud_vol_scale.set_draw_value(false);
         hud_vol_scale.set_hexpand(true);
@@ -2234,6 +2235,7 @@ impl DynamicIsland {
             motion_enabled: Rc::new(Cell::new(true)),
             speed_scale: Rc::new(Cell::new(1.0)),
             suppress_hud_sliders: Rc::new(Cell::new(false)),
+            last_hud_vol_edit: Rc::new(Cell::new(None)),
             last_sent_glass: Rc::new(RefCell::new(Vec::new())),
             hover_motion,
         };
@@ -3370,7 +3372,9 @@ impl DynamicIsland {
                 if di.suppress_hud_sliders.get() {
                     return;
                 }
-                let pct = sc.value().round().clamp(0.0, 100.0);
+                let pct = sc.value().round().clamp(0.0, 150.0);
+                di.last_hud_vol_edit
+                    .set(Some((std::time::Instant::now(), pct)));
                 di.hud_vol_pct.set_text(&format!("{}%", pct as i32));
                 di.sys_tx.send(SystemAction::SetSinkVolume((pct / 100.0) as f32));
             });
@@ -4272,7 +4276,7 @@ impl DynamicIsland {
                         kind: LivePillKind::Hud {
                             is_brightness: false,
                             label: sink,
-                            fraction: f64::from(cur_vol.0).clamp(0.0, 1.0),
+                            fraction: f64::from(cur_vol.0).clamp(0.0, 1.5),
                             muted: cur_vol.1,
                         },
                         until: Instant::now() + Duration::from_millis(1700),
@@ -6043,6 +6047,10 @@ impl DynamicIsland {
         self.refresh_home_live_ui();
     }
 
+    pub fn is_keep_awake_active(&self) -> bool {
+        self.state.borrow().awake_active
+    }
+
     fn refresh_awake_ui(&self) {
         let (active, rem) = {
             let st = self.state.borrow();
@@ -6071,8 +6079,16 @@ impl DynamicIsland {
     fn refresh_hud_controls_ui(&self) {
         let audio = self.state.borrow().sys.audio.clone();
         self.suppress_hud_sliders.set(true);
-        let vol_pct = (audio.volume * 100.0).round().clamp(0.0, 100.0);
-        self.hud_vol_scale.set_value(f64::from(vol_pct));
+        let raw_pct = f64::from((audio.volume * 100.0).round().clamp(0.0, 150.0));
+        let (vol_pct, keep_edit) = neon_system::audio::resolve_volume_edit_guard(
+            raw_pct,
+            self.last_hud_vol_edit.get(),
+            std::time::Instant::now(),
+        );
+        if !keep_edit {
+            self.last_hud_vol_edit.set(None);
+        }
+        self.hud_vol_scale.set_value(vol_pct);
         self.hud_vol_pct.set_text(&if audio.muted {
             "Muted".into()
         } else {
@@ -8517,6 +8533,7 @@ mod tests {
                 button_layout: "left_traffic_lights".into(),
                 ..Default::default()
             },
+            power: neon_ipc::PowerInfo::default(),
             xwayland_display: None,
         }
     }

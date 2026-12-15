@@ -177,6 +177,14 @@ pub const SETTINGS_REGISTRY: &[SettingMetadata] = &[
         keywords: "battery health charge power mode profile saver balanced performance upower",
     },
     SettingMetadata {
+        id: "power.sleep",
+        category_id: "power",
+        category_title: "Battery & Power",
+        name: "Sleep Timer",
+        description: "Configure how long the system stays idle before automatically going to sleep.",
+        keywords: "sleep timer idle suspend timeout inactivity auto never minutes hours",
+    },
+    SettingMetadata {
         id: "power.session",
         category_id: "power",
         category_title: "Battery & Power",

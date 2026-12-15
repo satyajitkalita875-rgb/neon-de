@@ -1511,8 +1511,10 @@ pub fn draw_hud_bar(
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
     let _ = cr.fill();
 
-    let frac = if muted { 0.0 } else { fraction.clamp(0.0, 1.0) };
-    let fw = (w * frac).max(if frac > 0.0 { track_h } else { 0.0 });
+    let max_frac = if is_brightness { 1.0 } else { 1.5 };
+    let frac = if muted { 0.0 } else { fraction.clamp(0.0, max_frac) };
+    let base_frac = frac.min(1.0);
+    let fw = (w * base_frac).max(if frac > 0.0 { track_h } else { 0.0 });
     if fw > 0.5 {
         rounded_rect_path(cr, 0.0, ty, fw, track_h, r);
         if is_brightness {
@@ -1520,6 +1522,13 @@ pub fn draw_hud_bar(
         } else {
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
         }
+        let _ = cr.fill();
+    }
+    if !is_brightness && frac > 1.0 {
+        let boost_frac = ((frac - 1.0) / 0.5).clamp(0.0, 1.0);
+        let bw = (w * boost_frac).max(track_h);
+        rounded_rect_path(cr, 0.0, ty, bw, track_h, r);
+        cr.set_source_rgba(1.0, 0.62, 0.18, 0.98);
         let _ = cr.fill();
     }
 }

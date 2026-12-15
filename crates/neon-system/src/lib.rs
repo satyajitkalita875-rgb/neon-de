@@ -20,6 +20,7 @@ pub mod network;
 pub mod notifications;
 pub mod polkit;
 pub mod portals;
+pub mod previewer;
 pub mod storage;
 pub mod telemetry;
 pub mod tray;
@@ -100,6 +101,7 @@ pub fn query_system_snapshot() -> SystemSnapshot {
         .map(power::query_power_with_connection)
         .unwrap_or_default();
     let audio = audio::query_audio_status();
+    eq::sync_eq_routing_with_live_sinks(&audio.sinks);
     let media = media::query_media_status();
     let notifications = notifications::query_notification_service_status();
     let polkit = polkit::query_polkit_status();

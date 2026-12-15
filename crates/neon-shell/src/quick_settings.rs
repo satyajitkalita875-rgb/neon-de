@@ -156,6 +156,7 @@ pub struct QuickSettingsPanel {
     bg_rx: Rc<RefCell<mpsc::Receiver<DropdownBgEvent>>>,
     bg_poll_active: Rc<Cell<bool>>,
     pending_system_snapshot: Rc<RefCell<Option<SystemSnapshot>>>,
+    last_vol_edit: Rc<Cell<Option<(std::time::Instant, f64)>>>,
     last_android_clock: Rc<RefCell<(String, String)>>,
     // Unified Display, Output & Input Audio Sliders Card (macOS)
     brightness_card: GtkBox,
@@ -610,7 +611,9 @@ impl QuickSettingsPanel {
             });
         }
 
-        let volume_scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 2.0);
+        let volume_scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
+        let last_vol_edit: Rc<Cell<Option<(std::time::Instant, f64)>>> = Rc::new(Cell::new(None));
+        let vol_sync_peer: Rc<RefCell<Option<(Scale, Label)>>> = Rc::new(RefCell::new(None));
         volume_scale.add_css_class("neon-cc-slider");
         volume_scale.set_draw_value(false);
         volume_scale.set_hexpand(true);
@@ -620,14 +623,14 @@ impl QuickSettingsPanel {
             let sys_tx_v = sys_tx.clone();
             let syncing_c = Rc::clone(&syncing);
             let pct_lbl = vol_pct_label.clone();
-            volume_scale.connect_value_changed(move |s| {
-                pct_lbl.set_text(&format!("{:.0}%", s.value()));
-                if syncing_c.get() {
-                    return;
-                }
-                let vol = (s.value() as f32) / 100.0;
-                sys_tx_v.send(SystemAction::SetSinkVolume(vol));
-            });
+            bind_qs_volume_scale(
+                &volume_scale,
+                &pct_lbl,
+                Some(Rc::clone(&vol_sync_peer)),
+                &syncing_c,
+                &last_vol_edit,
+                &sys_tx_v,
+            );
         }
 
         sound_row.append(&mute_btn);
@@ -1226,7 +1229,7 @@ impl QuickSettingsPanel {
             });
         }
 
-        let android_volume_scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 2.0);
+        let android_volume_scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
         android_volume_scale.add_css_class("neon-android-slider");
         android_volume_scale.set_draw_value(false);
         android_volume_scale.set_hexpand(true);
@@ -1238,18 +1241,18 @@ impl QuickSettingsPanel {
             let pct_lbl = android_vol_pct.clone();
             let mac_pct_lbl = vol_pct_label.clone();
             let mac_scale = volume_scale.clone();
-            android_volume_scale.connect_value_changed(move |s| {
-                pct_lbl.set_text(&format!("{:.0}%", s.value()));
-                if syncing_c.get() {
-                    return;
-                }
-                syncing_c.set(true);
-                mac_scale.set_value(s.value());
-                mac_pct_lbl.set_text(&format!("{:.0}%", s.value()));
-                syncing_c.set(false);
-                let vol = (s.value() as f32) / 100.0;
-                sys_tx_v.send(SystemAction::SetSinkVolume(vol));
-            });
+            *vol_sync_peer.borrow_mut() =
+                Some((android_volume_scale.clone(), pct_lbl.clone()));
+            let android_peer: Rc<RefCell<Option<(Scale, Label)>>> =
+                Rc::new(RefCell::new(Some((mac_scale, mac_pct_lbl))));
+            bind_qs_volume_scale(
+                &android_volume_scale,
+                &pct_lbl,
+                Some(android_peer),
+                &syncing_c,
+                &last_vol_edit,
+                &sys_tx_v,
+            );
         }
 
         android_out_row.append(&android_mute_btn);
@@ -1499,6 +1502,7 @@ impl QuickSettingsPanel {
             bg_rx: Rc::new(RefCell::new(bg_rx)),
             bg_poll_active: Rc::new(Cell::new(false)),
             pending_system_snapshot: Rc::new(RefCell::new(None)),
+            last_vol_edit,
             last_android_clock,
             brightness_card,
             sliders_divider,
@@ -1993,6 +1997,9 @@ impl QuickSettingsPanel {
         self.toast_overlay.set_suppressed(false);
         if was_active {
             self.notify_state_change(false);
+            if self.last_vol_edit.get().is_some() {
+                self.sys_tx.send(SystemAction::RefreshNow);
+            }
         }
     }
 
@@ -2008,6 +2015,9 @@ impl QuickSettingsPanel {
         self.anim_gen.set(epoch);
         self.is_open.set(false);
         self.notify_state_change(false);
+        if self.last_vol_edit.get().is_some() {
+            self.sys_tx.send(SystemAction::RefreshNow);
+        }
 
         self.backdrop_window.set_visible(false);
         self.ipc.send(IpcRequest::AnimateOverlay {
@@ -2888,7 +2898,18 @@ impl QuickSettingsPanel {
         // Avoid mutating dozens of hidden GTK widgets every 2s while Quick Settings is closed;
         // stash the latest snapshot and flush it instantaneously in `open()`.
         if !self.is_open.get() && !self.window.is_visible() {
-            *self.pending_system_snapshot.borrow_mut() = Some(snap.clone());
+            let mut stashed = snap.clone();
+            let (effective_pct, keep_edit) = neon_system::audio::resolve_volume_edit_guard(
+                f64::from(stashed.audio.volume_percent()),
+                self.last_vol_edit.get(),
+                std::time::Instant::now(),
+            );
+            if keep_edit {
+                stashed.audio.volume = (effective_pct / 100.0) as f32;
+            } else {
+                self.last_vol_edit.set(None);
+            }
+            *self.pending_system_snapshot.borrow_mut() = Some(stashed);
             return;
         }
         *self.pending_system_snapshot.borrow_mut() = None;
@@ -3003,7 +3024,15 @@ impl QuickSettingsPanel {
                 .set_sensitive(!snap.audio.sinks.is_empty());
             self.rebuild_audio_device_list(true, &snap.audio.sinks);
 
-            let pct = snap.audio.volume_percent();
+            let (effective_pct, keep_edit) = neon_system::audio::resolve_volume_edit_guard(
+                f64::from(snap.audio.volume_percent()),
+                self.last_vol_edit.get(),
+                std::time::Instant::now(),
+            );
+            if !keep_edit {
+                self.last_vol_edit.set(None);
+            }
+            let pct = effective_pct.round() as u32;
             let vol_text = format!("{pct}%");
             self.volume_scale.set_value(f64::from(pct));
             self.vol_pct_label.set_text(&vol_text);
@@ -3511,6 +3540,38 @@ fn build_dd_icon_circle(kind: QsIconKind, connected: bool) -> QsCircleBadge {
         badge.add_css_class("connected");
     }
     badge
+}
+
+fn bind_qs_volume_scale(
+    scale: &Scale,
+    pct_label: &Label,
+    peer: Option<Rc<RefCell<Option<(Scale, Label)>>>>,
+    syncing: &Rc<Cell<bool>>,
+    last_vol_edit: &Rc<Cell<Option<(std::time::Instant, f64)>>>,
+    sys_tx: &SystemActionSender,
+) {
+    let pct_lbl = pct_label.clone();
+    let syncing_c = Rc::clone(syncing);
+    let last_vol_edit_c = Rc::clone(last_vol_edit);
+    let sys_tx_c = sys_tx.clone();
+    scale.connect_value_changed(move |s| {
+        let pct = s.value().round().clamp(0.0, 150.0);
+        let pct_text = format!("{pct:.0}%");
+        pct_lbl.set_text(&pct_text);
+        if syncing_c.get() {
+            return;
+        }
+        last_vol_edit_c.set(Some((std::time::Instant::now(), pct)));
+        if let Some(ref peer_rc) = peer {
+            if let Some((ref peer_scale, ref peer_lbl)) = *peer_rc.borrow() {
+                syncing_c.set(true);
+                peer_scale.set_value(pct);
+                peer_lbl.set_text(&pct_text);
+                syncing_c.set(false);
+            }
+        }
+        sys_tx_c.send(SystemAction::SetSinkVolume((pct / 100.0) as f32));
+    });
 }
 
 fn build_power_seg_btn(label: &str) -> Button {

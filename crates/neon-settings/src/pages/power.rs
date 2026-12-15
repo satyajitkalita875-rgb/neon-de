@@ -3,7 +3,11 @@
 
 use std::rc::Rc;
 
-use gtk4::{Align, Box as GtkBox, Button, Orientation, ProgressBar, ScrolledWindow, Spinner, prelude::*};
+use gtk4::{
+    Align, Box as GtkBox, Button, DropDown, Orientation, ProgressBar, ScrolledWindow, Spinner,
+    StringList, prelude::*,
+};
+use neon_ipc::IpcRequest;
 use neon_system::power::{self, PowerStatus};
 
 use crate::{
@@ -14,25 +18,118 @@ use crate::{
     },
 };
 
+const SLEEP_TIMEOUT_PRESETS: &[(u32, &str)] = &[
+    (0, "Never"),
+    (300, "5 minutes"),
+    (600, "10 minutes"),
+    (900, "15 minutes"),
+    (1800, "30 minutes"),
+    (2700, "45 minutes"),
+    (3600, "1 hour"),
+    (7200, "2 hours"),
+];
+
 pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
     let (scroller, page) = page_shell();
 
-    let root = GtkBox::new(Orientation::Vertical, 2);
-    page.append(&root);
+    let bat_root = GtkBox::new(Orientation::Vertical, 2);
+    page.append(&bat_root);
 
     let load_card = boxed_card();
     let spin = Spinner::new();
     spin.start();
     load_card.append(&setting_row("Checking Power & Battery…", "", &spin));
-    root.append(&load_card);
+    bat_root.append(&load_card);
+
+    let sleep_root = GtkBox::new(Orientation::Vertical, 2);
+    page.append(&sleep_root);
+    render_sleep_timer(&sleep_root, Rc::clone(&ctrl));
 
     let ctrl_done = Rc::clone(&ctrl);
-    let root_done = root.clone();
+    let root_done = bat_root.clone();
     run_async(power::query_power_status, move |status| {
         render_power(&root_done, ctrl_done, status);
     });
 
     scroller
+}
+
+fn format_custom_duration(secs: u32) -> String {
+    if secs == 0 {
+        return "Never".into();
+    }
+    if secs >= 3600 && secs.is_multiple_of(3600) {
+        let hrs = secs / 3600;
+        return if hrs == 1 {
+            "1 hour".into()
+        } else {
+            format!("{hrs} hours")
+        };
+    }
+    if secs >= 60 && secs.is_multiple_of(60) {
+        let mins = secs / 60;
+        return if mins == 1 {
+            "1 minute".into()
+        } else {
+            format!("{mins} minutes")
+        };
+    }
+    if secs == 1 {
+        "1 second".into()
+    } else {
+        format!("{secs} seconds")
+    }
+}
+
+fn build_sleep_timeout_options(current_secs: u32) -> (Vec<(u32, String)>, u32) {
+    let mut opts: Vec<(u32, String)> = SLEEP_TIMEOUT_PRESETS
+        .iter()
+        .map(|&(secs, lbl)| (secs, lbl.to_string()))
+        .collect();
+    if let Some(pos) = opts.iter().position(|(secs, _)| *secs == current_secs) {
+        return (opts, pos as u32);
+    }
+    let idx = opts.partition_point(|(secs, _)| *secs < current_secs);
+    opts.insert(idx, (current_secs, format_custom_duration(current_secs)));
+    (opts, idx as u32)
+}
+
+fn render_sleep_timer(root: &GtkBox, ctrl: Rc<SettingsController>) {
+    root.append(&section_heading("Sleep Timer"));
+    let card = boxed_card();
+
+    let current_secs = ctrl.config.borrow().power.suspend_timeout_seconds;
+    let (opts, selected_idx) = build_sleep_timeout_options(current_secs);
+    let labels: Vec<&str> = opts.iter().map(|(_, lbl)| lbl.as_str()).collect();
+    let dd = DropDown::new(Some(StringList::new(&labels)), gtk4::Expression::NONE);
+    dd.set_valign(Align::Center);
+    dd.set_selected(selected_idx);
+
+    let ctrl_c = Rc::clone(&ctrl);
+    dd.connect_selected_notify(move |combo| {
+        let idx = combo.selected() as usize;
+        if let Some((secs, lbl)) = opts.get(idx) {
+            if ctrl_c.config.borrow().power.suspend_timeout_seconds == *secs {
+                return;
+            }
+            ctrl_c.config.borrow_mut().power.suspend_timeout_seconds = *secs;
+            ctrl_c.persist_and_sync(
+                Some(IpcRequest::UpdatePower {
+                    screen_dim_seconds: None,
+                    screen_blank_seconds: None,
+                    suspend_timeout_seconds: Some(*secs),
+                }),
+                &format!("Sleep timer: {lbl}"),
+            );
+        }
+    });
+
+    card.append(&setting_row(
+        "Automatic Sleep",
+        "Suspend the system automatically after this period of inactivity",
+        &dd,
+    ));
+    root.append(&card);
 }
 
 fn render_power(root: &GtkBox, ctrl: Rc<SettingsController>, status: PowerStatus) {
@@ -113,4 +210,29 @@ fn render_power(root: &GtkBox, ctrl: Rc<SettingsController>, status: PowerStatus
 
     append_rows(&bat_card, bat_rows);
     root.append(&bat_card);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_timeout_presets_include_default_and_never() {
+        let (opts, idx) = build_sleep_timeout_options(1800);
+        assert_eq!(opts.first(), Some(&(0, "Never".to_string())));
+        assert_eq!(opts.get(idx as usize), Some(&(1800, "30 minutes".to_string())));
+    }
+
+    #[test]
+    fn sleep_timeout_options_preserve_custom_duration_in_sorted_order() {
+        let (opts, idx) = build_sleep_timeout_options(420);
+        assert_eq!(opts.get(idx as usize), Some(&(420, "7 minutes".to_string())));
+        assert!(opts.windows(2).all(|w| w[0].0 < w[1].0));
+
+        let (sec_opts, sec_idx) = build_sleep_timeout_options(45);
+        assert_eq!(
+            sec_opts.get(sec_idx as usize),
+            Some(&(45, "45 seconds".to_string()))
+        );
+    }
 }

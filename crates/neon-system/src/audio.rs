@@ -78,15 +78,31 @@ pub fn query_audio_status() -> AudioStatus {
     };
     let (mic_volume, mic_muted) =
         query_wpctl_volume("@DEFAULT_AUDIO_SOURCE@").unwrap_or((1.0, false));
-    let (sinks, sources) = match run_wpctl(&["status"]) {
-        Ok(stdout) => (parse_wpctl_sinks(&stdout), parse_wpctl_sources(&stdout)),
-        Err(_) => (Vec::new(), Vec::new()),
+    let (mut sinks, sources, filter_eq_default) = match run_wpctl(&["status"]) {
+        Ok(stdout) => (
+            parse_wpctl_sinks(&stdout),
+            parse_wpctl_sources(&stdout),
+            has_default_filter_sink(&stdout),
+        ),
+        Err(_) => (Vec::new(), Vec::new(), false),
     };
+
+    // When the virtual EQ sink holds WirePlumber's default marker, highlight the actual
+    // underlying hardware output device (e.g. Jade Audio JA11 USB DAC) as active in the UI.
+    if filter_eq_default
+        && !sinks.iter().any(|s| s.is_default && !s.name.contains("NEON Parametric EQ"))
+        && let Some(target_id) = crate::eq::active_target_sink_id()
+        && let Some(hw) = sinks.iter_mut().find(|s| s.id == target_id)
+    {
+        hw.is_default = true;
+    }
+
     let default_sink_name = sinks
         .iter()
-        .find(|s| s.is_default)
-        .or_else(|| sinks.first())
-        .map(|s| s.name.clone());
+        .find(|s| s.is_default && !s.name.contains("NEON Parametric EQ"))
+        .map(|s| s.name.clone())
+        .or_else(|| filter_eq_default.then(|| "NEON Parametric EQ".to_string()))
+        .or_else(|| sinks.first().map(|s| s.name.clone()));
     let default_source_name = sources
         .iter()
         .find(|s| s.is_default)
@@ -137,12 +153,21 @@ pub fn toggle_source_mute() -> Result<(), String> {
     Ok(())
 }
 
-/// Switches the default PipeWire output sink by WirePlumber node ID.
-pub fn set_default_sink(sink_id: u32) -> Result<(), String> {
+/// Low-level WirePlumber default sink switch (used internally by EQ routing).
+pub(crate) fn set_default_sink_raw(sink_id: u32) -> Result<(), String> {
     let id_str = sink_id.to_string();
     run_wpctl(&["set-default", &id_str])?;
     debug!(sink_id, "Switched PipeWire default audio sink");
     Ok(())
+}
+
+/// Switches the active audio output sink by WirePlumber node ID.
+///
+/// When NEON Parametric EQ is active, transparently retargets `neon_eq_sink` to the chosen
+/// hardware device so EQ continues working on the new output instead of snapping back to
+/// laptop speakers.
+pub fn set_default_sink(sink_id: u32) -> Result<(), String> {
+    crate::eq::select_output_sink(sink_id)
 }
 
 /// Sets the default PipeWire microphone source volume (`0.0..=1.5`).
@@ -167,12 +192,31 @@ pub fn set_default_source(source_id: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Sets the volume of a specific PipeWire audio stream node ID (`0.0..=1.5`).
+/// Sets the volume of a specific PipeWire audio stream/sink node ID (`0.0..=1.5`).
 pub fn set_node_volume(node_id: u32, volume: f32) -> Result<(), String> {
     let id_str = node_id.to_string();
     let arg = format!("{:.2}", volume.clamp(0.0, 1.5));
     run_wpctl(&["set-volume", &id_str, &arg])?;
     Ok(())
+}
+
+/// Sets or clears mute on a specific PipeWire node ID.
+pub fn set_node_mute(node_id: u32, muted: bool) -> Result<(), String> {
+    let id_str = node_id.to_string();
+    let flag = if muted { "1" } else { "0" };
+    run_wpctl(&["set-mute", &id_str, flag])?;
+    Ok(())
+}
+
+/// Queries live `(volume, muted)` for a specific PipeWire node ID (`0.0..=1.5`).
+pub fn query_node_volume(node_id: u32) -> Option<(f32, bool)> {
+    let id_str = node_id.to_string();
+    query_wpctl_volume(&id_str)
+}
+
+/// Queries live `(volume, muted)` of `@DEFAULT_AUDIO_SINK@` (`0.0..=1.5`).
+pub fn query_default_sink_volume() -> Option<(f32, bool)> {
+    query_wpctl_volume("@DEFAULT_AUDIO_SINK@")
 }
 
 /// Plays a real stereo speaker test sound via PipeWire / freedesktop sound assets.
@@ -300,6 +344,48 @@ fn query_wpctl_volume(target: &str) -> Option<(f32, bool)> {
     parse_wpctl_volume(&stdout)
 }
 
+/// Parses `wpctl status` to detect if a virtual filter sink (`neon_eq_sink`) holds the `*` default marker.
+fn has_default_filter_sink(output: &str) -> bool {
+    let mut in_audio = false;
+    let mut in_filters = false;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Audio" {
+            in_audio = true;
+            in_filters = false;
+            continue;
+        }
+        if in_audio && (trimmed == "Video" || trimmed == "Settings") {
+            break;
+        }
+        if !in_audio {
+            continue;
+        }
+        if trimmed.contains("Filters:") {
+            in_filters = true;
+            continue;
+        }
+        if in_filters
+            && (trimmed.contains("Sinks:")
+                || trimmed.contains("Sources:")
+                || trimmed.contains("Streams:")
+                || trimmed.contains("Devices:"))
+        {
+            in_filters = false;
+            continue;
+        }
+        if in_filters {
+            let cleaned = trimmed.trim_start_matches(['│', '├', '└', '─', ' ']).trim();
+            if cleaned.starts_with('*')
+                && (cleaned.contains("neon_eq_sink") || cleaned.contains("NEON Parametric EQ"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Parses the `Audio -> Sources:` section of `wpctl status`.
 pub fn parse_wpctl_sources(output: &str) -> Vec<AudioSink> {
     parse_wpctl_section(output, "Sources:")
@@ -397,6 +483,28 @@ pub fn parse_wpctl_sinks(output: &str) -> Vec<AudioSink> {
     sinks
 }
 
+/// Ignore stale background audio polls right after a user slider drag so a
+/// slow PipeWire/wpctl update cannot snap the slider back to an old value.
+///
+/// Returns `(effective_pct, keep_guard_active)`.
+pub fn resolve_volume_edit_guard(
+    snapshot_pct: f64,
+    recent_edit: Option<(std::time::Instant, f64)>,
+    now: std::time::Instant,
+) -> (f64, bool) {
+    let snap = snapshot_pct.round().clamp(0.0, 150.0);
+    if let Some((edited_at, edited_pct)) = recent_edit {
+        let clamped_edit = edited_pct.round().clamp(0.0, 150.0);
+        if (snap - clamped_edit).abs() <= 0.5 {
+            return (snap, false);
+        }
+        if now.saturating_duration_since(edited_at) < std::time::Duration::from_millis(900) {
+            return (clamped_edit, true);
+        }
+    }
+    (snap, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +552,27 @@ Video
         assert!(sources[0].is_default);
         assert_eq!(sources[0].name, "Internal Microphone");
         assert_eq!(sources[0].volume, Some(1.0));
+    }
+
+    #[test]
+    fn volume_edit_guard_holds_150_against_stale_poll_until_settled_or_expired() {
+        let t0 = std::time::Instant::now();
+        let edit = Some((t0, 150.0));
+
+        // Stale 100% poll arriving 200ms after edit keeps 150%
+        assert_eq!(
+            resolve_volume_edit_guard(100.0, edit, t0 + std::time::Duration::from_millis(200)),
+            (150.0, true)
+        );
+        // Settled 150% poll clears the guard
+        assert_eq!(
+            resolve_volume_edit_guard(150.0, edit, t0 + std::time::Duration::from_millis(250)),
+            (150.0, false)
+        );
+        // External poll after the 900ms window clears the guard
+        assert_eq!(
+            resolve_volume_edit_guard(85.0, edit, t0 + std::time::Duration::from_millis(950)),
+            (85.0, false)
+        );
     }
 }

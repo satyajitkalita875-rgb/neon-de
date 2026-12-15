@@ -1175,6 +1175,10 @@ impl NeonConfig {
 
         self.notifications.duration_secs = self.notifications.duration_secs.clamp(1, 30);
 
+        self.power.screen_dim_seconds = self.power.screen_dim_seconds.clamp(0, 86_400);
+        self.power.screen_blank_seconds = self.power.screen_blank_seconds.clamp(0, 86_400);
+        self.power.suspend_timeout_seconds = self.power.suspend_timeout_seconds.clamp(0, 86_400);
+
         self.privacy_accessibility.text_scale =
             clamp_finite_f64(self.privacy_accessibility.text_scale, 0.75, 2.0, 1.0);
     }
@@ -1584,5 +1588,26 @@ ui_style = "material_you"
 "#;
         let android = NeonConfig::from_toml_str(android_toml).unwrap();
         assert_eq!(android.appearance.ui_style, "android");
+    }
+
+    #[test]
+    fn power_sleep_timeout_clamps_to_safe_bounds_and_allows_never() {
+        let never_toml = r#"
+schema_version = 4
+[power]
+suspend_timeout_seconds = 0
+screen_blank_seconds = 0
+"#;
+        let never_cfg = NeonConfig::from_toml_str(never_toml).unwrap();
+        assert_eq!(never_cfg.power.suspend_timeout_seconds, 0);
+        assert_eq!(never_cfg.power.screen_blank_seconds, 0);
+
+        let huge_toml = r#"
+schema_version = 4
+[power]
+suspend_timeout_seconds = 999999
+"#;
+        let huge_cfg = NeonConfig::from_toml_str(huge_toml).unwrap();
+        assert_eq!(huge_cfg.power.suspend_timeout_seconds, 86_400);
     }
 }

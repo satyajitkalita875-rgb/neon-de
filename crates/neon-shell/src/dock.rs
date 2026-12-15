@@ -1750,19 +1750,6 @@ impl Dock {
 
     pub fn update(&self, snapshot: &DesktopSnapshot) {
         self.dock_preview.update_snapshot(snapshot);
-        let light =
-            snapshot.appearance.theme == "neon_light" || snapshot.appearance.theme == "light";
-        if self.is_light_theme.get() != light {
-            self.is_light_theme.set(light);
-            clear_icon_cache();
-            self.cc_icon_area.queue_draw();
-            self.spotlight_icon_area.queue_draw();
-            self.ws_icon_area.queue_draw();
-            self.grid_icon_area.queue_draw();
-            self.android_drawer_icon.widget().queue_draw();
-            self.wifi_icon_area.queue_draw();
-            self.bt_icon_area.queue_draw();
-        }
 
         let combined = snapshot
             .appearance
@@ -1785,6 +1772,42 @@ impl Dock {
             _ => "bottom",
         };
         let eff_pos = if combined { "bottom" } else { norm_pos };
+
+        let bar_edge = match eff_pos {
+            "left" => crate::wallpaper::WallpaperBarEdge::Left,
+            "right" => crate::wallpaper::WallpaperBarEdge::Right,
+            _ => crate::wallpaper::WallpaperBarEdge::Bottom,
+        };
+        let light_fg = crate::wallpaper::appearance_bar_uses_light_fg(
+            &snapshot.appearance,
+            !combined,
+            bar_edge,
+            out_w,
+            out_h,
+        );
+        let contrast_class_changed = if combined {
+            crate::wallpaper::clear_bar_contrast_classes(&self.container);
+            crate::wallpaper::sync_bar_contrast_classes(&self.taskbar_box, light_fg)
+        } else {
+            crate::wallpaper::clear_bar_contrast_classes(&self.taskbar_box);
+            crate::wallpaper::sync_bar_contrast_classes(&self.container, light_fg)
+        };
+        let light = !light_fg;
+        if self.is_light_theme.get() != light || contrast_class_changed {
+            if self.is_light_theme.get() != light {
+                self.is_light_theme.set(light);
+                clear_icon_cache();
+            }
+            self.cc_icon_area.queue_draw();
+            self.spotlight_icon_area.queue_draw();
+            self.ws_icon_area.queue_draw();
+            self.grid_icon_area.queue_draw();
+            self.android_drawer_icon.widget().queue_draw();
+            self.wifi_icon_area.queue_draw();
+            self.bt_icon_area.queue_draw();
+            self.taskbar_box.queue_draw();
+            self.container.queue_draw();
+        }
         let vertical_now = !combined && (eff_pos == "left" || eff_pos == "right");
         if self.last_sensor_out.get() != (out_w, out_h) {
             self.last_sensor_out.set((out_w, out_h));
@@ -3845,6 +3868,7 @@ mod tests {
                 button_layout: "left_traffic_lights".into(),
                 ..Default::default()
             },
+            power: neon_ipc::PowerInfo::default(),
             xwayland_display: None,
         };
 
@@ -4064,6 +4088,7 @@ mod tests {
             effects: neon_ipc::EffectsInfo::default(),
             appearance: neon_ipc::AppearanceInfo::default(),
             window_behavior: neon_ipc::WindowBehaviorInfo::default(),
+            power: neon_ipc::PowerInfo::default(),
             xwayland_display: None,
         };
 

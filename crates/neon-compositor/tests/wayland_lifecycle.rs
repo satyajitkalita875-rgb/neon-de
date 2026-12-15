@@ -1208,6 +1208,21 @@ fn ipc_server_state_overview_workspace_and_effects_roundtrip() {
         assert!(behavior.auto_snap);
         assert!(behavior.snap_layouts_bar);
 
+        let power_res = client
+            .request(IpcRequest::UpdatePower {
+                screen_dim_seconds: None,
+                screen_blank_seconds: None,
+                suspend_timeout_seconds: Some(900),
+            })
+            .unwrap();
+        let IpcResult::Ok {
+            payload: IpcPayload::Power { power },
+        } = power_res
+        else {
+            panic!("Expected Power payload");
+        };
+        assert_eq!(power.suspend_timeout_seconds, 900);
+
         client_done_clone.store(true, Ordering::SeqCst);
     });
 

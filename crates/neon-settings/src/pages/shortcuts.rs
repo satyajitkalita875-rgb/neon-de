@@ -45,6 +45,11 @@ const ACTIVE_SHORTCUTS: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         group: "Desktop & Launcher",
+        action: "Quick Look Preview (Files & Desktop)",
+        keys: "Ctrl + Space  /  Space",
+    },
+    ShortcutEntry {
+        group: "Desktop & Launcher",
         action: "Interactive Screenshot",
         keys: "Print  /  Super + Shift + S  /  Super + Shift + 4",
     },

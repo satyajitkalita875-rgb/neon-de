@@ -494,6 +494,27 @@ pub struct DiagnosticsInfo {
     pub workspace_count: usize,
     pub output_count: usize,
     pub safe_mode: bool,
+    #[serde(default)]
+    pub idle_secs: u64,
+}
+
+/// Power management and sleep timer configuration synchronized across compositor and shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PowerInfo {
+    pub screen_dim_seconds: u32,
+    pub screen_blank_seconds: u32,
+    pub suspend_timeout_seconds: u32,
+}
+
+impl Default for PowerInfo {
+    fn default() -> Self {
+        Self {
+            screen_dim_seconds: 180,
+            screen_blank_seconds: 600,
+            suspend_timeout_seconds: 1800,
+        }
+    }
 }
 
 fn default_button_layout() -> String {
@@ -554,6 +575,8 @@ pub struct DesktopSnapshot {
     pub effects: EffectsInfo,
     pub appearance: AppearanceInfo,
     pub window_behavior: WindowBehaviorInfo,
+    #[serde(default)]
+    pub power: PowerInfo,
     #[serde(default)]
     pub xwayland_display: Option<String>,
 }
@@ -826,6 +849,14 @@ pub enum IpcRequest {
         #[serde(default)]
         snap_layouts_bar: Option<bool>,
     },
+    UpdatePower {
+        #[serde(default)]
+        screen_dim_seconds: Option<u32>,
+        #[serde(default)]
+        screen_blank_seconds: Option<u32>,
+        #[serde(default)]
+        suspend_timeout_seconds: Option<u32>,
+    },
     Subscribe {
         topics: Vec<EventTopic>,
     },
@@ -873,6 +904,7 @@ pub enum IpcPayload {
     Effects { effects: EffectsInfo },
     Appearance { appearance: AppearanceInfo },
     WindowBehavior { behavior: WindowBehaviorInfo },
+    Power { power: PowerInfo },
     Screenshot { path: String },
     ScreencastTarget { target: ScreencastTarget },
     Pointer {
@@ -924,6 +956,7 @@ pub enum IpcEvent {
     ClipboardToggleRequested,
     DynamicIslandToggleRequested,
     SpotlightToggleRequested,
+    QuickLookToggleRequested,
     DragStateChanged {
         active: bool,
     },
@@ -1140,5 +1173,34 @@ mod tests {
             }
             other => panic!("unexpected variant: {other:?}"),
         }
+    }
+
+    #[test]
+    fn power_info_defaults_on_legacy_json_and_update_power_roundtrips() {
+        let diag: DiagnosticsInfo = serde_json::from_str(
+            r#"{"backend":"drm","uptime_secs":10,"frames_rendered":100,"idle_frames_skipped":50,"last_frame_time_us":400,"window_count":1,"workspace_count":2,"output_count":1,"safe_mode":false}"#,
+        )
+        .unwrap();
+        assert_eq!(diag.idle_secs, 0);
+
+        let req = IpcRequest::UpdatePower {
+            screen_dim_seconds: Some(120),
+            screen_blank_seconds: Some(300),
+            suspend_timeout_seconds: Some(0),
+        };
+        let encoded = encode_frame(&req).unwrap();
+        let decoded: IpcRequest = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, req);
+
+        let payload = IpcPayload::Power {
+            power: PowerInfo {
+                screen_dim_seconds: 120,
+                screen_blank_seconds: 300,
+                suspend_timeout_seconds: 0,
+            },
+        };
+        let p_enc = encode_frame(&payload).unwrap();
+        let p_dec: IpcPayload = serde_json::from_slice(&p_enc).unwrap();
+        assert_eq!(p_dec, payload);
     }
 }

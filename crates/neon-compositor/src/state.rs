@@ -261,6 +261,7 @@ pub struct NeonState {
     pub backend_name: String,
     pub safe_mode: bool,
     pub started_at: std::time::Instant,
+    pub last_input_activity: std::time::Instant,
     pub frames_rendered: u64,
     pub idle_frames_skipped: u64,
     pub last_frame_time_us: u64,
@@ -282,6 +283,8 @@ pub struct NeonState {
     pub pending_island_toggle: bool,
     /// Signals `neon-shell` to open or close NEON Spotlight Search (`Alt+Space` / `Super+S`).
     pub pending_spotlight_toggle: bool,
+    /// Signals `neon-shell` to toggle Desktop Quick Look (`Ctrl+Space`).
+    pub pending_quick_look_toggle: bool,
     /// Active Wayland Drag-and-Drop source (`wl_data_device.start_drag`), if any.
     pub active_dnd_source: Option<WlDataSource>,
     /// Active Wayland Drag-and-Drop icon surface (`wl_data_device.start_drag`), if any.
@@ -413,6 +416,7 @@ impl NeonState {
             backend_name: "headless".to_string(),
             safe_mode: false,
             started_at: std::time::Instant::now(),
+            last_input_activity: std::time::Instant::now(),
             frames_rendered: 0,
             idle_frames_skipped: 0,
             last_frame_time_us: 0,
@@ -425,6 +429,7 @@ impl NeonState {
             pending_clipboard_toggle: false,
             pending_island_toggle: false,
             pending_spotlight_toggle: false,
+            pending_quick_look_toggle: false,
             active_dnd_source: None,
             dnd_icon: None,
             pending_drag_state: None,
