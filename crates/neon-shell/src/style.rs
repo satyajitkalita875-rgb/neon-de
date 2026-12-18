@@ -17,16 +17,20 @@ pub struct ShellThemeController {
     last_synced_accent: Option<String>,
     last_synced_icon_theme: Option<String>,
     last_synced_cursor: Option<(String, u32)>,
+    last_synced_font: Option<(String, u8, i32)>,
     last_synced_buttons_right: Option<bool>,
 }
 
 impl ShellThemeController {
+    #[allow(dead_code)]
     pub fn init() -> Self {
+        Self::init_with(&AppearanceInfo::default(), &EffectsInfo::default())
+    }
+
+    pub fn init_with(appearance: &AppearanceInfo, effects: &EffectsInfo) -> Self {
         let provider = CssProvider::new();
-        let default_appearance = AppearanceInfo::default();
-        let default_effects = EffectsInfo::default();
-        provider.load_from_string(&build_shell_css(&default_appearance, &default_effects));
-        apply_gtk_settings(&default_appearance);
+        provider.load_from_string(&build_shell_css(appearance, effects));
+        apply_gtk_settings(appearance);
         crate::desktop_apps::register_extra_icon_search_paths();
         if let Some(display) = Display::default() {
             gtk4::style_context_add_provider_for_display(
@@ -35,16 +39,19 @@ impl ShellThemeController {
                 STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
         }
-        Self {
+        let mut ctrl = Self {
             provider,
-            last_applied: Some(default_appearance),
-            last_effects: Some(default_effects),
+            last_applied: Some(appearance.clone()),
+            last_effects: Some(effects.clone()),
             last_synced_light: None,
             last_synced_accent: None,
             last_synced_icon_theme: None,
             last_synced_cursor: None,
+            last_synced_font: None,
             last_synced_buttons_right: None,
-        }
+        };
+        ctrl.sync_external_theme_if_needed(appearance);
+        ctrl
     }
 
     pub fn apply_if_changed(&mut self, appearance: &AppearanceInfo, effects: &EffectsInfo) {
@@ -58,7 +65,10 @@ impl ShellThemeController {
             .load_from_string(&build_shell_css(appearance, effects));
         self.last_applied = Some(appearance.clone());
         self.last_effects = Some(effects.clone());
+        self.sync_external_theme_if_needed(appearance);
+    }
 
+    fn sync_external_theme_if_needed(&mut self, appearance: &AppearanceInfo) {
         // Propagate Light/Dark theme, accent context-menu CSS, icon theme, and cursor theme/size
         // live across GTK3/GTK4, XDG Desktop Portals, gsettings, and XCursor default inheritance.
         let is_light = appearance.theme == "neon_light" || appearance.theme == "light";
@@ -108,6 +118,23 @@ impl ShellThemeController {
                 });
             }
         }
+
+        let font_fam = neon_system::portals::sanitize_font_family_name(
+            appearance.font_family.as_deref().unwrap_or("Inter"),
+        );
+        let font_sz = appearance.font_size.unwrap_or(11).clamp(8, 24);
+        let font_sc = appearance
+            .font_scale
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.75, 2.0);
+        let font_key = (font_fam.clone(), font_sz, (font_sc * 100.0).round() as i32);
+        if self.last_synced_font.as_ref() != Some(&font_key) {
+            self.last_synced_font = Some(font_key);
+            std::thread::spawn(move || {
+                neon_system::portals::sync_system_font(&font_fam, font_sz, font_sc);
+            });
+        }
     }
 
     pub fn sync_button_layout_if_changed(&mut self, button_layout: &str) {
@@ -133,39 +160,32 @@ impl ShellThemeController {
     }
 }
 
-fn is_hidpi_display() -> bool {
-    Display::default()
-        .and_then(|d| d.monitors().item(0))
-        .and_then(|obj| obj.downcast::<gtk4::gdk::Monitor>().ok())
-        .is_some_and(|m| m.scale_factor() >= 2)
-}
-
 fn apply_gtk_settings(appearance: &AppearanceInfo) {
     let is_light = appearance.theme == "neon_light" || appearance.theme == "light";
-    let hint_metrics = !is_hidpi_display();
     let icon_theme = neon_system::portals::resolve_effective_icon_theme(
         appearance.icon_theme.as_deref(),
         is_light,
     );
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_icon_theme_name(Some(&icon_theme));
-        if let Some(display) = Display::default() {
-            gtk4::IconTheme::for_display(&display).set_theme_name(Some(&icon_theme));
-        }
         settings.set_gtk_application_prefer_dark_theme(!is_light);
-        // Smooth anti-aliased text across GTK 4.16+ (Vulkan/GL/Cairo):
-        // - Keep `hintslight` + full AA so curves stay smooth without horizontal distortion.
-        // - Enable `gtk-hint-font-metrics = true` on 1x (96 DPI) displays so vertical stems snap
-        //   cleanly onto whole pixels instead of smearing unevenly across grayscale subpixels,
-        //   and disable it only on >=2x HiDPI panels.
+        let font_fam = neon_system::portals::sanitize_font_family_name(
+            appearance.font_family.as_deref().unwrap_or("Inter"),
+        );
+        let font_sz = appearance.font_size.unwrap_or(11).clamp(8, 24);
+        settings.set_gtk_font_name(Some(&format!("{font_fam} {font_sz}")));
+        // Clean, zero-fringe macOS/GNOME typography across transparent glass & opaque surfaces:
+        // grayscale AA (`rgba = none`) avoids Cairo's ARGB32 subpixel-mask artifacts and sRGB
+        // orange/cyan halos, while `gtk-font-rendering = automatic` + `gtk-hint-font-metrics = false`
+        // preserves even fractional glyph positioning and uniform stem contrast.
         settings.set_gtk_xft_antialias(1);
         settings.set_gtk_xft_hinting(1);
         settings.set_gtk_xft_hintstyle(Some("hintslight"));
-        settings.set_gtk_xft_rgba(Some("rgb"));
-        settings.set_gtk_hint_font_metrics(hint_metrics);
+        settings.set_gtk_xft_rgba(Some("none"));
+        settings.set_gtk_hint_font_metrics(false);
         if let Some(pspec) = settings.find_property("gtk-font-rendering")
             && let Some(enum_cls) = gtk4::glib::EnumClass::with_type(pspec.value_type())
-            && let Some(val) = enum_cls.to_value_by_nick("manual")
+            && let Some(val) = enum_cls.to_value_by_nick("automatic")
         {
             settings.set_property_from_value("gtk-font-rendering", &val);
         }
@@ -674,11 +694,11 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
     let (
         qs_glass_pill_bg,
         qs_glass_card_bg,
-        qs_glass_circle_bg,
+        _qs_glass_circle_bg,
         qs_glass_circle_hover_bg,
         qs_glass_border,
         qs_glass_border_strong,
-        qs_tile_icon_bg,
+        _qs_tile_icon_bg,
         qs_pill_shadow,
         qs_card_shadow,
         qs_circle_shadow,
@@ -713,6 +733,51 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
             "0 1px 3px rgba(0, 0, 0, 0.14)",
             "rgba(255, 255, 255, 0.82)",
             "#FFFFFF",
+        )
+    };
+    // Solid opaque Settings-UI tokens shared by Quick Settings & Notification Center (zero blur/glass).
+    let (
+        set_panel_bg,
+        set_panel_border,
+        set_panel_shadow,
+        set_card_bg,
+        set_card_border,
+        set_card_shadow,
+        set_well_bg,
+        set_well_hover_bg,
+        set_fg,
+        set_muted,
+        set_sep,
+        set_accent_red,
+    ) = if is_light {
+        (
+            "#F5F5F7",
+            "rgba(0, 0, 0, 0.10)",
+            "0 14px 34px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06)",
+            "#FFFFFF",
+            "rgba(0, 0, 0, 0.08)",
+            "0 1px 2px rgba(0, 0, 0, 0.04)",
+            "#E6E6EC",
+            "#DCDCE4",
+            "#1D1D1F",
+            "#6E6E73",
+            "rgba(0, 0, 0, 0.08)",
+            "#FF3B30",
+        )
+    } else {
+        (
+            "#222225",
+            "rgba(255, 255, 255, 0.09)",
+            "0 18px 42px rgba(0, 0, 0, 0.44), 0 1px 3px rgba(0, 0, 0, 0.24)",
+            "#2B2B2F",
+            "rgba(255, 255, 255, 0.08)",
+            "0 1px 3px rgba(0, 0, 0, 0.18)",
+            "#323238",
+            "#3C3C44",
+            "#F5F5F7",
+            "#98989F",
+            "rgba(255, 255, 255, 0.10)",
+            "#FF453A",
         )
     };
     let (
@@ -925,10 +990,21 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
 
     let _ = (tahoe_glass_bg, tahoe_blur_filter, launchpad_blur_filter, slider_fill);
 
-    format!(
+    let font_fam = neon_system::portals::sanitize_font_family_name(
+        appearance.font_family.as_deref().unwrap_or("Inter"),
+    );
+    let font_sz = appearance.font_size.unwrap_or(11).clamp(8, 24);
+    let font_sc = appearance
+        .font_scale
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.75, 2.0);
+    let font_mult = neon_system::portals::effective_font_multiplier(font_sz, font_sc);
+
+    let css = format!(
         r#"
 * {{
-    font-family: "Inter", "SF Pro Text", "Adwaita Sans", "Noto Sans", "Ubuntu Sans", "Roboto", sans-serif;
+    font-family: "{font_fam}", "Inter", "SF Pro Text", "Adwaita Sans", "Ubuntu Sans", "Noto Sans", "Roboto", sans-serif;
 }}
 
 window.neon-panel-window,
@@ -1306,7 +1382,7 @@ button.neon-cc-toggle-btn.active {{
 
 .neon-taskbar-clock-time {{
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
     color: {fg_primary};
     font-feature-settings: "tnum";
 }}
@@ -1628,6 +1704,7 @@ button.neon-dock-item.focused {{
 .neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-clock-btn,
 .neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-tray-btn,
 .neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) .neon-app-title,
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) .neon-panel-keylock-pill,
 .neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-ws-taskview-btn,
 .neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-clock-btn,
 .neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) button.neon-tray-btn,
@@ -3276,17 +3353,17 @@ button.neon-notif-action-btn:active {{
     transform: scale(0.96);
 }}
 
-/* ===================== MODERN REFINED QUICK SETTINGS ===================== */
+/* ===================== SOLID SETTINGS-STYLE QUICK SETTINGS (NO BLUR / GLASS) ===================== */
 
 .neon-qs-panel-card {{
-    background-color: {qs_panel_bg};
-    background-image: {qs_panel_grad};
-    border: 1px solid {qs_panel_border};
-    border-radius: 24px;
-    padding: 11px;
-    box-shadow: {qs_panel_shadow};
-    color: {fg_primary};
-    text-shadow: {qs_text_shadow};
+    background-color: {set_panel_bg};
+    background-image: none;
+    border: 1px solid {set_panel_border};
+    border-radius: 26px;
+    padding: 12px;
+    box-shadow: {set_panel_shadow};
+    color: {set_fg};
+    text-shadow: none;
 }}
 
 .neon-qs-panel-card button,
@@ -3300,66 +3377,59 @@ button.neon-notif-action-btn:active {{
 }}
 
 .neon-qs-page {{
-    padding: 2px;
+    padding: 0;
+}}
+
+.neon-qs-header-row {{
+    padding: 0 4px;
+    min-height: 22px;
+}}
+
+.neon-qs-header-date {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {set_fg};
+    letter-spacing: -0.1px;
 }}
 
 .neon-qs-status-pill {{
-    background-color: {qs_glass_pill_bg};
+    background-color: {set_well_bg};
     background-image: none;
-    border: 1px solid {qs_glass_border};
+    border: 1px solid {set_card_border};
     border-radius: 999px;
-    padding: 3px 10px;
-    min-height: 24px;
-    box-shadow: {qs_pill_shadow};
+    padding: 2px 9px;
+    min-height: 20px;
+    box-shadow: none;
+    color: {set_fg};
 }}
 
-button.neon-qs-header-power-btn {{
-    background-color: {qs_glass_pill_bg};
-    background-image: none;
-    border: 1px solid {qs_glass_border};
-    box-shadow: {qs_pill_shadow};
-    border-radius: 999px;
-    padding: 3px 10px;
-    min-height: 24px;
-    color: {fg_primary};
-    transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-color {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_fx}ms {m3_fast_fx};
-}}
-
-button.neon-qs-header-power-btn:hover {{
-    background-image: none;
-    background-color: {qs_glass_circle_hover_bg};
-    border-color: {qs_glass_border_strong};
-}}
-
-button.neon-qs-header-power-btn:active {{
-    transform: scale(0.95);
-}}
-
-.neon-qs-header-btn-lbl {{
-    font-size: 11.5px;
+.neon-qs-status-lbl {{
+    font-size: 11px;
     font-weight: 600;
-    color: {fg_primary};
+    color: {set_fg};
+    font-feature-settings: "tnum";
 }}
 
-/* Compact 2x1 Split Connectivity Tiles (with M3 Expressive Shape Morph on Dropdown Open) */
+/* Large 2x1 Split Connectivity Pills (OriginOS/iOS solid white when active) */
 .neon-qs-split-pill {{
-    background-color: {qs_glass_card_bg};
+    background-color: {set_well_bg};
     background-image: none;
-    border: 1px solid {qs_glass_border};
-    border-radius: 14px;
-    min-height: 44px;
-    box-shadow: {qs_pill_shadow};
-    color: {fg_primary};
+    border: 1px solid {set_card_border};
+    border-radius: 22px;
+    min-height: 56px;
+    box-shadow: none;
+    color: {set_fg};
     transition: background-color {d_def_fx}ms {m3_def_fx},
                 border-color {d_def_fx}ms {m3_def_fx},
                 border-radius {d_fast_fx}ms {m3_fast_fx},
                 transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
+.neon-qs-split-pill:hover {{
+    background-color: {set_well_hover_bg};
+}}
+
 .neon-qs-split-pill.dropdown-open {{
-    border-radius: 20px;
     border-color: alpha({accent}, 0.55);
 }}
 
@@ -3367,14 +3437,9 @@ button.neon-qs-header-power-btn:active {{
     background-color: {accent_mid};
     background-image: none;
     border: 1px solid transparent;
-    border-radius: 14px;
+    border-radius: 22px;
     box-shadow: {qs_active_shadow};
     color: {qs_active_fg};
-}}
-
-.neon-qs-split-pill.active.dropdown-open {{
-    border-radius: 20px;
-    border-color: transparent;
 }}
 
 .neon-qs-split-pill.active:hover {{
@@ -3382,42 +3447,30 @@ button.neon-qs-header-power-btn:active {{
     background-image: none;
 }}
 
-/* 4x Supersampled Composite Circular Badges (fill + border + optically centered icon) */
-.neon-qs-ss-circle {{
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    box-shadow: none;
-    padding: 0;
-    margin: 0;
+.neon-qs-split-pill .neon-qs-pill-icon {{
+    color: {set_fg};
 }}
 
-.neon-qs-tile-icon-circle .neon-qs-circle-fill {{
-    color: {qs_tile_icon_bg};
-}}
-
-.neon-qs-tile-icon-circle .neon-qs-circle-border {{
-    color: transparent;
-}}
-
-.neon-qs-tile-icon-circle .neon-qs-circle-glyph {{
-    color: {fg_primary};
-}}
-
-.neon-qs-split-pill.active .neon-qs-tile-icon-circle .neon-qs-circle-fill {{
-    color: rgba(255, 255, 255, 0.22);
-}}
-
-.neon-qs-split-pill.active .neon-qs-tile-icon-circle .neon-qs-circle-glyph {{
+.neon-qs-split-pill.active.qs-accent-blue .neon-qs-pill-icon {{
     color: {qs_active_fg};
 }}
 
-.neon-qs-split-pill.active .neon-qs-pill-title,
-.neon-qs-split-pill.active .neon-qs-pill-sub,
+.neon-qs-split-pill.active .neon-qs-pill-title {{
+    color: {qs_active_fg};
+}}
+
+.neon-qs-split-pill.active .neon-qs-pill-sub {{
+    color: {qs_active_fg};
+    opacity: 0.86;
+}}
+
 .neon-qs-split-pill.active .neon-qs-split-icon,
-.neon-qs-split-pill.active button.neon-qs-split-main,
 .neon-qs-split-pill.active button.neon-qs-split-arrow {{
     color: {qs_active_fg};
+}}
+
+.neon-qs-split-pill.active .neon-qs-split-sep {{
+    background-color: rgba(255, 255, 255, 0.24);
 }}
 
 button.neon-qs-split-main {{
@@ -3425,20 +3478,15 @@ button.neon-qs-split-main {{
     background-color: transparent;
     border: none;
     box-shadow: none;
-    border-radius: 14px 0 0 14px;
-    padding: 4px 4px 4px 8px;
-    color: {fg_primary};
+    border-radius: 22px 0 0 22px;
+    padding: 6px 3px 6px 11px;
+    color: {set_fg};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_fx}ms {m3_fast_fx},
                 transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
-.neon-qs-split-pill.dropdown-open button.neon-qs-split-main {{
-    border-radius: 20px 0 0 20px;
-}}
-
 button.neon-qs-split-main:hover {{
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: rgba(128, 128, 140, 0.10);
 }}
 
 button.neon-qs-split-main:active {{
@@ -3446,9 +3494,9 @@ button.neon-qs-split-main:active {{
 }}
 
 .neon-qs-split-sep {{
-    background-color: rgba(255, 255, 255, 0.16);
+    background-color: {set_sep};
     min-width: 1px;
-    margin: 8px 0;
+    margin: 12px 0;
 }}
 
 button.neon-qs-split-arrow {{
@@ -3456,22 +3504,20 @@ button.neon-qs-split-arrow {{
     background-color: transparent;
     border: none;
     box-shadow: none;
-    border-radius: 0 14px 14px 0;
-    min-width: 26px;
-    padding: 0 6px;
-    color: {fg_primary};
+    border-radius: 0 22px 22px 0;
+    min-width: 24px;
+    padding: 0 7px 0 4px;
+    color: {set_muted};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_fx}ms {m3_fast_fx},
                 transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .neon-qs-split-pill.dropdown-open button.neon-qs-split-arrow {{
-    border-radius: 0 20px 20px 0;
-    background-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(128, 128, 140, 0.14);
 }}
 
 button.neon-qs-split-arrow:hover {{
-    background-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(128, 128, 140, 0.16);
 }}
 
 button.neon-qs-split-arrow:active {{
@@ -3489,28 +3535,206 @@ button.neon-qs-split-arrow:active {{
 }}
 
 .neon-qs-pill-title {{
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 700;
-    color: {fg_primary};
+    color: {set_fg};
 }}
 
 .neon-qs-pill-sub {{
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 500;
-    color: {fg_muted};
-    opacity: 0.88;
+    color: {set_muted};
+    opacity: 0.92;
+}}
+
+/* Hero Bento Row: Solid Settings-Style MPRIS Media Card */
+.neon-qs-media-card {{
+    background-color: {set_card_bg};
+    background-image: none;
+    border: 1px solid {set_card_border};
+    border-radius: 22px;
+    padding: 12px;
+    box-shadow: {set_card_shadow};
+    color: {set_fg};
+}}
+
+button.neon-qs-media-output-btn {{
+    background-image: none;
+    background-color: {set_well_bg};
+    border: 1px solid {set_card_border};
+    border-radius: 999px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    color: {set_muted};
+    box-shadow: none;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-qs-media-output-btn:hover {{
+    background-color: {set_well_hover_bg};
+    color: {set_fg};
+}}
+
+button.neon-qs-media-output-btn.active {{
+    background-color: {accent_mid};
+    border-color: transparent;
+    color: #FFFFFF;
+}}
+
+button.neon-qs-media-output-btn:active {{
+    transform: scale(0.92);
+}}
+
+.neon-qs-media-title {{
+    font-size: 13px;
+    font-weight: 700;
+    color: {set_fg};
+    letter-spacing: -0.1px;
+}}
+
+.neon-qs-media-sub {{
+    font-size: 10.5px;
+    font-weight: 500;
+    color: {set_muted};
+}}
+
+button.neon-qs-media-ctrl-btn {{
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    border-radius: 999px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    box-shadow: none;
+    color: {set_fg};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-qs-media-ctrl-btn:hover {{
+    background-color: {set_well_bg};
+}}
+
+button.neon-qs-media-ctrl-btn:active {{
+    transform: scale(0.88);
+}}
+
+button.neon-qs-media-ctrl-btn:disabled {{
+    color: {set_muted};
+    opacity: 0.42;
+}}
+
+.neon-qs-vert-pill {{
+    background-color: transparent;
+}}
+
+/* ===================== ORIGIN-MORPH WI-FI & BLUETOOTH POPUP OVERLAY ===================== */
+
+.neon-qs-main-layer {{
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1.0);
+    transition: transform 240ms cubic-bezier(0.23, 1.0, 0.32, 1.0),
+                opacity 210ms cubic-bezier(0.23, 1.0, 0.32, 1.0);
+}}
+
+.neon-qs-main-layer.popup-dimmed {{
+    opacity: 0.22;
+    transform: translate(0px, 0px) scale(0.94);
+}}
+
+.neon-qs-popup-scrim {{
+    background-color: transparent;
+    padding: 4px;
+}}
+
+.neon-qs-popup-card {{
+    background-color: {set_card_bg};
+    background-image: none;
+    border: 1px solid {set_card_border};
+    border-radius: 24px;
+    padding: 14px;
+    box-shadow: {set_panel_shadow};
+    color: {set_fg};
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1.0);
+    transition: transform 260ms cubic-bezier(0.23, 1.0, 0.32, 1.0),
+                opacity 200ms cubic-bezier(0.23, 1.0, 0.32, 1.0);
+}}
+
+.neon-qs-popup-card.from-wifi {{
+    opacity: 0;
+    transform: translate(-54px, -110px) scale(0.58);
+}}
+
+.neon-qs-popup-card.from-bt {{
+    opacity: 0;
+    transform: translate(54px, -110px) scale(0.58);
+}}
+
+.neon-qs-popup-card.popup-prep {{
+    transition: none;
+}}
+
+.neon-qs-popup-card .neon-qs-dd-title {{
+    font-size: 15.5px;
+    font-weight: 700;
+    color: {set_fg};
+}}
+
+.neon-qs-popup-card .neon-qs-dd-status {{
+    color: {set_muted};
+}}
+
+.neon-qs-popup-card .neon-qs-dd-list-wrap {{
+    background-color: transparent;
+    border: none;
+    padding: 2px 0;
+}}
+
+.neon-qs-empty-icon {{
+    color: {set_muted};
+    opacity: 0.55;
+}}
+
+button.neon-qs-more-settings-btn {{
+    background-image: none;
+    background-color: {set_well_bg};
+    border: 1px solid {set_card_border};
+    border-radius: 999px;
+    min-height: 36px;
+    padding: 0 14px;
+    color: {set_fg};
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: none;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-qs-more-settings-btn:hover {{
+    background-image: none;
+    background-color: {set_well_hover_bg};
+}}
+
+button.neon-qs-more-settings-btn:active {{
+    transform: scale(0.97);
 }}
 
 /* ===================== INLINE M3 EXPRESSIVE DROPDOWN DRAWER ===================== */
 
 .neon-qs-dd-drawer {{
-    background-color: {qs_glass_card_bg};
+    background-color: {set_card_bg};
     background-image: none;
-    border: 1px solid {qs_glass_border_strong};
+    border: 1px solid {set_card_border};
     border-radius: 20px;
     padding: 9px 9px 8px 9px;
     margin-top: 2px;
-    box-shadow: {qs_card_shadow};
+    box-shadow: {set_card_shadow};
+    color: {set_fg};
     opacity: 1;
     transform: translateY(0px) scale(1.0);
     transition: transform {d_def_fx}ms cubic-bezier(0.20, 0.90, 0.25, 1.00),
@@ -3528,6 +3752,15 @@ button.neon-qs-split-arrow:active {{
     opacity: 0.92;
     transform: translateY(0px) scale(0.992);
     transition: none;
+}}
+
+.neon-qs-popup-card .neon-qs-dd-drawer {{
+    background-color: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    margin: 0;
+    box-shadow: none;
 }}
 
 .neon-qs-dd-header {{
@@ -3611,8 +3844,8 @@ button.neon-qs-dd-icon-btn:active {{
 }}
 
 .neon-qs-dd-list-wrap {{
-    background-color: {qs_inner_bg};
-    border: 1px solid {qs_glass_border};
+    background-color: {set_well_bg};
+    border: 1px solid {set_card_border};
     border-radius: 14px;
     padding: 4px;
     box-shadow: none;
@@ -3711,13 +3944,18 @@ button.neon-qs-dd-item:active {{
 }}
 
 button.neon-qs-dd-item.connected {{
-    background-color: alpha({accent}, 0.14);
-    border-color: alpha({accent}, 0.28);
+    background-color: {accent_mid};
+    border-color: transparent;
     border-radius: 16px;
+    color: #FFFFFF;
+}}
+
+button.neon-qs-dd-item.connected:hover {{
+    background-color: {accent_hover};
 }}
 
 .neon-qs-dd-icon-circle .neon-qs-circle-fill {{
-    color: {qs_pill_bg};
+    color: {set_well_bg};
 }}
 
 .neon-qs-dd-icon-circle .neon-qs-circle-border {{
@@ -3725,38 +3963,46 @@ button.neon-qs-dd-item.connected {{
 }}
 
 .neon-qs-dd-icon-circle .neon-qs-circle-glyph {{
-    color: {fg_primary};
+    color: {set_fg};
 }}
 
 .neon-qs-dd-icon-circle.connected .neon-qs-circle-fill {{
-    color: {accent_mid};
+    color: rgba(255, 255, 255, 0.22);
 }}
 
 .neon-qs-dd-icon-circle.connected .neon-qs-circle-glyph {{
-    color: {qs_active_fg};
+    color: #FFFFFF;
 }}
 
 .neon-qs-dd-name {{
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 600;
-    color: {fg_primary};
+    color: {set_fg};
+}}
+
+button.neon-qs-dd-item.connected .neon-qs-dd-name {{
+    color: #FFFFFF;
 }}
 
 .neon-qs-dd-sub {{
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 500;
-    color: {fg_muted};
-    opacity: 0.84;
+    color: {set_muted};
+    opacity: 0.90;
 }}
 
 .neon-qs-dd-sub.connected {{
-    color: {accent};
-    font-weight: 600;
+    color: rgba(255, 255, 255, 0.88);
+    font-weight: 500;
     opacity: 1.0;
 }}
 
 .neon-qs-dd-check {{
     color: {accent};
+}}
+
+button.neon-qs-dd-item.connected .neon-qs-dd-check {{
+    color: #FFFFFF;
 }}
 
 .neon-qs-pw-bar {{
@@ -3942,88 +4188,68 @@ button.neon-qs-device-item.active .neon-qs-device-icon-circle .neon-qs-circle-gl
     color: {fg_primary};
 }}
 
-/* Compact Circular Quick-Toggle Row (Tiling, Layout, Dark Mode, Screenshot) */
-.neon-qs-circles-row {{
-    padding: 2px 2px;
+/* Solid Settings-style Circular Quick-Toggle Grid (4×2 pure 58×58 circles) */
+.neon-qs-circles-grid {{
+    padding: 2px 0;
 }}
 
 button.neon-qs-circle-btn,
-button.neon-qs-circle-btn:hover,
-button.neon-qs-circle-btn:active,
 button.neon-qs-circle-btn:focus,
-button.neon-qs-circle-btn.active,
-button.neon-qs-circle-btn.active:hover,
-button.neon-qs-circle-btn.active:active,
-button.neon-qs-circle-btn.active:focus {{
-    background-color: transparent;
+button.neon-qs-circle-btn:focus-visible {{
+    background-color: {set_well_bg};
     background-image: none;
-    border: none;
+    border: 1px solid {set_card_border};
     box-shadow: none;
     outline: none;
-    border-radius: 22px;
-    min-width: 44px;
-    min-height: 44px;
+    border-radius: 999px;
+    min-width: 58px;
+    min-height: 58px;
     padding: 0;
     margin: 0;
-    color: {fg_primary};
-    transition: transform {d_fast_fx}ms {m3_fast_fx};
+    color: {set_fg};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
 }}
 
-button.neon-qs-circle-btn .neon-qs-circle-badge .neon-qs-circle-fill {{
-    color: {qs_glass_circle_bg};
-}}
-
-button.neon-qs-circle-btn .neon-qs-circle-badge .neon-qs-circle-border {{
-    color: {qs_glass_border};
-}}
-
-button.neon-qs-circle-btn .neon-qs-circle-badge .neon-qs-circle-glyph {{
-    color: {fg_primary};
-}}
-
-button.neon-qs-circle-btn:hover .neon-qs-circle-badge .neon-qs-circle-fill {{
-    color: {qs_glass_circle_hover_bg};
-}}
-
-button.neon-qs-circle-btn:hover .neon-qs-circle-badge .neon-qs-circle-border {{
-    color: {qs_glass_border_strong};
+button.neon-qs-circle-btn:hover {{
+    background-color: {set_well_hover_bg};
+    background-image: none;
 }}
 
 button.neon-qs-circle-btn:active {{
-    transform: scale(0.94);
+    transform: scale(0.92);
 }}
 
 button.neon-qs-circle-btn.active {{
+    background-color: {accent_mid};
+    background-image: none;
+    border-color: transparent;
+    box-shadow: {qs_active_shadow};
     color: {qs_active_fg};
 }}
 
-button.neon-qs-circle-btn.active .neon-qs-circle-badge .neon-qs-circle-fill {{
-    color: {accent_mid};
+button.neon-qs-circle-btn.active:hover {{
+    background-color: {accent_hover};
+    background-image: none;
 }}
 
-button.neon-qs-circle-btn.active .neon-qs-circle-badge .neon-qs-circle-border {{
-    color: transparent;
-}}
-
-button.neon-qs-circle-btn.active .neon-qs-circle-badge .neon-qs-circle-glyph {{
+button.neon-qs-circle-btn.active.qs-accent-indigo {{
+    background-color: {accent_mid};
     color: {qs_active_fg};
 }}
 
-button.neon-qs-circle-btn.active:hover .neon-qs-circle-badge .neon-qs-circle-fill {{
-    color: {accent_hover};
+button.neon-qs-circle-btn.active.qs-accent-red {{
+    background-color: {set_accent_red};
+    color: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(255, 59, 48, 0.26);
 }}
 
-.neon-qs-circle-lbl {{
-    font-size: 10.5px;
-    font-weight: 600;
-    color: {fg_primary};
-    opacity: 0.86;
-}}
-
-/* Compact Rounded Pill Power Mode Switcher */
+/* Solid Settings-style Power Mode Segmented Control */
 .neon-qs-seg-track {{
-    background-color: {qs_inner_bg};
-    border: 1px solid {qs_glass_border};
+    background-color: {set_well_bg};
+    border: 1px solid {set_card_border};
     border-radius: 999px;
     padding: 3px;
     box-shadow: none;
@@ -4035,9 +4261,9 @@ button.neon-qs-seg-btn {{
     border: 1px solid transparent;
     box-shadow: none;
     border-radius: 999px;
-    padding: 4px 4px;
-    min-height: 24px;
-    color: {fg_muted};
+    padding: 5px 4px;
+    min-height: 26px;
+    color: {set_muted};
     font-size: 11px;
     font-weight: 600;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
@@ -4046,8 +4272,8 @@ button.neon-qs-seg-btn {{
 }}
 
 button.neon-qs-seg-btn:hover {{
-    color: {fg_primary};
-    background-color: rgba(255, 255, 255, 0.06);
+    color: {set_fg};
+    background-color: rgba(128, 128, 140, 0.12);
 }}
 
 button.neon-qs-seg-btn:active {{
@@ -4058,7 +4284,7 @@ button.neon-qs-seg-btn.active {{
     background-color: {accent_mid};
     background-image: none;
     border: 1px solid transparent;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10);
+    box-shadow: {qs_active_shadow};
     color: {qs_active_fg};
     font-weight: 700;
     border-radius: 999px;
@@ -5107,17 +5333,17 @@ button.neon-polkit-btn.primary:disabled {{
     box-shadow: none;
 }}
 
-/* ===================== DEDICATED NOTIFICATION CENTER (LIQUID GLASS + CALENDAR) ===================== */
+/* ===================== DEDICATED NOTIFICATION CENTER (SOLID SETTINGS UI, NO BLUR / GLASS) ===================== */
 
 .neon-nc-panel-card {{
-    background-color: {qs_panel_bg};
-    background-image: {qs_panel_grad};
-    border: 1px solid {qs_panel_border};
-    border-radius: 24px;
+    background-color: {set_panel_bg};
+    background-image: none;
+    border: 1px solid {set_panel_border};
+    border-radius: 26px;
     padding: 14px;
-    box-shadow: {qs_panel_shadow};
-    color: {fg_primary};
-    text-shadow: {qs_text_shadow};
+    box-shadow: {set_panel_shadow};
+    color: {set_fg};
+    text-shadow: none;
 }}
 
 .neon-nc-panel-card button,
@@ -5138,26 +5364,26 @@ button.neon-polkit-btn.primary:disabled {{
     font-size: 10px;
     font-weight: 700;
     letter-spacing: 0.8px;
-    color: {fg_muted};
+    color: {set_muted};
 }}
 
 .neon-nc-date-title {{
     font-size: 16px;
     font-weight: 700;
     letter-spacing: -0.2px;
-    color: {fg_primary};
+    color: {set_fg};
 }}
 
 button.neon-nc-dnd-btn {{
-    background-color: {qs_glass_pill_bg};
+    background-color: {set_well_bg};
     background-image: none;
-    border: 1px solid {qs_glass_border};
-    box-shadow: {qs_pill_shadow};
+    border: 1px solid {set_card_border};
+    box-shadow: none;
     border-radius: 999px;
     padding: 0 8px;
     min-width: 82px;
     min-height: 28px;
-    color: {fg_primary};
+    color: {set_fg};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
@@ -5166,8 +5392,8 @@ button.neon-nc-dnd-btn {{
 
 button.neon-nc-dnd-btn:hover {{
     background-image: none;
-    background-color: {qs_glass_circle_hover_bg};
-    border-color: {qs_glass_border_strong};
+    background-color: {set_well_hover_bg};
+    border-color: {set_card_border};
 }}
 
 button.neon-nc-dnd-btn:active {{
@@ -5200,7 +5426,7 @@ button.neon-nc-dnd-btn.active:hover {{
 .neon-nc-section-title {{
     font-size: 13px;
     font-weight: 700;
-    color: {fg_primary};
+    color: {set_fg};
 }}
 
 .neon-nc-count-pill {{
@@ -5214,18 +5440,18 @@ button.neon-nc-dnd-btn.active:hover {{
     font-size: 11px;
     font-weight: 700;
     font-feature-settings: "tnum";
-    color: {qs_active_fg};
+    color: #FFFFFF;
 }}
 
 button.neon-nc-clear-btn {{
-    background-color: {qs_glass_pill_bg};
+    background-color: {set_well_bg};
     background-image: none;
-    border: 1px solid {qs_glass_border};
-    box-shadow: {qs_pill_shadow};
+    border: 1px solid {set_card_border};
+    box-shadow: none;
     border-radius: 999px;
     padding: 0 10px;
     min-height: 26px;
-    color: {fg_muted};
+    color: {set_muted};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 border-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
@@ -5234,9 +5460,8 @@ button.neon-nc-clear-btn {{
 
 button.neon-nc-clear-btn:hover {{
     background-image: none;
-    background-color: {qs_glass_circle_hover_bg};
-    border-color: {qs_glass_border_strong};
-    color: {fg_primary};
+    background-color: {set_well_hover_bg};
+    color: {set_fg};
 }}
 
 button.neon-nc-clear-btn:active {{
@@ -5248,14 +5473,14 @@ button.neon-nc-clear-btn:active {{
     font-weight: 600;
 }}
 
-/* Custom Anti-Aliased Liquid Glass Mini Calendar (Fixed 7×6 Grid) */
+/* Solid Settings-style Mini Calendar (Fixed 7×6 Grid) */
 .neon-nc-calendar-card {{
-    background-color: {qs_glass_card_bg};
+    background-color: {set_card_bg};
     background-image: none;
-    border: 1px solid {qs_glass_border};
-    border-radius: 16px;
+    border: 1px solid {set_card_border};
+    border-radius: 18px;
     padding: 10px 10px 9px 10px;
-    box-shadow: {qs_card_shadow};
+    box-shadow: {set_card_shadow};
 }}
 
 .neon-nc-cal-header {{
@@ -5416,12 +5641,12 @@ button.neon-nc-cal-day.selected .neon-nc-cal-day-lbl {{
 }}
 
 .neon-nc-item {{
-    background-color: {qs_glass_card_bg};
+    background-color: {set_card_bg};
     background-image: none;
-    border: 1px solid {qs_glass_border};
+    border: 1px solid {set_card_border};
     border-radius: 16px;
     padding: 10px 11px;
-    box-shadow: {qs_card_shadow};
+    box-shadow: {set_card_shadow};
     opacity: 1;
     transform: translateX(0px) scale(1.0);
     transition: border-color {d_fast_fx}ms {m3_fast_fx},
@@ -5431,8 +5656,8 @@ button.neon-nc-cal-day.selected .neon-nc-cal-day-lbl {{
 }}
 
 .neon-nc-item:hover {{
-    background-color: {notif_item_hover_bg};
-    border-color: {qs_glass_border_strong};
+    background-color: {set_well_bg};
+    border-color: {set_card_border};
 }}
 
 .neon-nc-item.critical {{
@@ -5456,24 +5681,24 @@ button.neon-nc-cal-day.selected .neon-nc-cal-day-lbl {{
 }}
 
 .neon-nc-empty-badge {{
-    background-color: {qs_glass_circle_bg};
+    background-color: {set_well_bg};
     background-image: none;
-    border: 1px solid {qs_glass_border};
+    border: 1px solid {set_card_border};
     border-radius: 999px;
-    box-shadow: {qs_circle_shadow};
-    color: {fg_muted};
+    box-shadow: none;
+    color: {set_muted};
     margin-bottom: 4px;
 }}
 
 .neon-nc-empty-title {{
     font-size: 13px;
     font-weight: 600;
-    color: {fg_primary};
+    color: {set_fg};
 }}
 
 .neon-nc-empty-sub {{
     font-size: 12px;
-    color: {fg_muted};
+    color: {set_muted};
 }}
 
 /* ===================== DYNAMIC ISLAND (AUTHENTIC APPLE iOS OLED + M3 EXPRESSIVE) ===================== */
@@ -5539,6 +5764,25 @@ button.neon-island-pill-btn {{
     font-feature-settings: "tnum";
 }}
 
+.neon-panel-keylock-pill {{
+    background-color: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 999px;
+    padding: 1px 8px;
+    margin-right: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    color: rgba(255, 255, 255, 0.94);
+    font-feature-settings: "tnum";
+}}
+
+.neon-top-panel.bar-on-light:not(.drawer-open):not(.ui-android) .neon-panel-keylock-pill {{
+    background-color: rgba(15, 23, 42, 0.08);
+    border-color: rgba(15, 23, 42, 0.16);
+    color: #0B1220;
+}}
+
 .neon-ios-silent-lbl {{
     font-size: 15px;
     font-weight: 500;
@@ -5546,6 +5790,17 @@ button.neon-island-pill-btn {{
 }}
 
 .neon-ios-silent-lbl.muted-off {{
+    color: #AEAEB2;
+}}
+
+.neon-ios-keylock-state {{
+    font-size: 13px;
+    font-weight: 700;
+    color: #30D158;
+    font-feature-settings: "tnum";
+}}
+
+.neon-ios-keylock-state.off {{
     color: #AEAEB2;
 }}
 
@@ -7040,7 +7295,8 @@ button.neon-eq-mini-pill.active {{
 .neon-island-canvas.liquid-glass .neon-ios-notif-eyebrow,
 .neon-island-canvas.liquid-glass .neon-ios-notif-body,
 .neon-island-canvas.liquid-glass .neon-island-empty-icon,
-.neon-island-canvas.liquid-glass .neon-ios-silent-lbl.muted-off {{
+.neon-island-canvas.liquid-glass .neon-ios-silent-lbl.muted-off,
+.neon-island-canvas.liquid-glass .neon-ios-keylock-state.off {{
     color: rgba(242, 246, 255, 0.84);
 }}
 
@@ -7488,17 +7744,38 @@ button.neon-dock-preview-close:hover {{
             )
         } else {
             String::new()
-        }
+        };
+    neon_system::portals::scale_css_font_sizes(&css, font_mult)
+}
+
+fn hex_to_rgba(hex: &str, alpha: f64) -> String {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&s[0..2], 16),
+            u8::from_str_radix(&s[2..4], 16),
+            u8::from_str_radix(&s[4..6], 16),
+        )
+    {
+        return format!("rgba({r}, {g}, {b}, {alpha:.3})");
+    }
+    format!("rgba(10, 132, 255, {alpha:.3})")
 }
 
 fn build_spotlight_css(
     light: bool,
     accent: &str,
     d_fast_fx: u32,
-    d_fast_sp: u32,
-    m3_fast_fx: &str,
-    m3_def_sp: &str,
+    _d_fast_sp: u32,
+    _m3_fast_fx: &str,
+    _m3_def_sp: &str,
 ) -> String {
+    let d_card_fx = d_fast_fx.min(115);
+    let ease_out = "cubic-bezier(0.23, 1, 0.32, 1)";
+    let accent_tint_row = hex_to_rgba(accent, if light { 0.13 } else { 0.24 });
+    let accent_tint_chip = hex_to_rgba(accent, if light { 0.12 } else { 0.22 });
+    let accent_tint_border = hex_to_rgba(accent, if light { 0.20 } else { 0.34 });
+
     let (
         backdrop_bg,
         card_bg,
@@ -7508,60 +7785,51 @@ fn build_spotlight_css(
         muted,
         subtle,
         sep,
-        chip_bg,
         chip_hover,
         row_hover,
-        meta_bg,
-        code_bg,
-        btn_bg,
-        btn_hover,
-        btn_border,
+        glyph_bg,
+        glyph_fg,
+        calc_bg,
         scroll_thumb,
     ) = if light {
         (
-            "rgba(10, 12, 18, 0.14)",
-            "rgba(248, 248, 251, 0.95)",
-            "rgba(0, 0, 0, 0.14)",
-            "0 26px 72px rgba(0, 0, 0, 0.24), 0 6px 20px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
-            "#1D1D1F",
-            "#6E6E73",
-            "rgba(0, 0, 0, 0.42)",
-            "rgba(0, 0, 0, 0.08)",
-            "rgba(0, 0, 0, 0.055)",
-            "rgba(0, 0, 0, 0.10)",
-            "rgba(0, 0, 0, 0.055)",
-            "rgba(0, 0, 0, 0.038)",
-            "rgba(0, 0, 0, 0.045)",
-            "#FFFFFF",
-            "#EFEFF3",
-            "rgba(0, 0, 0, 0.14)",
-            "rgba(0, 0, 0, 0.22)",
+            "rgba(12, 15, 22, 0.08)",
+            "rgba(255, 255, 255, 0.88)",
+            "rgba(15, 23, 42, 0.09)",
+            "0 24px 64px rgba(15, 23, 42, 0.18), 0 4px 16px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.94)",
+            "#18181B",
+            "rgba(24, 24, 27, 0.56)",
+            "rgba(24, 24, 27, 0.38)",
+            "rgba(15, 23, 42, 0.075)",
+            "rgba(15, 23, 42, 0.055)",
+            "rgba(15, 23, 42, 0.045)",
+            "rgba(15, 23, 42, 0.055)",
+            "rgba(24, 24, 27, 0.78)",
+            "rgba(15, 23, 42, 0.032)",
+            "rgba(15, 23, 42, 0.18)",
         )
     } else {
         (
-            "rgba(4, 5, 10, 0.28)",
-            "rgba(28, 29, 35, 0.94)",
-            "rgba(255, 255, 255, 0.15)",
-            "0 28px 80px rgba(0, 0, 0, 0.62), 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
-            "#F5F5F7",
-            "#9898A2",
-            "rgba(245, 245, 247, 0.48)",
-            "rgba(255, 255, 255, 0.085)",
-            "rgba(255, 255, 255, 0.065)",
+            "rgba(4, 6, 12, 0.22)",
+            "rgba(26, 28, 34, 0.88)",
             "rgba(255, 255, 255, 0.12)",
-            "rgba(255, 255, 255, 0.065)",
-            "rgba(255, 255, 255, 0.048)",
-            "rgba(0, 0, 0, 0.28)",
+            "0 28px 72px rgba(0, 0, 0, 0.52), 0 6px 20px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14)",
+            "#F4F4F5",
+            "rgba(244, 244, 245, 0.58)",
+            "rgba(244, 244, 245, 0.38)",
             "rgba(255, 255, 255, 0.08)",
-            "rgba(255, 255, 255, 0.14)",
-            "rgba(255, 255, 255, 0.12)",
-            "rgba(255, 255, 255, 0.22)",
+            "rgba(255, 255, 255, 0.07)",
+            "rgba(255, 255, 255, 0.06)",
+            "rgba(255, 255, 255, 0.085)",
+            "rgba(244, 244, 245, 0.86)",
+            "rgba(255, 255, 255, 0.04)",
+            "rgba(255, 255, 255, 0.20)",
         )
     };
 
     format!(
         r#"
-/* ===================== NEON SPOTLIGHT (macOS Tahoe Liquid Glass) ===================== */
+/* ===================== NEON SPOTLIGHT (Minimal Liquid Glass) ===================== */
 
 window.neon-spotlight-window {{
     background-color: transparent;
@@ -7578,13 +7846,13 @@ window.neon-spotlight-window {{
     border: 1px solid {card_border};
     border-radius: 18px;
     box-shadow: {card_shadow};
-    transition: opacity {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_sp}ms {m3_def_sp};
+    transition: opacity {d_card_fx}ms {ease_out},
+                transform {d_card_fx}ms {ease_out};
 }}
 
 .neon-spotlight-card.sl-closed {{
     opacity: 0;
-    transform: translateY(-10px) scale(0.97);
+    transform: translateY(-4px) scale(0.985);
 }}
 
 .neon-spotlight-card.sl-open {{
@@ -7594,11 +7862,11 @@ window.neon-spotlight-window {{
 
 .neon-spotlight-card.sl-closing {{
     opacity: 0;
-    transform: translateY(-6px) scale(0.985);
+    transform: translateY(-3px) scale(0.99);
 }}
 
 .neon-spotlight-header {{
-    padding: 14px 18px 10px 18px;
+    padding: 13px 18px;
 }}
 
 entry.neon-spotlight-entry {{
@@ -7608,10 +7876,10 @@ entry.neon-spotlight-entry {{
     box-shadow: none;
     outline: none;
     color: {fg};
-    font-size: 19px;
+    font-size: 17.5px;
     font-weight: 450;
     caret-color: {accent};
-    min-height: 30px;
+    min-height: 28px;
     padding: 0;
 }}
 
@@ -7622,15 +7890,15 @@ entry.neon-spotlight-entry > text > placeholder {{
 
 button.neon-spotlight-clear-btn {{
     background-image: none;
-    background-color: {chip_bg};
+    background-color: transparent;
     color: {muted};
     border: none;
     box-shadow: none;
     border-radius: 999px;
-    min-width: 22px;
-    min-height: 22px;
+    min-width: 24px;
+    min-height: 24px;
     padding: 0;
-    transition: background-color {d_fast_fx}ms {m3_fast_fx}, color {d_fast_fx}ms {m3_fast_fx};
+    transition: background-color 90ms {ease_out}, color 90ms {ease_out};
 }}
 
 button.neon-spotlight-clear-btn:hover {{
@@ -7638,32 +7906,22 @@ button.neon-spotlight-clear-btn:hover {{
     color: {fg};
 }}
 
-.neon-spotlight-badge {{
-    background-color: {chip_bg};
-    color: {muted};
-    border: 1px solid {sep};
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 10.5px;
-    font-weight: 600;
-}}
-
 .neon-spotlight-filters {{
-    padding: 0 16px 10px 16px;
+    padding: 7px 14px 6px 14px;
 }}
 
 button.neon-spotlight-chip {{
     background-image: none;
-    background-color: {chip_bg};
+    background-color: transparent;
     color: {muted};
     border: 1px solid transparent;
     box-shadow: none;
     border-radius: 999px;
-    padding: 3px 11px;
+    padding: 3px 10px;
     min-height: 22px;
     font-size: 11.5px;
-    font-weight: 600;
-    transition: background-color {d_fast_fx}ms {m3_fast_fx}, color {d_fast_fx}ms {m3_fast_fx};
+    font-weight: 500;
+    transition: background-color 90ms {ease_out}, color 90ms {ease_out};
 }}
 
 button.neon-spotlight-chip:hover:not(.active) {{
@@ -7672,46 +7930,44 @@ button.neon-spotlight-chip:hover:not(.active) {{
 }}
 
 button.neon-spotlight-chip.active {{
-    background-color: {accent};
-    color: #FFFFFF;
+    background-color: {accent_tint_chip};
+    border-color: {accent_tint_border};
+    color: {accent};
+    font-weight: 600;
 }}
 
 separator.neon-spotlight-sep {{
     background-color: {sep};
     min-height: 1px;
-}}
-
-separator.neon-spotlight-vsep {{
-    background-color: {sep};
-    min-width: 1px;
+    margin: 0 14px;
 }}
 
 .neon-spotlight-results {{
-    padding: 8px 10px 10px 10px;
+    padding: 2px 10px 8px 10px;
 }}
 
 .neon-spotlight-section {{
     font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.45px;
-    color: {muted};
-    padding: 10px 10px 3px 10px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    color: {subtle};
+    padding: 9px 10px 3px 10px;
 }}
 
 .neon-spotlight-section.first {{
-    padding-top: 2px;
+    padding-top: 3px;
 }}
 
 button.neon-spotlight-row {{
     background-image: none;
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
     box-shadow: none;
-    border-radius: 9px;
+    border-radius: 10px;
     padding: 6px 10px;
     margin: 1px 0;
     min-height: 36px;
-    transition: background-color 90ms ease-out;
+    transition: background-color 80ms {ease_out};
 }}
 
 button.neon-spotlight-row:hover:not(.selected) {{
@@ -7719,17 +7975,22 @@ button.neon-spotlight-row:hover:not(.selected) {{
 }}
 
 button.neon-spotlight-row.selected {{
-    background-color: {accent};
+    background-color: {accent_tint_row};
+    border-color: {accent_tint_border};
 }}
 
 .neon-spotlight-row-title {{
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 13.5px;
+    font-weight: 500;
     color: {fg};
 }}
 
-.neon-spotlight-row-sub {{
-    font-size: 11px;
+button.neon-spotlight-row.selected .neon-spotlight-row-title {{
+    font-weight: 600;
+}}
+
+.neon-spotlight-row-meta {{
+    font-size: 11.5px;
     font-weight: 450;
     color: {muted};
 }}
@@ -7738,204 +7999,84 @@ button.neon-spotlight-row.selected {{
     font-size: 12px;
     font-weight: 700;
     color: transparent;
-    padding-left: 4px;
-}}
-
-button.neon-spotlight-row.selected .neon-spotlight-row-title {{
-    color: #FFFFFF;
-}}
-
-button.neon-spotlight-row.selected .neon-spotlight-row-sub {{
-    color: rgba(255, 255, 255, 0.84);
+    padding-left: 2px;
 }}
 
 button.neon-spotlight-row.selected .neon-spotlight-row-enter {{
-    color: rgba(255, 255, 255, 0.92);
+    color: {accent};
 }}
 
-/* Colorful macOS rounded icon badges */
-.neon-spotlight-badge-box {{
+.neon-spotlight-glyph-box {{
+    background-color: {glyph_bg};
+    color: {glyph_fg};
     border-radius: 7px;
-    color: #FFFFFF;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 1px 3px rgba(0, 0, 0, 0.22);
 }}
 
-.neon-spotlight-badge-box image {{
-    color: #FFFFFF;
+.neon-spotlight-glyph-box image {{
+    color: {glyph_fg};
 }}
 
-.sl-badge-blue   {{ background-color: #0A84FF; }}
-.sl-badge-indigo {{ background-color: #5E5CE6; }}
-.sl-badge-violet {{ background-color: {accent}; }}
-.sl-badge-sky    {{ background-color: #32ADE6; }}
-.sl-badge-teal   {{ background-color: #30B0C7; }}
-.sl-badge-pink   {{ background-color: #FF2D55; }}
-.sl-badge-green  {{ background-color: #30D158; }}
-.sl-badge-orange {{ background-color: #FF9F0A; }}
-.sl-badge-gray   {{ background-color: #636366; }}
-.sl-badge-slate  {{ background-color: #555760; }}
-
-/* Quick Look Preview Pane */
-.neon-spotlight-preview {{
-    padding: 16px 18px;
+button.neon-spotlight-calc-row {{
+    background-color: {calc_bg};
+    border-color: {sep};
+    padding: 10px 12px;
+    margin: 4px 0 2px 0;
 }}
 
-.neon-spotlight-preview-title {{
-    font-size: 15.5px;
-    font-weight: 700;
-    color: {fg};
-    margin-top: 2px;
-}}
-
-.neon-spotlight-preview-sub {{
-    font-size: 12px;
-    font-weight: 500;
-    color: {muted};
-}}
-
-.neon-spotlight-preview-desc {{
-    font-size: 12px;
-    color: {muted};
-    line-height: 1.4;
-}}
-
-.neon-spotlight-meta-card {{
-    background-color: {meta_bg};
-    border: 1px solid {sep};
-    border-radius: 10px;
-    padding: 9px 11px;
-}}
-
-.neon-spotlight-meta-key {{
-    font-size: 11px;
-    font-weight: 600;
-    color: {muted};
-}}
-
-.neon-spotlight-meta-val {{
-    font-size: 11.5px;
-    font-weight: 500;
-    color: {fg};
-}}
-
-.neon-spotlight-folder-item {{
-    font-size: 11.5px;
-    color: {fg};
-    padding: 1px 0;
-}}
-
-.neon-spotlight-img-preview {{
-    border-radius: 10px;
-    border: 1px solid {sep};
-    background-color: {code_bg};
-}}
-
-.neon-spotlight-code-preview {{
-    background-color: {code_bg};
-    border: 1px solid {sep};
-    border-radius: 10px;
-    padding: 10px;
-    font-family: "JetBrains Mono", "Fira Code", "Ubuntu Mono", monospace;
-    font-size: 10.5px;
-    color: {fg};
-}}
-
-.neon-spotlight-calc-hero {{
-    background-color: {meta_bg};
-    border: 1px solid {sep};
-    border-radius: 14px;
-    padding: 26px 16px;
-    margin-top: 12px;
+button.neon-spotlight-calc-row.selected {{
+    background-color: {accent_tint_row};
+    border-color: {accent_tint_border};
 }}
 
 .neon-spotlight-calc-expr {{
+    font-size: 13.5px;
+    font-weight: 500;
+    color: {fg};
+}}
+
+.neon-spotlight-calc-value {{
+    font-size: 21px;
+    font-weight: 700;
+    color: {fg};
+}}
+
+.neon-spotlight-empty {{
+    padding: 18px 0;
+}}
+
+.neon-spotlight-empty-icon {{
+    color: {subtle};
+}}
+
+.neon-spotlight-empty-title {{
     font-size: 13px;
     font-weight: 500;
     color: {muted};
 }}
 
-.neon-spotlight-calc-value {{
-    font-size: 32px;
-    font-weight: 700;
-    color: {fg};
-}}
-
-button.neon-spotlight-primary-btn {{
-    background-image: none;
-    background-color: {accent};
-    color: #FFFFFF;
-    border: none;
-    border-radius: 8px;
-    padding: 6px 12px;
-    min-height: 30px;
-    font-size: 12.5px;
-    font-weight: 600;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
-    transition: opacity 110ms ease-out;
-}}
-
-button.neon-spotlight-primary-btn:hover {{
-    opacity: 0.90;
-}}
-
-button.neon-spotlight-secondary-btn {{
-    background-image: none;
-    background-color: {btn_bg};
-    color: {fg};
-    border: 1px solid {btn_border};
-    border-radius: 8px;
-    padding: 6px 11px;
-    min-height: 30px;
-    font-size: 12px;
-    font-weight: 500;
-    box-shadow: none;
-    transition: background-color 110ms ease-out;
-}}
-
-button.neon-spotlight-secondary-btn:hover {{
-    background-color: {btn_hover};
-}}
-
-.neon-spotlight-empty-icon {{
-    color: {muted};
-    opacity: 0.55;
-}}
-
-.neon-spotlight-empty-title {{
-    font-size: 14px;
-    font-weight: 600;
-    color: {fg};
-}}
-
-.neon-spotlight-empty-sub {{
-    font-size: 11.5px;
-    color: {muted};
-}}
-
 .neon-spotlight-footer {{
-    padding: 7px 16px;
+    padding: 7px 16px 8px 16px;
 }}
 
 .neon-spotlight-hints {{
     font-size: 11px;
-    font-weight: 500;
-    color: {muted};
+    font-weight: 450;
+    color: {subtle};
 }}
 
 .neon-spotlight-toast {{
-    background-color: {accent};
-    color: #FFFFFF;
+    background-color: {accent_tint_chip};
+    color: {accent};
     border-radius: 999px;
     padding: 1px 9px;
     font-size: 11px;
     font-weight: 600;
 }}
 
-.neon-spotlight-scroll scrollbar > range > trough > slider,
-.neon-spotlight-preview-scroll scrollbar > range > trough > slider {{
+.neon-spotlight-scroll scrollbar > range > trough > slider {{
     background-color: {scroll_thumb};
     border-radius: 999px;
-    min-width: 5px;
+    min-width: 4px;
 }}
 "#
     )
@@ -8624,27 +8765,53 @@ mod tests {
         let qs = extract(&css_glass, ".neon-qs-panel-card {\n");
         let nc = extract(&css_glass, ".neon-nc-panel-card {\n");
 
-        for (name, block) in [
-            ("appdrawer", &ad),
-            ("qs", &qs),
-            ("nc", &nc),
+        assert!(
+            ad.contains("background-color: rgba(16, 18, 26, 0.28);"),
+            "appdrawer must keep Liquid Glass dark overlay fill matching Dock/Top Bar: {ad}"
+        );
+        assert!(
+            ad.contains("border: 1px solid rgba(255, 255, 255, 0.30);"),
+            "appdrawer must keep Dock/Top Bar luminous glass border: {ad}"
+        );
+        assert!(
+            ad.contains("border-radius: 24px;"),
+            "appdrawer must align 24px corner radius with neon-renderer GPU blur: {ad}"
+        );
+        assert!(
+            ad.contains("inset 0 1px 0 rgba(255, 255, 255, 0.32)"),
+            "appdrawer must keep Dock/Top Bar specular rim highlight: {ad}"
+        );
+
+        // Quick Settings & Notification Center use solid opaque Settings-UI surfaces (zero blur/glass)
+        for (name, block) in [("qs", &qs), ("nc", &nc)] {
+            assert!(
+                block.contains("background-color: #222225;"),
+                "{name} must use solid dark Settings-UI background: {block}"
+            );
+            assert!(
+                block.contains("background-image: none;"),
+                "{name} must disable background gradient/glass image: {block}"
+            );
+            assert!(
+                block.contains("text-shadow: none;"),
+                "{name} must disable glass text shadow: {block}"
+            );
+        }
+
+        // Light mode QS & NC match neon-settings light background (#F5F5F7)
+        let mut light_app = glass_app.clone();
+        light_app.theme = "neon_light".to_string();
+        let css_light = build_shell_css(&light_app, &EffectsInfo::default());
+        for (name, sel) in [
+            ("qs", ".neon-qs-panel-card {\n"),
+            ("nc", ".neon-nc-panel-card {\n"),
         ] {
+            let block = extract(&css_light, sel);
             assert!(
-                block.contains("background-color: rgba(16, 18, 26, 0.28);"),
-                "{name} must use Liquid Glass dark overlay fill matching Dock/Top Bar: {block}"
+                block.contains("background-color: #F5F5F7;"),
+                "{name} light mode must use solid Settings-UI #F5F5F7 background: {block}"
             );
-            assert!(
-                block.contains("border: 1px solid rgba(255, 255, 255, 0.30);"),
-                "{name} must share Dock/Top Bar luminous glass border: {block}"
-            );
-            assert!(
-                block.contains("border-radius: 24px;"),
-                "{name} must align 24px corner radius with neon-renderer GPU blur: {block}"
-            );
-            assert!(
-                block.contains("inset 0 1px 0 rgba(255, 255, 255, 0.32)"),
-                "{name} must include Dock/Top Bar specular rim highlight: {block}"
-            );
+            assert!(block.contains("background-image: none;"));
         }
 
         // Adjusting panel/dock transparency must visibly update overlay opacity too
@@ -8706,5 +8873,21 @@ mod tests {
         assert!(css.contains(".neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android)"));
         assert!(css.contains(".neon-top-panel.bar-on-dark:not(.ui-android) button.neon-ws-dot.active"));
         assert!(css.contains(".neon-taskbar-combined.bar-on-light:not(.drawer-open):not(.ui-android) .neon-taskbar-clock-time"));
+    }
+
+    #[test]
+    fn build_shell_css_applies_font_family_size_and_scale() {
+        let mut app = AppearanceInfo::default();
+        app.font_family = Some("Ubuntu Sans".into());
+        app.font_size = Some(14);
+        app.font_scale = Some(1.25);
+
+        let default_css = build_shell_css(&AppearanceInfo::default(), &EffectsInfo::default());
+        let scaled_css = build_shell_css(&app, &EffectsInfo::default());
+
+        assert!(default_css.contains(r#"font-family: "Inter","#));
+        assert!(scaled_css.contains(r#"font-family: "Ubuntu Sans","#));
+        assert!(default_css.contains("font-size: 13px;"));
+        assert!(!scaled_css.contains("font-size: 13px;"));
     }
 }

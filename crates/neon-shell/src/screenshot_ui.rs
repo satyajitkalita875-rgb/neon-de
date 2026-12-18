@@ -837,8 +837,7 @@ impl ScreenshotOverlay {
             drawing_area.set_draw_func(move |_, cr, w, h| {
                 cr.set_antialias(gtk4::cairo::Antialias::Best);
                 if let Ok(mut fo) = gtk4::cairo::FontOptions::new() {
-                    fo.set_antialias(gtk4::cairo::Antialias::Subpixel);
-                    fo.set_subpixel_order(gtk4::cairo::SubpixelOrder::Rgb);
+                    fo.set_antialias(gtk4::cairo::Antialias::Gray);
                     fo.set_hint_style(gtk4::cairo::HintStyle::Slight);
                     fo.set_hint_metrics(gtk4::cairo::HintMetrics::Off);
                     cr.set_font_options(&fo);

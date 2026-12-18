@@ -153,6 +153,7 @@ pub struct Overview {
     all_apps: Rc<RefCell<Vec<DesktopApp>>>,
     last_apps_sig: Cell<u64>,
     last_icon_theme: RefCell<String>,
+    grid_initialized: Rc<Cell<bool>>,
     active_category: Rc<Cell<AppCategory>>,
     available_categories: Rc<RefCell<Vec<AppCategory>>>,
     context_menu: ContextMenuOverlay,
@@ -322,6 +323,7 @@ impl Overview {
             all_apps: apps,
             last_apps_sig: Cell::new(compute_apps_dir_signature()),
             last_icon_theme: RefCell::new(String::new()),
+            grid_initialized: Rc::new(Cell::new(false)),
             active_category: Rc::new(Cell::new(AppCategory::All)),
             available_categories: Rc::new(RefCell::new(vec![AppCategory::All])),
             context_menu,
@@ -395,10 +397,25 @@ impl Overview {
             });
         }
 
-        overview.rebuild_categories();
-        overview.rebuild_grid();
         overview.window.set_visible(false);
+        // Defer constructing all ~100 App Drawer icon tiles until shortly after the desktop
+        // wallpaper, panel, and dock have painted their first frame; opening the drawer earlier
+        // builds the grid synchronously on demand via `ensure_grid_initialized()`.
+        {
+            let ov_warm = Rc::clone(&overview);
+            glib::timeout_add_local_once(Duration::from_millis(160), move || {
+                ov_warm.ensure_grid_initialized();
+            });
+        }
         overview
+    }
+
+    fn ensure_grid_initialized(self: &Rc<Self>) {
+        if self.grid_initialized.replace(true) {
+            return;
+        }
+        self.rebuild_categories();
+        self.rebuild_grid();
     }
 
     /// Kept for API compatibility with `main.rs`; the floating App Drawer does not obscure the
@@ -471,6 +488,7 @@ impl Overview {
             "Detected desktop application changes; refreshing App Drawer & Dock"
         );
         *self.all_apps.borrow_mut() = fresh;
+        self.grid_initialized.set(true);
         self.rebuild_categories();
         self.rebuild_grid();
         if let Some(cb) = self.on_apps_refreshed.borrow().as_ref() {
@@ -525,6 +543,7 @@ impl Overview {
 
         if open {
             self.suppress_reopen_until.set(None);
+            self.ensure_grid_initialized();
             let _ = self.refresh_apps();
 
             if !self.search_entry.text().is_empty() {
@@ -630,7 +649,7 @@ impl Overview {
         if *self.last_icon_theme.borrow() != eff_icon_theme {
             let had_prev = !self.last_icon_theme.borrow().is_empty();
             *self.last_icon_theme.borrow_mut() = eff_icon_theme;
-            if had_prev {
+            if had_prev && self.grid_initialized.get() {
                 crate::desktop_apps::clear_icon_cache();
                 self.rebuild_grid();
             }

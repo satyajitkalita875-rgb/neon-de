@@ -379,6 +379,14 @@ impl SeatHandler for NeonState {
         self.cursor_status = image;
         self.needs_redraw = true;
     }
+
+    fn led_state_changed(
+        &mut self,
+        _seat: &Seat<Self>,
+        led_state: smithay::input::keyboard::LedState,
+    ) {
+        self.handle_led_state_changed(led_state);
+    }
 }
 
 impl TabletSeatHandler for NeonState {}

@@ -68,6 +68,8 @@ pub enum QsIconKind {
     Pause,
     SeekBack,
     SeekForward,
+    AudioOutput,
+    MusicNote,
     #[allow(dead_code)]
     Search,
 }
@@ -1176,6 +1178,57 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
             cr.line_to(12.6, 17.2);
             let _ = cr.stroke();
         }
+        QsIconKind::AudioOutput => {
+            // Clean cast/output-device icon matching media card output switcher
+            cr.set_line_width(2.0);
+            cr.new_path();
+            cr.move_to(4.0, 10.2);
+            cr.line_to(4.0, 6.6);
+            cr.arc(5.8, 6.6, 1.8, PI, 1.5 * PI);
+            cr.line_to(18.2, 4.8);
+            cr.arc(18.2, 6.6, 1.8, 1.5 * PI, 0.0);
+            cr.line_to(20.0, 16.4);
+            cr.arc(18.2, 16.4, 1.8, 0.0, 0.5 * PI);
+            cr.line_to(13.6, 18.2);
+            let _ = cr.stroke();
+
+            cr.set_line_width(2.0);
+            cr.new_path();
+            cr.arc(4.2, 18.2, 4.4, 1.5 * PI, 2.0 * PI);
+            let _ = cr.stroke();
+            cr.new_path();
+            cr.arc(4.2, 18.2, 7.6, 1.5 * PI, 2.0 * PI);
+            let _ = cr.stroke();
+            cr.new_path();
+            cr.arc(4.8, 17.6, 1.5, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        QsIconKind::MusicNote => {
+            // Crisp dual-stem eighth note glyph for fallback album artwork
+            cr.set_line_width(2.1);
+            cr.new_path();
+            cr.move_to(9.8, 16.6);
+            cr.line_to(9.8, 6.4);
+            cr.line_to(18.4, 4.8);
+            cr.line_to(18.4, 14.8);
+            let _ = cr.stroke();
+
+            cr.new_path();
+            cr.save().ok();
+            cr.translate(7.4, 17.2);
+            cr.scale(1.15, 0.85);
+            cr.arc(0.0, 0.0, 2.6, 0.0, 2.0 * PI);
+            cr.restore().ok();
+            let _ = cr.fill();
+
+            cr.new_path();
+            cr.save().ok();
+            cr.translate(16.0, 15.4);
+            cr.scale(1.15, 0.85);
+            cr.arc(0.0, 0.0, 2.6, 0.0, 2.0 * PI);
+            cr.restore().ok();
+            let _ = cr.fill();
+        }
         QsIconKind::Search => {
             cr.set_line_width(2.3);
             cr.new_path();
@@ -1363,6 +1416,8 @@ mod tests {
             QsIconKind::Pause,
             QsIconKind::SeekBack,
             QsIconKind::SeekForward,
+            QsIconKind::AudioOutput,
+            QsIconKind::MusicNote,
             QsIconKind::Search,
         ];
 

@@ -531,6 +531,16 @@ fn build_window_controls(
 }
 
 fn main() {
+    // SAFETY: Invoked at the start of `main()` before worker threads or GTK/FreeType init.
+    if std::env::var_os("FREETYPE_PROPERTIES").is_none() {
+        unsafe {
+            std::env::set_var(
+                "FREETYPE_PROPERTIES",
+                neon_system::portals::NEON_FREETYPE_PROPERTIES,
+            );
+        }
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -572,10 +582,13 @@ fn main() {
             .map(|c| c.id.to_string())
             .unwrap_or_else(|| "appearance".to_string());
 
-        let theme = SettingsTheme::install(
+        let theme = SettingsTheme::install_with_font(
             cfg.appearance.theme,
             &cfg.appearance.accent_color,
             &cfg.appearance.ui_style,
+            &cfg.appearance.font_family,
+            cfg.appearance.font_size,
+            cfg.appearance.font_scale,
         );
         if let Some(s) = gtk4::Settings::default() {
             let is_light = cfg.appearance.theme == neon_config::ThemeMode::NeonLight;
@@ -584,9 +597,6 @@ fn main() {
                 is_light,
             );
             s.set_gtk_icon_theme_name(Some(&eff_icon));
-            if let Some(display) = gtk4::gdk::Display::default() {
-                gtk4::IconTheme::for_display(&display).set_theme_name(Some(&eff_icon));
-            }
         }
         apply_system_cursor(&cfg.appearance.cursor_theme, cfg.appearance.cursor_size);
         apply_window_button_layout(cfg.windows.button_layout);

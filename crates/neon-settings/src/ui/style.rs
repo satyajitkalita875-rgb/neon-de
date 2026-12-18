@@ -147,20 +147,32 @@ fn hsl_to_hex(h: f64, s: f64, l: f64) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
-/// Holds the active GTK4 CSS provider for live Light/Dark/Accent/UI Style updates without redundant reloads.
+/// Holds the active GTK4 CSS provider for live Light/Dark/Accent/UI Style/Font updates without redundant reloads.
 pub struct SettingsTheme {
     provider: CssProvider,
-    last_state: RefCell<Option<(ThemeMode, String, bool)>>,
+    last_state: RefCell<Option<(ThemeMode, String, bool, String, u8, i32)>>,
 }
 
 impl SettingsTheme {
+    #[allow(dead_code)]
     pub fn install(theme: ThemeMode, accent: &str, ui_style: &str) -> Self {
+        Self::install_with_font(theme, accent, ui_style, "Inter", 11, 1.0)
+    }
+
+    pub fn install_with_font(
+        theme: ThemeMode,
+        accent: &str,
+        ui_style: &str,
+        font_family: &str,
+        font_size: u8,
+        font_scale: f64,
+    ) -> Self {
         let provider = CssProvider::new();
         let instance = Self {
             provider,
             last_state: RefCell::new(None),
         };
-        instance.update(theme, accent, ui_style);
+        instance.update_with_font(theme, accent, ui_style, font_family, font_size, font_scale);
         if let Some(display) = gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -171,40 +183,78 @@ impl SettingsTheme {
         instance
     }
 
+    #[allow(dead_code)]
     pub fn update(&self, theme: ThemeMode, accent: &str, ui_style: &str) {
+        self.update_with_font(theme, accent, ui_style, "Inter", 11, 1.0);
+    }
+
+    pub fn update_with_font(
+        &self,
+        theme: ThemeMode,
+        accent: &str,
+        ui_style: &str,
+        font_family: &str,
+        font_size: u8,
+        font_scale: f64,
+    ) {
         let is_android = is_android_ui_style(ui_style);
-        let key = (theme, accent.to_string(), is_android);
+        let fam = neon_system::portals::sanitize_font_family_name(font_family);
+        let sz = font_size.clamp(8, 24);
+        let sc = if font_scale.is_finite() {
+            font_scale.clamp(0.75, 2.0)
+        } else {
+            1.0
+        };
+        let key = (
+            theme,
+            accent.to_string(),
+            is_android,
+            fam.clone(),
+            sz,
+            (sc * 100.0).round() as i32,
+        );
         if self.last_state.borrow().as_ref() == Some(&key) {
             return;
         }
         *self.last_state.borrow_mut() = Some(key);
 
         let light = theme == ThemeMode::NeonLight;
-        let is_hidpi = gdk::Display::default()
-            .and_then(|d| d.monitors().item(0))
-            .and_then(|obj| obj.downcast::<gdk::Monitor>().ok())
-            .is_some_and(|m| m.scale_factor() >= 2);
         if let Some(settings) = gtk4::Settings::default() {
             settings.set_gtk_application_prefer_dark_theme(!light);
-            // Smooth, pixel-aligned anti-aliased typography on 1x (metric hinting on) and HiDPI (>=2x).
+            settings.set_gtk_font_name(Some(&format!("{fam} {sz}")));
+            // Smooth, zero-fringe macOS/GNOME grayscale typography with fractional subpixel positioning.
             settings.set_gtk_xft_antialias(1);
             settings.set_gtk_xft_hinting(1);
             settings.set_gtk_xft_hintstyle(Some("hintslight"));
-            settings.set_gtk_xft_rgba(Some("rgb"));
-            settings.set_gtk_hint_font_metrics(!is_hidpi);
+            settings.set_gtk_xft_rgba(Some("none"));
+            settings.set_gtk_hint_font_metrics(false);
             if let Some(pspec) = settings.find_property("gtk-font-rendering")
                 && let Some(enum_cls) = gtk4::glib::EnumClass::with_type(pspec.value_type())
-                && let Some(val) = enum_cls.to_value_by_nick("manual")
+                && let Some(val) = enum_cls.to_value_by_nick("automatic")
             {
                 settings.set_property_from_value("gtk-font-rendering", &val);
             }
         }
-        let css = build_css(light, accent, ui_style);
+        let css = build_css_with_font(light, accent, ui_style, &fam, sz, sc);
         self.provider.load_from_string(&css);
     }
 }
 
+#[allow(dead_code)]
 pub fn build_css(light: bool, accent_hex: &str, ui_style: &str) -> String {
+    build_css_with_font(light, accent_hex, ui_style, "Inter", 11, 1.0)
+}
+
+pub fn build_css_with_font(
+    light: bool,
+    accent_hex: &str,
+    ui_style: &str,
+    font_family: &str,
+    font_size: u8,
+    font_scale: f64,
+) -> String {
+    let font_fam = neon_system::portals::sanitize_font_family_name(font_family);
+    let font_mult = neon_system::portals::effective_font_multiplier(font_size, font_scale);
     let accent = if accent_hex.starts_with('#') && accent_hex.len() == 7 {
         accent_hex
     } else {
@@ -287,7 +337,7 @@ pub fn build_css(light: bool, accent_hex: &str, ui_style: &str) -> String {
 window.neon-settings-window {{
     background-color: {win_bg};
     color: {fg};
-    font-family: "Inter", "SF Pro Text", "Adwaita Sans", "Noto Sans", "Ubuntu Sans", "Roboto", sans-serif;
+    font-family: "{font_fam}", "Inter", "SF Pro Text", "Adwaita Sans", "Ubuntu Sans", "Noto Sans", "Roboto", sans-serif;
     font-size: 13px;
 }}
 
@@ -1063,13 +1113,13 @@ button.ui-style-card.active {{
 
     if is_android_ui_style(ui_style) {
         let m3 = M3TonalPalette::from_accent(accent, light);
-        base.push_str(&build_android_m3_css(&m3, light));
+        base.push_str(&build_android_m3_css(&m3, light, &font_fam));
     }
 
-    base
+    neon_system::portals::scale_css_font_sizes(&base, font_mult)
 }
 
-fn build_android_m3_css(m3: &M3TonalPalette, light: bool) -> String {
+fn build_android_m3_css(m3: &M3TonalPalette, light: bool, font_fam: &str) -> String {
     let surf = &m3.surface;
     let surf_c = &m3.surface_container;
     let surf_ch = &m3.surface_container_high;
@@ -1096,7 +1146,7 @@ fn build_android_m3_css(m3: &M3TonalPalette, light: bool) -> String {
 window.neon-settings-window.ui-android {{
     background-color: {surf};
     color: {on_surf};
-    font-family: "Google Sans", "Roboto", "Inter", "Adwaita Sans", sans-serif;
+    font-family: "{font_fam}", "Google Sans", "Roboto", "Inter", "Adwaita Sans", sans-serif;
     font-size: 13px;
 }}
 
@@ -1591,5 +1641,22 @@ mod tests {
         assert!(rose_dark.contains(&p_rose_dark.primary_container));
         assert!(blue_light.contains(&p_blue_light.surface_container));
         assert!(blue_light.contains(&p_blue_light.primary_container));
+    }
+
+    #[test]
+    fn build_css_with_font_applies_family_and_scales_font_sizes() {
+        let base = build_css_with_font(true, "#0A84FF", "macos", "Inter", 11, 1.0);
+        let scaled_mac = build_css_with_font(true, "#0A84FF", "macos", "Ubuntu", 14, 1.2);
+        let scaled_android = build_css_with_font(false, "#0A84FF", "android", "Roboto", 14, 1.2);
+
+        assert!(base.contains(r#"font-family: "Inter","#));
+        assert!(base.contains("font-size: 13px;"));
+
+        assert!(scaled_mac.contains(r#"font-family: "Ubuntu","#));
+        assert!(!scaled_mac.contains("font-size: 13px;"));
+        assert!(scaled_mac.contains("font-size: 20px;"));
+
+        assert!(scaled_android.contains(r#"font-family: "Roboto", "Google Sans""#));
+        assert!(!scaled_android.contains("font-size: 13px;"));
     }
 }

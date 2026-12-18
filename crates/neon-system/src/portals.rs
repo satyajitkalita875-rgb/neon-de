@@ -204,6 +204,25 @@ pub fn sync_file_chooser_portal(desktop_id: Option<&str>, restart_portal: bool) 
         }
     }
 
+    // 4. Prevent a 25-second D-Bus startup deadlock when `xdg-desktop-portal` activates
+    //    `org.gnome.Nautilus --gapplication-service` as the `FileChooser` portal backend:
+    //    without `GDK_DEBUG=no-portals` + `ADW_DISABLE_PORTAL=1`, GTK4/libadwaita inside the
+    //    portal-activated Nautilus service synchronously calls back into `org.freedesktop.portal.Desktop`
+    //    while `xdg-desktop-portal` is still waiting on Nautilus to initialize.
+    if sync_nautilus_dbus_activation_services() {
+        changed = true;
+        let _ = Command::new("busctl")
+            .args([
+                "--user",
+                "call",
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "ReloadConfig",
+            ])
+            .status();
+    }
+
     if daemon_reload_needed {
         let _ = Command::new("systemctl")
             .args(["--user", "daemon-reload"])
@@ -217,14 +236,61 @@ pub fn sync_file_chooser_portal(desktop_id: Option<&str>, restart_portal: bool) 
     changed
 }
 
-fn user_portal_backends_dir() -> Option<PathBuf> {
+/// Renders a deadlock-free user D-Bus activation service for NEON Files / Nautilus (`--gapplication-service`).
+pub fn render_nautilus_dbus_service(bus_name: &str, binary_path: &Path) -> String {
+    format!(
+        "[D-BUS Service]\n\
+         Name={bus_name}\n\
+         Exec=/usr/bin/env GDK_DEBUG=no-portals ADW_DISABLE_PORTAL=1 {} --gapplication-service\n",
+        binary_path.display()
+    )
+}
+
+fn sync_nautilus_dbus_activation_services() -> bool {
+    let Some(data_home) = xdg_data_home() else {
+        return false;
+    };
+    let home_nautilus = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".local/bin/nautilus"));
+    let nautilus_bin = home_nautilus
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let sys = PathBuf::from("/usr/bin/nautilus");
+            sys.is_file().then_some(sys)
+        });
+    let Some(nautilus_bin) = nautilus_bin else {
+        return false;
+    };
+
+    let services_dir = data_home.join("dbus-1/services");
+    if fs::create_dir_all(&services_dir).is_err() {
+        return false;
+    }
+
+    let mut updated = false;
+    for bus_name in ["org.gnome.Nautilus", "org.freedesktop.FileManager1"] {
+        let path = services_dir.join(format!("{bus_name}.service"));
+        let want = render_nautilus_dbus_service(bus_name, &nautilus_bin);
+        if fs::read_to_string(&path).ok().as_deref() != Some(want.as_str())
+            && write_file_atomic(&path, &want).is_ok()
+        {
+            updated = true;
+        }
+    }
+    updated
+}
+
+fn xdg_data_home() -> Option<PathBuf> {
     if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
         && !data_home.is_empty()
     {
-        return Some(PathBuf::from(data_home).join("xdg-desktop-portal/portals"));
+        return Some(PathBuf::from(data_home));
     }
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join(".local/share/xdg-desktop-portal/portals"))
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
+}
+
+fn user_portal_backends_dir() -> Option<PathBuf> {
+    xdg_data_home().map(|d| d.join("xdg-desktop-portal/portals"))
 }
 
 /// Propagates NEON DE's Light/Dark theme live to all third-party Wayland & X11 apps
@@ -651,41 +717,335 @@ fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     fs::rename(&tmp_path, path)
 }
 
-/// Ensures crisp system-wide font anti-aliasing across GTK3, GTK4, libadwaita, and portal-aware apps
-/// via `gsettings org.gnome.desktop.interface` and `~/.config/gtk-{3,4}.0/settings.ini`.
+/// FreeType stem-darkening & v40 TrueType interpreter properties giving crisp, uniform
+/// macOS/DirectWrite-grade glyph contrast across both `.otf` (CFF) and `.ttf` fonts.
+pub const NEON_FREETYPE_PROPERTIES: &str = "cff:no-stem-darkening=0 \
+cff:darkening-parameters=500,400,1000,275,1667,275,2333,0 \
+autofitter:no-stem-darkening=0 \
+autofitter:darkening-parameters=500,400,1000,275,1667,275,2333,0 \
+truetype:interpreter-version=40";
+
+/// Ensures crisp, zero-fringe macOS/GNOME-grade system-wide font rendering across GTK3, GTK4,
+/// libadwaita, Electron/Chromium, Firefox, Qt, and XWayland applications by synchronizing:
+/// 1. `gsettings org.gnome.desktop.interface` (`grayscale`, `slight`, `automatic`)
+/// 2. `~/.config/gtk-{3,4}.0/settings.ini` (`gtk-xft-rgba=none`, `gtk-hint-font-metrics=0`, `automatic`)
+/// 3. `~/.config/fontconfig/conf.d/10-neon-text-clarity.conf` (grayscale AA, slight hinting, no embedded bitmaps)
+/// 4. `~/.config/environment.d/10-neon-fonts.conf` (`FREETYPE_PROPERTIES` stem darkening)
+/// 5. XWayland `xrdb` `Xft.*` resources when an X11 display is active
 pub fn sync_system_font_antialiasing() {
-    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-        return;
-    }
-    for (key, val) in [
-        ("font-antialiasing", "rgba"),
-        ("font-hinting", "slight"),
-        ("font-rgba-order", "rgb"),
-        ("font-rendering", "manual"),
-    ] {
-        let _ = Command::new("gsettings")
-            .args(["set", "org.gnome.desktop.interface", key, val])
-            .status();
+    sync_system_font_antialiasing_with_prefs(None, None);
+}
+
+fn sync_system_font_antialiasing_with_prefs(preferred_family: Option<&str>, text_scale: Option<f64>) {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+        for (key, val) in [
+            ("font-antialiasing", "grayscale"),
+            ("font-hinting", "slight"),
+            ("font-rgba-order", "rgb"),
+            ("font-rendering", "automatic"),
+        ] {
+            let _ = Command::new("gsettings")
+                .args(["set", "org.gnome.desktop.interface", key, val])
+                .status();
+        }
     }
     if let Some(config_home) = xdg_config_home() {
         for (sub, is_gtk4) in [("gtk-3.0/settings.ini", false), ("gtk-4.0/settings.ini", true)] {
             let path = config_home.join(sub);
             let _ = update_gtk_font_aa_ini(&path, is_gtk4);
         }
+        let fc_path = config_home.join("fontconfig/conf.d/10-neon-text-clarity.conf");
+        let want_fc = render_neon_fontconfig_xml_for_family(preferred_family);
+        if fs::read_to_string(&fc_path).ok().as_deref() != Some(want_fc.as_str()) {
+            let _ = write_file_atomic(&fc_path, &want_fc);
+        }
+        let env_path = config_home.join("environment.d/10-neon-fonts.conf");
+        let want_env = render_neon_fonts_environment_d();
+        if fs::read_to_string(&env_path).ok().as_deref() != Some(want_env.as_str()) {
+            let _ = write_file_atomic(&env_path, &want_env);
+        }
+    }
+    sync_xwayland_xft_resources(text_scale.unwrap_or(1.0));
+}
+
+/// Synchronizes the user's chosen UI font family, base size, and text scale live across
+/// `gsettings`, GTK 3/4 `settings.ini` (`gtk-font-name`), Fontconfig `system-ui` preference,
+/// and XWayland `Xft.dpi`.
+pub fn sync_system_font(font_family: &str, font_size: u8, font_scale: f64) {
+    let fam = sanitize_font_family_name(font_family);
+    let sz = font_size.clamp(8, 24);
+    let scale = if font_scale.is_finite() {
+        font_scale.clamp(0.75, 2.0)
+    } else {
+        1.0
+    };
+    let spec = format!("{fam} {sz}");
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+        let _ = Command::new("gsettings")
+            .args(["set", "org.gnome.desktop.interface", "font-name", &spec])
+            .status();
+    }
+    sync_system_text_scale(scale);
+    if let Some(config_home) = xdg_config_home() {
+        for sub in ["gtk-3.0/settings.ini", "gtk-4.0/settings.ini"] {
+            let path = config_home.join(sub);
+            let _ = update_gtk_ini_pairs(&path, &[("gtk-font-name", &spec)]);
+        }
+    }
+    sync_system_font_antialiasing_with_prefs(Some(&fam), Some(scale));
+}
+
+/// Computes a proportional CSS font-size multiplier from `(font_size_pt, font_scale)`,
+/// returning `1.0` at the NEON DE default (`11 pt`, `1.0x`).
+pub fn effective_font_multiplier(font_size: u8, font_scale: f64) -> f64 {
+    let sz = f64::from(font_size.clamp(8, 24));
+    let sc = if font_scale.is_finite() {
+        font_scale.clamp(0.75, 2.0)
+    } else {
+        1.0
+    };
+    ((sz / 11.0) * sc).clamp(0.75, 1.85)
+}
+
+/// Scales every `font-size: <num>px` declaration in a GTK CSS stylesheet by `multiplier`.
+/// Returns the input unchanged when `multiplier` is effectively `1.0`.
+pub fn scale_css_font_sizes(css: &str, multiplier: f64) -> String {
+    if !multiplier.is_finite() || (multiplier - 1.0).abs() < 0.005 {
+        return css.to_string();
+    }
+    let mult = multiplier.clamp(0.75, 1.85);
+    let bytes = css.as_bytes();
+    let needle = b"font-size:";
+    let mut out = String::with_capacity(css.len() + 64);
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + needle.len() <= bytes.len() && &bytes[i..i + needle.len()] == needle {
+            out.push_str("font-size:");
+            let mut j = i + needle.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                out.push(bytes[j] as char);
+                j += 1;
+            }
+            let num_start = j;
+            let mut saw_dot = false;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_digit() || (!saw_dot && bytes[j] == b'.'))
+            {
+                if bytes[j] == b'.' {
+                    saw_dot = true;
+                }
+                j += 1;
+            }
+            if j > num_start
+                && j + 2 <= bytes.len()
+                && &bytes[j..j + 2] == b"px"
+                && let Ok(val) = css[num_start..j].parse::<f64>()
+            {
+                let scaled = (val * mult).clamp(7.5, 64.0);
+                let rounded = (scaled * 2.0).round() / 2.0;
+                if (rounded - rounded.round()).abs() < 0.01 {
+                    out.push_str(&format!("{}px", rounded.round() as i32));
+                } else {
+                    out.push_str(&format!("{rounded:.1}px"));
+                }
+                i = j + 2;
+                continue;
+            }
+            out.push_str(&css[num_start..j]);
+            i = j;
+        } else {
+            let ch = css[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Sanitizes a font family name for safe inclusion in CSS, GTK ini, and Fontconfig XML.
+pub fn sanitize_font_family_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Inter".to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 
-/// Writes smooth font anti-aliasing keys into a GTK 3 / GTK 4 `settings.ini` file cleanly.
+/// Synchronizes `org.gnome.desktop.interface text-scaling-factor` so stale fractional drift
+/// (e.g. `1.09`) does not blur 1× desktop text when NEON DE's configured text scale is `1.0`.
+pub fn sync_system_text_scale(scale: f64) {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() || !scale.is_finite() {
+        return;
+    }
+    let clamped = scale.clamp(0.75, 2.0);
+    let formatted = if (clamped - 1.0).abs() < 0.005 {
+        "1.0".to_string()
+    } else {
+        format!("{clamped:.2}")
+    };
+    let _ = Command::new("gsettings")
+        .args([
+            "set",
+            "org.gnome.desktop.interface",
+            "text-scaling-factor",
+            &formatted,
+        ])
+        .status();
+}
+
+/// Returns the user Fontconfig XML (`~/.config/fontconfig/conf.d/10-neon-text-clarity.conf`)
+/// enforcing clean grayscale AA (no orange/cyan sRGB subpixel fringing), slight Y-only hinting,
+/// disabled embedded bitmap strikes, and crisp UI `system-ui` fallbacks.
+pub fn render_neon_fontconfig_xml() -> &'static str {
+    r#"<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <!-- Managed by NEON DE for crisp, zero-fringe macOS/GNOME-grade text clarity -->
+  <match target="font">
+    <edit name="antialias" mode="assign"><bool>true</bool></edit>
+    <edit name="hinting" mode="assign"><bool>true</bool></edit>
+    <edit name="hintstyle" mode="assign"><const>hintslight</const></edit>
+    <edit name="autohint" mode="assign"><bool>false</bool></edit>
+    <edit name="rgba" mode="assign"><const>none</const></edit>
+    <edit name="lcdfilter" mode="assign"><const>lcddefault</const></edit>
+    <edit name="embeddedbitmap" mode="assign"><bool>false</bool></edit>
+  </match>
+  <alias>
+    <family>system-ui</family>
+    <prefer>
+      <family>Inter</family>
+      <family>Ubuntu Sans</family>
+      <family>Noto Sans</family>
+    </prefer>
+  </alias>
+</fontconfig>
+"#
+}
+
+/// Renders the user Fontconfig XML with an optional preferred UI font family placed first
+/// for `system-ui`.
+pub fn render_neon_fontconfig_xml_for_family(preferred_family: Option<&str>) -> String {
+    let Some(raw) = preferred_family else {
+        return render_neon_fontconfig_xml().to_string();
+    };
+    let primary = sanitize_font_family_name(raw);
+    let mut fallbacks = vec![primary.clone()];
+    for fb in ["Inter", "Ubuntu Sans", "Noto Sans"] {
+        if !fallbacks.iter().any(|f| f.eq_ignore_ascii_case(fb)) {
+            fallbacks.push(fb.to_string());
+        }
+    }
+    let prefer_lines: String = fallbacks
+        .iter()
+        .map(|f| format!("      <family>{f}</family>\n"))
+        .collect();
+    format!(
+        r#"<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <!-- Managed by NEON DE for crisp, zero-fringe macOS/GNOME-grade text clarity -->
+  <match target="font">
+    <edit name="antialias" mode="assign"><bool>true</bool></edit>
+    <edit name="hinting" mode="assign"><bool>true</bool></edit>
+    <edit name="hintstyle" mode="assign"><const>hintslight</const></edit>
+    <edit name="autohint" mode="assign"><bool>false</bool></edit>
+    <edit name="rgba" mode="assign"><const>none</const></edit>
+    <edit name="lcdfilter" mode="assign"><const>lcddefault</const></edit>
+    <edit name="embeddedbitmap" mode="assign"><bool>false</bool></edit>
+  </match>
+  <alias>
+    <family>system-ui</family>
+    <prefer>
+{prefer_lines}    </prefer>
+  </alias>
+</fontconfig>
+"#
+    )
+}
+
+/// Returns the systemd user `environment.d` drop-in enabling FreeType stem darkening across
+/// session- and D-Bus-launched applications.
+pub fn render_neon_fonts_environment_d() -> String {
+    format!("FREETYPE_PROPERTIES=\"{NEON_FREETYPE_PROPERTIES}\"\n")
+}
+
+/// Returns X11/XWayland `xrdb` `Xft.*` resource lines matching NEON DE's grayscale + slight-hint
+/// typography profile at 1× (`96 DPI`).
+pub fn render_xft_xrdb_resources() -> &'static str {
+    "Xft.dpi: 96\n\
+Xft.antialias: 1\n\
+Xft.hinting: 1\n\
+Xft.hintstyle: hintslight\n\
+Xft.rgba: none\n\
+Xft.lcdfilter: lcddefault\n\
+Xft.autohint: 0\n"
+}
+
+/// Returns X11/XWayland `xrdb` `Xft.*` resource lines scaled by `text_scale`.
+pub fn render_xft_xrdb_resources_for_scale(text_scale: f64) -> String {
+    let clamped = if text_scale.is_finite() {
+        text_scale.clamp(0.75, 2.0)
+    } else {
+        1.0
+    };
+    let dpi = (96.0 * clamped).round().clamp(72.0, 192.0) as u32;
+    format!(
+        "Xft.dpi: {dpi}\n\
+Xft.antialias: 1\n\
+Xft.hinting: 1\n\
+Xft.hintstyle: hintslight\n\
+Xft.rgba: none\n\
+Xft.lcdfilter: lcddefault\n\
+Xft.autohint: 0\n"
+    )
+}
+
+fn sync_xwayland_xft_resources(text_scale: f64) {
+    let display = std::env::var("DISPLAY")
+        .ok()
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| {
+            std::path::Path::new("/tmp/.X11-unix/X0")
+                .exists()
+                .then(|| ":0".to_string())
+        });
+    let Some(display) = display else {
+        return;
+    };
+    let payload = render_xft_xrdb_resources_for_scale(text_scale);
+    if let Ok(mut child) = Command::new("xrdb")
+        .arg("-merge")
+        .env("DISPLAY", &display)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+        let _ = child.wait();
+    }
+}
+
+/// Writes smooth grayscale font anti-aliasing keys into a GTK 3 / GTK 4 `settings.ini` file cleanly.
 pub fn update_gtk_font_aa_ini_text(existing: &str, is_gtk4: bool) -> String {
     let mut pairs: Vec<(&str, &str)> = vec![
         ("gtk-xft-antialias", "1"),
         ("gtk-xft-hinting", "1"),
         ("gtk-xft-hintstyle", "hintslight"),
-        ("gtk-xft-rgba", "rgb"),
+        ("gtk-xft-rgba", "none"),
     ];
     if is_gtk4 {
-        pairs.push(("gtk-hint-font-metrics", "1"));
-        pairs.push(("gtk-font-rendering", "manual"));
+        pairs.push(("gtk-hint-font-metrics", "0"));
+        pairs.push(("gtk-font-rendering", "automatic"));
     }
     update_gtk_ini_pairs_text(existing, &pairs)
 }
@@ -950,19 +1310,43 @@ mod tests {
 
     #[test]
     fn gtk_font_aa_ini_enables_smooth_subpixel_rendering_for_gtk3_and_gtk4() {
-        let input = "[Settings]\ngtk-theme-name=Adwaita-dark\ngtk-xft-rgba=none\n";
+        let input = "[Settings]\ngtk-theme-name=Adwaita-dark\ngtk-xft-rgba=rgb\n";
         let gtk4 = update_gtk_font_aa_ini_text(input, true);
         assert!(gtk4.contains("gtk-theme-name=Adwaita-dark\n"));
         assert!(gtk4.contains("gtk-xft-antialias=1\n"));
         assert!(gtk4.contains("gtk-xft-hinting=1\n"));
         assert!(gtk4.contains("gtk-xft-hintstyle=hintslight\n"));
-        assert!(gtk4.contains("gtk-xft-rgba=rgb\n"));
-        assert!(gtk4.contains("gtk-hint-font-metrics=1\n"));
-        assert!(gtk4.contains("gtk-font-rendering=manual\n"));
+        assert!(gtk4.contains("gtk-xft-rgba=none\n"));
+        assert!(gtk4.contains("gtk-hint-font-metrics=0\n"));
+        assert!(gtk4.contains("gtk-font-rendering=automatic\n"));
 
         let gtk3 = update_gtk_font_aa_ini_text(input, false);
-        assert!(gtk3.contains("gtk-xft-rgba=rgb\n"));
+        assert!(gtk3.contains("gtk-xft-rgba=none\n"));
         assert!(!gtk3.contains("gtk-font-rendering="));
+
+        let fc = render_neon_fontconfig_xml();
+        assert!(fc.contains("<const>none</const>"));
+        assert!(fc.contains("<const>hintslight</const>"));
+        assert!(fc.contains("embeddedbitmap"));
+        let env_d = render_neon_fonts_environment_d();
+        assert!(env_d.contains("cff:no-stem-darkening=0"));
+        assert!(env_d.contains("autofitter:no-stem-darkening=0"));
+        let xrdb = render_xft_xrdb_resources();
+        assert!(xrdb.contains("Xft.rgba: none\n"));
+        assert!(xrdb.contains("Xft.dpi: 96\n"));
+
+        let fc_ub = render_neon_fontconfig_xml_for_family(Some("Ubuntu Sans"));
+        assert!(fc_ub.contains("<family>Ubuntu Sans</family>"));
+        assert!(render_xft_xrdb_resources_for_scale(1.25).contains("Xft.dpi: 120\n"));
+
+        assert!((effective_font_multiplier(11, 1.0) - 1.0).abs() < 1e-6);
+        assert!(effective_font_multiplier(14, 1.0) > 1.25);
+        let sample_css = "label { font-size: 12px; padding: 4px; } .sub { font-size: 10.5px; }";
+        assert_eq!(scale_css_font_sizes(sample_css, 1.0), sample_css);
+        let bigger = scale_css_font_sizes(sample_css, 1.25);
+        assert!(bigger.contains("font-size: 15px;"));
+        assert!(bigger.contains("padding: 4px;"));
+        assert!(bigger.contains("font-size: 13px;"));
     }
 
     #[test]
@@ -1017,5 +1401,17 @@ mod tests {
         assert!(dark.contains("0 2px 8px rgba(0, 0, 0, 0.16)"));
         assert!(dark.contains("background-color: #AF52DE;"));
         assert!(dark.contains("menu menuitem:hover"));
+    }
+
+    #[test]
+    fn nautilus_dbus_service_disables_portal_reentry_deadlock() {
+        let svc = render_nautilus_dbus_service(
+            "org.gnome.Nautilus",
+            Path::new("/home/test/.local/bin/nautilus"),
+        );
+        assert!(svc.contains("Name=org.gnome.Nautilus\n"));
+        assert!(svc.contains("GDK_DEBUG=no-portals"));
+        assert!(svc.contains("ADW_DISABLE_PORTAL=1"));
+        assert!(svc.contains("/home/test/.local/bin/nautilus --gapplication-service\n"));
     }
 }

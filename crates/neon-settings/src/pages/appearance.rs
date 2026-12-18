@@ -18,6 +18,7 @@ use gtk4::{
     glib, prelude::*,
 };
 use neon_config::{ThemeMode, normalize_ui_style};
+use neon_ipc::{AppearanceUpdate, IpcRequest};
 
 use crate::{
     state::{
@@ -610,17 +611,11 @@ fn populate_toolkit_card(
     }
 
     // System Font, Size & Scale
-    let font_families = [
-        "Inter",
-        "Adwaita Sans",
-        "Ubuntu",
-        "Cantarell",
-        "Noto Sans",
-        "DejaVu Sans",
-    ];
+    let font_families_owned = discover_installed_ui_fonts(&cur_font);
+    let font_families: Vec<&str> = font_families_owned.iter().map(String::as_str).collect();
     let font_idx = font_families
         .iter()
-        .position(|f| *f == cur_font.as_str())
+        .position(|f| f.eq_ignore_ascii_case(cur_font.as_str()))
         .unwrap_or(0) as u32;
 
     rows.push(dropdown_row(
@@ -630,16 +625,26 @@ fn populate_toolkit_card(
         font_idx,
         {
             let ctrl_c = Rc::clone(&ctrl);
+            let fams = font_families_owned.clone();
             move |idx| {
-                let fam = font_families.get(idx as usize).copied().unwrap_or("Inter");
-                let sz = {
+                let fam = fams
+                    .get(idx as usize)
+                    .cloned()
+                    .unwrap_or_else(|| "Inter".to_string());
+                let (sz, sc) = {
                     let mut cfg = ctrl_c.config.borrow_mut();
-                    cfg.appearance.font_family = fam.into();
-                    cfg.appearance.font_size
+                    cfg.appearance.font_family = fam.clone();
+                    (cfg.appearance.font_size, cfg.appearance.font_scale)
                 };
                 let spec = format!("{fam} {sz}");
-                apply_toolkit_appearance(None, None, Some(&spec), None);
-                ctrl_c.persist_and_sync(None, &format!("Font: {spec}"));
+                apply_toolkit_appearance(None, None, Some(&spec), Some(sc));
+                let req = IpcRequest::from(AppearanceUpdate {
+                    font_family: Some(fam),
+                    font_size: Some(sz),
+                    font_scale: Some(sc),
+                    ..Default::default()
+                });
+                ctrl_c.persist_and_sync(Some(req), &format!("Font: {spec}"));
             }
         },
     ));
@@ -655,15 +660,21 @@ fn populate_toolkit_card(
         {
             let ctrl_c = Rc::clone(&ctrl);
             move |val| {
-                let sz = val.round() as u8;
-                let fam = {
+                let sz = val.round().clamp(8.0, 24.0) as u8;
+                let (fam, sc) = {
                     let mut cfg = ctrl_c.config.borrow_mut();
                     cfg.appearance.font_size = sz;
-                    cfg.appearance.font_family.clone()
+                    (cfg.appearance.font_family.clone(), cfg.appearance.font_scale)
                 };
                 let spec = format!("{fam} {sz}");
-                apply_toolkit_appearance(None, None, Some(&spec), None);
-                ctrl_c.persist_and_sync(None, &format!("Font size: {sz} pt"));
+                apply_toolkit_appearance(None, None, Some(&spec), Some(sc));
+                let req = IpcRequest::from(AppearanceUpdate {
+                    font_family: Some(fam),
+                    font_size: Some(sz),
+                    font_scale: Some(sc),
+                    ..Default::default()
+                });
+                ctrl_c.persist_and_sync(Some(req), &format!("Font size: {sz} pt"));
             }
         },
     ));
@@ -679,9 +690,21 @@ fn populate_toolkit_card(
         {
             let ctrl_c = Rc::clone(&ctrl);
             move |val| {
-                ctrl_c.config.borrow_mut().appearance.font_scale = val;
-                apply_toolkit_appearance(None, None, None, Some(val));
-                ctrl_c.persist_and_sync(None, &format!("Text scaling: {val:.2}x"));
+                let sc = val.clamp(0.75, 2.0);
+                let (fam, sz) = {
+                    let mut cfg = ctrl_c.config.borrow_mut();
+                    cfg.appearance.font_scale = sc;
+                    (cfg.appearance.font_family.clone(), cfg.appearance.font_size)
+                };
+                let spec = format!("{fam} {sz}");
+                apply_toolkit_appearance(None, None, Some(&spec), Some(sc));
+                let req = IpcRequest::from(AppearanceUpdate {
+                    font_family: Some(fam),
+                    font_size: Some(sz),
+                    font_scale: Some(sc),
+                    ..Default::default()
+                });
+                ctrl_c.persist_and_sync(Some(req), &format!("Text scaling: {sc:.2}x"));
             }
         },
     ));
@@ -1369,5 +1392,109 @@ fn discover_installed_themes() -> InstalledThemes {
         gtk_themes,
         icon_themes: icons,
         cursor_themes: cursors,
+    }
+}
+
+/// Curated clean UI font families shown in Settings when actually installed on the machine.
+const PREFERRED_UI_FONTS: &[&str] = &[
+    "Inter",
+    "Ubuntu Sans",
+    "Ubuntu",
+    "Adwaita Sans",
+    "Cantarell",
+    "Roboto",
+    "Noto Sans",
+    "SF Pro Text",
+    "Segoe UI",
+    "IBM Plex Sans",
+    "Geist",
+    "Plus Jakarta Sans",
+    "Fira Sans",
+    "Source Sans 3",
+    "Open Sans",
+    "Lato",
+    "Poppins",
+    "Manrope",
+    "Work Sans",
+    "DM Sans",
+    "Nunito",
+    "Rubik",
+    "Liberation Sans",
+    "DejaVu Sans",
+];
+
+fn discover_installed_ui_fonts(cur_font: &str) -> Vec<String> {
+    let raw = std::process::Command::new("fc-list")
+        .args([":", "family"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    select_installed_ui_fonts(&raw, cur_font)
+}
+
+fn select_installed_ui_fonts(fc_list_output: &str, cur_font: &str) -> Vec<String> {
+    let mut installed = std::collections::HashSet::<String>::new();
+    for line in fc_list_output.lines() {
+        for part in line.split(',') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                installed.insert(trimmed.to_ascii_lowercase());
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    if !installed.is_empty() {
+        for fam in PREFERRED_UI_FONTS {
+            if installed.contains(&fam.to_ascii_lowercase()) {
+                out.push((*fam).to_string());
+            }
+        }
+    }
+    if out.is_empty() {
+        for fam in ["Inter", "Ubuntu", "Noto Sans", "DejaVu Sans"] {
+            out.push(fam.to_string());
+        }
+    }
+
+    let cur = cur_font.trim();
+    if !cur.is_empty() && !out.iter().any(|f| f.eq_ignore_ascii_case(cur)) {
+        out.insert(0, cur.to_string());
+    }
+    out
+}
+
+#[cfg(test)]
+mod font_picker_tests {
+    use super::*;
+
+    #[test]
+    fn filters_to_installed_ui_fonts_in_curated_order_and_preserves_custom_current() {
+        let sample = "DejaVu Sans\nInter,Inter Regular\nRoboto\nUbuntu\nUbuntu Sans\nNoto Sans,Noto Sans Regular\nLiberation Sans\n";
+        let list = select_installed_ui_fonts(sample, "Ubuntu");
+        assert_eq!(
+            list,
+            vec![
+                "Inter",
+                "Ubuntu Sans",
+                "Ubuntu",
+                "Roboto",
+                "Noto Sans",
+                "Liberation Sans",
+                "DejaVu Sans",
+            ]
+        );
+        assert!(!list.iter().any(|f| f == "Cantarell" || f == "Adwaita Sans"));
+
+        let with_custom = select_installed_ui_fonts(sample, "JetBrains Mono");
+        assert_eq!(with_custom.first().map(String::as_str), Some("JetBrains Mono"));
+    }
+
+    #[test]
+    fn falls_back_cleanly_when_fc_list_is_empty() {
+        let list = select_installed_ui_fonts("", "Inter");
+        assert_eq!(list, vec!["Inter", "Ubuntu", "Noto Sans", "DejaVu Sans"]);
     }
 }

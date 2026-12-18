@@ -32,10 +32,276 @@ use crate::{
     ipc_bridge::IpcCommandSender,
 };
 
+const BASE_WP_MAX_W: i32 = 1920;
+const BASE_WP_MAX_H: i32 = 1080;
+const WP_CACHE_MAGIC: &[u8; 4] = b"NWPC";
+const WP_CACHE_VERSION: u32 = 1;
+const WP_CACHE_HEADER_LEN: usize = 24;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WallpaperBaseCacheKey {
+    path: PathBuf,
+    mtime_ns: u128,
+    len: u64,
+}
+
+#[derive(Clone)]
+struct CachedWallpaperPixels {
+    width: i32,
+    height: i32,
+    has_alpha: bool,
+    rowstride: i32,
+    bytes: glib::Bytes,
+}
+
+impl CachedWallpaperPixels {
+    fn to_pixbuf(&self) -> gdk_pixbuf::Pixbuf {
+        gdk_pixbuf::Pixbuf::from_bytes(
+            &self.bytes,
+            gdk_pixbuf::Colorspace::Rgb,
+            self.has_alpha,
+            8,
+            self.width,
+            self.height,
+            self.rowstride,
+        )
+    }
+
+    fn from_pixbuf(pb: &gdk_pixbuf::Pixbuf) -> Option<Self> {
+        let width = pb.width();
+        let height = pb.height();
+        let rowstride = pb.rowstride();
+        let has_alpha = pb.has_alpha();
+        if width <= 0 || height <= 0 || rowstride <= 0 || pb.bits_per_sample() != 8 {
+            return None;
+        }
+        let pixels = pb.read_pixel_bytes();
+        let needed = (rowstride as usize).checked_mul(height as usize)?;
+        if pixels.len() < needed {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            has_alpha,
+            rowstride,
+            bytes: pixels,
+        })
+    }
+}
+
+static WALLPAPER_BASE_CACHE: OnceLock<Mutex<Option<(WallpaperBaseCacheKey, CachedWallpaperPixels)>>> =
+    OnceLock::new();
+
+fn wallpaper_cache_dir() -> Option<PathBuf> {
+    if let Some(cache_home) = std::env::var_os("XDG_CACHE_HOME")
+        && !cache_home.is_empty()
+    {
+        return Some(PathBuf::from(cache_home).join("neon-de/wallpaper-cache"));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/neon-de/wallpaper-cache"))
+}
+
+fn wallpaper_cache_key_hash(key: &WallpaperBaseCacheKey) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in key.path.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    for b in key
+        .mtime_ns
+        .to_le_bytes()
+        .into_iter()
+        .chain(key.len.to_le_bytes())
+        .chain((BASE_WP_MAX_W as u32).to_le_bytes())
+        .chain((BASE_WP_MAX_H as u32).to_le_bytes())
+    {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn encode_wallpaper_cache_blob(cached: &CachedWallpaperPixels) -> Vec<u8> {
+    let payload = cached.bytes.as_ref();
+    let mut out = Vec::with_capacity(WP_CACHE_HEADER_LEN + payload.len());
+    out.extend_from_slice(WP_CACHE_MAGIC);
+    out.extend_from_slice(&WP_CACHE_VERSION.to_le_bytes());
+    out.extend_from_slice(&(cached.width as u32).to_le_bytes());
+    out.extend_from_slice(&(cached.height as u32).to_le_bytes());
+    out.extend_from_slice(&(cached.rowstride as u32).to_le_bytes());
+    out.push(u8::from(cached.has_alpha));
+    out.extend_from_slice(&[0u8; 3]);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn decode_wallpaper_cache_blob(raw: Vec<u8>) -> Option<CachedWallpaperPixels> {
+    if raw.len() <= WP_CACHE_HEADER_LEN || &raw[0..4] != WP_CACHE_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(raw[4..8].try_into().ok()?);
+    if version != WP_CACHE_VERSION {
+        return None;
+    }
+    let width = u32::from_le_bytes(raw[8..12].try_into().ok()?) as i32;
+    let height = u32::from_le_bytes(raw[12..16].try_into().ok()?) as i32;
+    let rowstride = u32::from_le_bytes(raw[16..20].try_into().ok()?) as i32;
+    let has_alpha = raw[20] != 0;
+    let channels = if has_alpha { 4usize } else { 3usize };
+    if width <= 0
+        || height <= 0
+        || width > 4096
+        || height > 4096
+        || (rowstride as usize) < (width as usize).checked_mul(channels)?
+    {
+        return None;
+    }
+    let payload_len = raw.len() - WP_CACHE_HEADER_LEN;
+    let min_needed = (rowstride as usize)
+        .checked_mul((height - 1) as usize)?
+        .checked_add((width as usize).checked_mul(channels)?)?;
+    if payload_len < min_needed {
+        return None;
+    }
+    let mut raw = raw;
+    let pixels = raw.split_off(WP_CACHE_HEADER_LEN);
+    let slice = glib::Bytes::from_owned(pixels);
+    Some(CachedWallpaperPixels {
+        width,
+        height,
+        has_alpha,
+        rowstride,
+        bytes: slice,
+    })
+}
+
+fn read_disk_wallpaper_cache(key: &WallpaperBaseCacheKey) -> Option<CachedWallpaperPixels> {
+    let dir = wallpaper_cache_dir()?;
+    let path = dir.join(format!("wp-{:016x}.nwpc", wallpaper_cache_key_hash(key)));
+    let raw = fs::read(path).ok()?;
+    decode_wallpaper_cache_blob(raw)
+}
+
+fn write_disk_wallpaper_cache_async(key: WallpaperBaseCacheKey, cached: CachedWallpaperPixels) {
+    let Some(dir) = wallpaper_cache_dir() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        if fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let target = dir.join(format!("wp-{:016x}.nwpc", wallpaper_cache_key_hash(&key)));
+        let tmp = dir.join(format!(
+            "wp-{:016x}.{}.tmp",
+            wallpaper_cache_key_hash(&key),
+            std::process::id()
+        ));
+        let blob = encode_wallpaper_cache_blob(&cached);
+        if fs::write(&tmp, &blob).is_ok() {
+            let _ = fs::rename(&tmp, &target);
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+        // Keep at most 4 cached pre-scaled wallpapers on disk (~24 MB max).
+        if let Ok(rd) = fs::read_dir(&dir) {
+            let mut entries: Vec<(PathBuf, u128)> = rd
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    if p.extension().and_then(|s| s.to_str()) != Some("nwpc") {
+                        return None;
+                    }
+                    let mt = e
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    Some((p, mt))
+                })
+                .collect();
+            if entries.len() > 4 {
+                entries.sort_by_key(|(_, mt)| std::cmp::Reverse(*mt));
+                for (old, _) in entries.into_iter().skip(4) {
+                    let _ = fs::remove_file(old);
+                }
+            }
+        }
+    });
+}
+
+fn load_base_wallpaper_pixbuf(path: &Path) -> Option<gdk_pixbuf::Pixbuf> {
+    let meta = fs::metadata(path).ok();
+    let cache_key = meta.map(|m| {
+        let mtime_ns = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        WallpaperBaseCacheKey {
+            path: path.to_path_buf(),
+            mtime_ns,
+            len: m.len(),
+        }
+    });
+
+    let mem_cache = WALLPAPER_BASE_CACHE.get_or_init(|| Mutex::new(None));
+    if let Some(ref key) = cache_key
+        && let Ok(guard) = mem_cache.lock()
+        && let Some((ref existing_key, ref pixels)) = *guard
+        && existing_key == key
+    {
+        return Some(pixels.to_pixbuf());
+    }
+
+    if let Some(ref key) = cache_key
+        && let Some(disk_cached) = read_disk_wallpaper_cache(key)
+    {
+        let pb = disk_cached.to_pixbuf();
+        if let Ok(mut guard) = mem_cache.lock() {
+            *guard = Some((key.clone(), disk_cached));
+        }
+        return Some(pb);
+    }
+
+    let pb = gdk_pixbuf::Pixbuf::from_file_at_scale(path, BASE_WP_MAX_W, BASE_WP_MAX_H, true).ok()?;
+    if let Some(key) = cache_key
+        && let Some(cached) = CachedWallpaperPixels::from_pixbuf(&pb)
+    {
+        if let Ok(mut guard) = mem_cache.lock() {
+            *guard = Some((key.clone(), cached.clone()));
+        }
+        write_disk_wallpaper_cache_async(key, cached);
+    }
+    Some(pb)
+}
+
+fn load_scaled_pixbuf_fast(path: &Path, max_w: i32, max_h: i32) -> Option<gdk_pixbuf::Pixbuf> {
+    if max_w <= 0 || max_h <= 0 {
+        return None;
+    }
+    if max_w <= BASE_WP_MAX_W && max_h <= BASE_WP_MAX_H {
+        let base = load_base_wallpaper_pixbuf(path)?;
+        let bw = base.width();
+        let bh = base.height();
+        if bw <= max_w && bh <= max_h {
+            return Some(base);
+        }
+        let scale = (f64::from(max_w) / f64::from(bw)).min(f64::from(max_h) / f64::from(bh));
+        let tw = ((f64::from(bw) * scale).round() as i32).max(1);
+        let th = ((f64::from(bh) * scale).round() as i32).max(1);
+        return base.scale_simple(tw, th, gdk_pixbuf::InterpType::Bilinear);
+    }
+    gdk_pixbuf::Pixbuf::from_file_at_scale(path, max_w, max_h, true).ok()
+}
+
 /// Decodes an image file scaled down to fit within `max_w × max_h` before GPU upload,
 /// avoiding multi-hundred-megabyte uncompressed 6K textures and heavy blur bandwidth.
 pub fn load_scaled_texture(path: &Path, max_w: i32, max_h: i32) -> Option<gdk::Texture> {
-    let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(path, max_w, max_h, true).ok()?;
+    let pixbuf = load_scaled_pixbuf_fast(path, max_w, max_h)?;
     Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
 
@@ -52,7 +318,7 @@ pub fn load_blurred_texture(
     brightness: f32,
     saturation: f32,
 ) -> Option<gdk::Texture> {
-    let raw_pb = gdk_pixbuf::Pixbuf::from_file_at_scale(path, max_w, max_h, true).ok()?;
+    let raw_pb = load_scaled_pixbuf_fast(path, max_w, max_h)?;
     let pb = if raw_pb.has_alpha() {
         raw_pb
     } else {
@@ -120,7 +386,9 @@ pub fn load_top_center_blurred_glass_surface(
     if output_w <= 0 || output_h <= 0 || crop_w <= 0 || crop_h <= 0 {
         return None;
     }
-    let (_, orig_w, orig_h) = gdk_pixbuf::Pixbuf::file_info(path)?;
+    let base = load_base_wallpaper_pixbuf(path)?;
+    let orig_w = base.width();
+    let orig_h = base.height();
     if orig_w <= 0 || orig_h <= 0 {
         return None;
     }
@@ -131,7 +399,11 @@ pub fn load_top_center_blurred_glass_surface(
     let scaled_w = ((f64::from(orig_w) * cover_scale).round() as i32).max(half_out_w);
     let scaled_h = ((f64::from(orig_h) * cover_scale).round() as i32).max(half_out_h);
 
-    let raw_pb = gdk_pixbuf::Pixbuf::from_file_at_scale(path, scaled_w, scaled_h, false).ok()?;
+    let raw_pb = if scaled_w == orig_w && scaled_h == orig_h {
+        base
+    } else {
+        base.scale_simple(scaled_w, scaled_h, gdk_pixbuf::InterpType::Bilinear)?
+    };
     let pb = if raw_pb.has_alpha() {
         raw_pb
     } else {
@@ -316,6 +588,8 @@ impl WallpaperLayer {
         app: &Application,
         context_menu: ContextMenuOverlay,
         ipc: IpcCommandSender,
+        initial_wallpaper: Option<&str>,
+        initial_is_light: bool,
     ) -> Self {
         let window = ApplicationWindow::builder()
             .application(app)
@@ -406,8 +680,8 @@ impl WallpaperLayer {
             ipc,
         };
         layer.wire_keyboard();
-        if let Some(default_wp) = resolve_wallpaper_path(None, false) {
-            layer.apply_path(&default_wp);
+        if let Some(initial_wp) = resolve_wallpaper_path(initial_wallpaper, initial_is_light) {
+            layer.apply_path(&initial_wp);
         }
         layer.refresh_icons();
         layer
@@ -1118,7 +1392,7 @@ pub fn wallpaper_edge_srgb(
         return Some(edges[edge_index(edge)]);
     }
 
-    let pb = gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 96, 96, true).ok()?;
+    let pb = load_scaled_pixbuf_fast(&path, 96, 96)?;
     let edges = [
         sample_pixbuf_edge_srgb(&pb, WallpaperBarEdge::Top, out_aspect)?,
         sample_pixbuf_edge_srgb(&pb, WallpaperBarEdge::Bottom, out_aspect)?,
@@ -1323,5 +1597,27 @@ mod tests {
             .expect("sample bottom");
         assert!(srgb_relative_luminance(top) < 0.05);
         assert!(srgb_relative_luminance(bottom) > 0.75);
+    }
+
+    #[test]
+    fn wallpaper_cache_blob_roundtrips_and_rejects_corrupt_data() {
+        let pixels = vec![42_u8; 32 * 18 * 3];
+        let cached = CachedWallpaperPixels {
+            width: 32,
+            height: 18,
+            has_alpha: false,
+            rowstride: 32 * 3,
+            bytes: glib::Bytes::from_owned(pixels.clone()),
+        };
+        let encoded = encode_wallpaper_cache_blob(&cached);
+        let decoded = decode_wallpaper_cache_blob(encoded).expect("valid cache blob");
+        assert_eq!(decoded.width, 32);
+        assert_eq!(decoded.height, 18);
+        assert!(!decoded.has_alpha);
+        assert_eq!(decoded.rowstride, 32 * 3);
+        assert_eq!(decoded.bytes.as_ref(), pixels.as_slice());
+
+        assert!(decode_wallpaper_cache_blob(b"BAD!".to_vec()).is_none());
+        assert!(decode_wallpaper_cache_blob(vec![0u8; 24]).is_none());
     }
 }

@@ -138,7 +138,11 @@ fn spawn_desktop_command(
     };
 
     let mut cmd = Command::new(&program);
-    cmd.args(&args);
+    cmd.args(&args)
+        .env_remove("GTK_USE_PORTAL")
+        .env_remove("GDK_DEBUG")
+        .env_remove("ADW_DISABLE_PORTAL")
+        .env_remove("GSK_RENDERER");
     if let Some(dir) = working_dir {
         let p = Path::new(dir);
         if p.is_dir() {

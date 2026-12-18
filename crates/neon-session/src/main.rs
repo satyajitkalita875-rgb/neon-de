@@ -175,6 +175,15 @@ fn run_session(cli: Cli) -> Result<ExitCode> {
         session_cfg.appearance.cursor_theme.clone()
     };
     let cursor_size = session_cfg.appearance.cursor_size.clamp(16, 48).to_string();
+    let freetype_props = std::env::var("FREETYPE_PROPERTIES")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| neon_system::portals::NEON_FREETYPE_PROPERTIES.to_string());
+    let env_font_family = session_cfg.appearance.font_family.clone();
+    let env_font_size = session_cfg.appearance.font_size.clamp(8, 24);
+    let target_text_scale = (session_cfg.appearance.font_scale
+        * session_cfg.privacy_accessibility.text_scale)
+        .clamp(0.75, 2.0);
 
     let mut comp_cmd = Command::new(&compositor_bin);
     comp_cmd
@@ -183,7 +192,8 @@ fn run_session(cli: Cli) -> Result<ExitCode> {
         .arg("--ipc-socket")
         .arg(&ipc_socket)
         .env("XCURSOR_THEME", &cursor_theme)
-        .env("XCURSOR_SIZE", &cursor_size);
+        .env("XCURSOR_SIZE", &cursor_size)
+        .env("FREETYPE_PROPERTIES", &freetype_props);
 
     if standalone_drm
         && let Ok(log_file) = OpenOptions::new()
@@ -235,38 +245,8 @@ fn run_session(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
 
-    // Export session environment to user systemd/D-Bus activation when in standalone DRM mode.
-    if cli.drm || (std::env::var_os("WAYLAND_DISPLAY").is_none() && !cli.nested) {
-        let _ = Command::new("dbus-update-activation-environment")
-            .args([
-                "--systemd",
-                "WAYLAND_DISPLAY",
-                "XDG_CURRENT_DESKTOP",
-                "XDG_SESSION_TYPE",
-                "XCURSOR_THEME",
-                "XCURSOR_SIZE",
-            ])
-            .env("WAYLAND_DISPLAY", &socket_name)
-            .env("XDG_CURRENT_DESKTOP", "NEON-DE")
-            .env("XDG_SESSION_TYPE", "wayland")
-            .env("XCURSOR_THEME", &cursor_theme)
-            .env("XCURSOR_SIZE", &cursor_size)
-            .status();
-        // Ensure NEON Files FileChooser portal backend and neon-de-portals.conf are registered
-        // before restarting XDG Desktop Portals so ScreenCast (wlr) and FileChooser (NEON Files)
-        // bind cleanly to the live WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP=NEON-DE.
-        let default_files = neon_system::apps::query_default_mime_app("inode/directory");
-        neon_system::portals::sync_file_chooser_portal(default_files.as_deref(), false);
-        let _ = Command::new("systemctl")
-            .args([
-                "--user",
-                "try-restart",
-                "xdg-desktop-portal.service",
-                "xdg-desktop-portal-wlr.service",
-            ])
-            .spawn();
-    }
-
+    // Launch `neon-shell` immediately as soon as the compositor IPC socket is ready so the
+    // wallpaper, panel, dock, and Dynamic Island paint without waiting on systemd/D-Bus portal sync.
     let mut shell_child: Option<Child> = if !cli.no_shell {
         Some(spawn_shell(
             &shell_bin,
@@ -278,6 +258,52 @@ fn run_session(cli: Cli) -> Result<ExitCode> {
     } else {
         None
     };
+
+    // Export session environment to user systemd/D-Bus activation and synchronize XDG Desktop
+    // Portals in parallel so standalone apps get live WAYLAND_DISPLAY, ScreenCast, and FileChooser
+    // without blocking initial desktop paint.
+    if standalone_drm {
+        let env_socket = socket_name.clone();
+        let env_cursor_theme = cursor_theme.clone();
+        let env_cursor_size = cursor_size.clone();
+        let env_freetype_props = freetype_props.clone();
+        let _ = thread::Builder::new()
+            .name("neon-portal-sync".into())
+            .spawn(move || {
+                let _ = Command::new("dbus-update-activation-environment")
+                    .args([
+                        "--systemd",
+                        "WAYLAND_DISPLAY",
+                        "XDG_CURRENT_DESKTOP",
+                        "XDG_SESSION_TYPE",
+                        "XCURSOR_THEME",
+                        "XCURSOR_SIZE",
+                        "FREETYPE_PROPERTIES",
+                    ])
+                    .env("WAYLAND_DISPLAY", &env_socket)
+                    .env("XDG_CURRENT_DESKTOP", "NEON-DE")
+                    .env("XDG_SESSION_TYPE", "wayland")
+                    .env("XCURSOR_THEME", &env_cursor_theme)
+                    .env("XCURSOR_SIZE", &env_cursor_size)
+                    .env("FREETYPE_PROPERTIES", &env_freetype_props)
+                    .status();
+                neon_system::portals::sync_system_font(
+                    &env_font_family,
+                    env_font_size,
+                    target_text_scale,
+                );
+                let default_files = neon_system::apps::query_default_mime_app("inode/directory");
+                neon_system::portals::sync_file_chooser_portal(default_files.as_deref(), false);
+                let _ = Command::new("systemctl")
+                    .args([
+                        "--user",
+                        "try-restart",
+                        "xdg-desktop-portal.service",
+                        "xdg-desktop-portal-wlr.service",
+                    ])
+                    .spawn();
+            });
+    }
 
     let mut restart_tracker = RestartTracker::new(MAX_SHELL_RESTARTS_IN_WINDOW, RESTART_WINDOW);
 
@@ -361,7 +387,16 @@ fn spawn_shell(
         .env("XDG_SESSION_TYPE", "wayland")
         .env("XCURSOR_THEME", cursor_theme)
         .env("XCURSOR_SIZE", cursor_size)
-        .env("GTK_USE_PORTAL", "0");
+        .env(
+            "FREETYPE_PROPERTIES",
+            std::env::var("FREETYPE_PROPERTIES")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| neon_system::portals::NEON_FREETYPE_PROPERTIES.to_string()),
+        )
+        .env("GTK_USE_PORTAL", "0")
+        .env("GDK_DEBUG", "no-portals")
+        .env("ADW_DISABLE_PORTAL", "1");
     if let Some(disp) = detect_xwayland_display() {
         cmd.env("DISPLAY", disp);
     }
@@ -415,7 +450,7 @@ fn wait_for_compositor_ready(
         {
             return Ok(true);
         }
-        thread::sleep(Duration::from_millis(80));
+        thread::sleep(Duration::from_millis(15));
     }
     Ok(ipc_socket.exists())
 }

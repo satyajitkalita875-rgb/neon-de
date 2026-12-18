@@ -7,9 +7,16 @@ use smithay::backend::renderer::gles::{
     GlesError, GlesPixelProgram, GlesRenderer, GlesTexProgram, UniformName, UniformType,
 };
 
-/// Analytical SDF soft drop-shadow shader for floating windows.
+/// Analytical two-layer SDF drop-shadow shader for floating windows:
+/// 1. Tight, darker edge-hugging contact shadow anchored directly at the application boundary.
+/// 2. Subtle, lightly offset outer ambient shadow that fades out softly with zero flat bottom band
+///    and zero interior bleed behind translucent or fading windows.
 pub const SHADOW_FRAGMENT_SHADER: &str = r#"
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 
 varying vec2 v_coords;
 uniform vec2 size;
@@ -18,6 +25,7 @@ uniform float alpha;
 uniform vec2 u_rect_size;
 uniform float u_corner_radius;
 uniform float u_spread;
+uniform float u_offset_y;
 uniform vec4 u_color;
 uniform float u_opacity;
 
@@ -29,16 +37,46 @@ float rounded_box_sdf(vec2 p, vec2 half_size, float radius) {
 void main() {
     vec2 pos = v_coords * size;
     vec2 center = size * 0.5;
+    vec2 p = pos - center;
     vec2 half_rect = u_rect_size * 0.5;
     float r = min(u_corner_radius, min(half_rect.x, half_rect.y));
 
-    float dist = rounded_box_sdf(pos - center, half_rect, r);
-    // Smooth Gaussian-like falloff outside the window box; suppressed cleanly at the edge.
-    float sigma = max(u_spread * 0.45, 1.0);
-    float falloff = exp(-(max(dist, 0.0) * max(dist, 0.0)) / (2.0 * sigma * sigma));
-    // Fade smoothly to zero before reaching the outer quad boundary to prevent hard clipping.
-    float edge_fade = 1.0 - smoothstep(u_spread * 0.72, u_spread, max(dist, 0.0));
-    float a = u_color.a * falloff * edge_fade * u_opacity * alpha;
+    // Signed distance to the exact un-shifted application window edge.
+    float d_win = rounded_box_sdf(p, half_rect, r);
+    // Keep full coverage across the window's 0.75px AA rim, cleanly zero deeper inside.
+    float outside_mask = smoothstep(-2.0, -0.5, d_win);
+    if (outside_mask <= 0.001) {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    float d_edge = max(d_win, 0.0);
+    // Gentle overhead directional weight so all 4 edges stay grounded while bottom reads slightly deeper.
+    float vert_t = clamp(p.y / max(half_rect.y, 1.0), -1.0, 1.0) * 0.5 + 0.5;
+    float dir_contact = mix(0.72, 1.14, vert_t);
+
+    // Layer 1: crisp darker edge / contact shadow hugging the window contour.
+    float rim = exp(-d_edge / 1.50);
+    float contact = exp(-d_edge / 4.20);
+    float quad_guard = 1.0 - smoothstep(u_spread * 0.72, u_spread, d_edge);
+    float tight_layer = (0.54 * rim + 0.46 * contact) * dir_contact * quad_guard;
+
+    // Layer 2: subtle ambient outer fade (inset slightly so no flat dark band forms under the bottom).
+    float inset = min(abs(u_offset_y) * 0.65, min(half_rect.x, half_rect.y) * 0.25);
+    vec2 amb_half = max(half_rect - vec2(inset, inset * 0.90), vec2(1.0));
+    float amb_r = max(r - inset * 0.5, 0.0);
+    float d_amb = max(rounded_box_sdf(p - vec2(0.0, u_offset_y), amb_half, amb_r), 0.0);
+
+    float sigma = max(u_spread * 0.38, 2.0);
+    float t_amb = d_amb / sigma;
+    float amb_falloff = exp(-t_amb * 1.08 - 0.30 * t_amb * t_amb);
+    float amb_fade = 1.0 - smoothstep(u_spread * 0.68, u_spread, d_amb);
+    float ambient_layer = 0.44 * amb_falloff * amb_fade;
+
+    // Physically natural alpha-over combination of contact + ambient shadow.
+    float a_contact = clamp(u_color.a * tight_layer, 0.0, 0.44);
+    float a_ambient = clamp(u_color.a * ambient_layer, 0.0, 0.20);
+    float a = (1.0 - (1.0 - a_contact) * (1.0 - a_ambient)) * outside_mask * u_opacity * alpha;
 
     gl_FragColor = vec4(u_color.rgb * a, a);
 }
@@ -103,66 +141,6 @@ void main() {
     float mix_factor = clamp(glow * 0.65 + glow2, 0.0, 1.0);
     vec3 rgb = mix(u_primary.rgb, u_accent.rgb, mix_factor);
     gl_FragColor = vec4(rgb * alpha, alpha);
-}
-"#;
-
-/// Subtle frosted-glass translucent backdrop shader rendered behind floating windows
-/// when GPU blur/translucency is enabled (analytical 9-tap ambient diffusion + glass highlight).
-pub const FROSTED_GLASS_FRAGMENT_SHADER: &str = r#"
-precision mediump float;
-
-varying vec2 v_coords;
-uniform vec2 size;
-uniform float alpha;
-
-uniform vec2 u_output_size;
-uniform vec2 u_window_origin;
-uniform float u_corner_radius;
-uniform float u_blur_strength;
-uniform float u_opacity;
-uniform vec4 u_primary;
-uniform vec4 u_accent;
-
-float rounded_box_sdf(vec2 p, vec2 half_size, float radius) {
-    vec2 q = abs(p) - half_size + vec2(radius);
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
-}
-
-vec3 sample_ambient(vec2 uv, float aspect) {
-    vec2 d1 = (uv - vec2(0.32, 0.28)) * vec2(aspect, 1.0);
-    float g1 = exp(-dot(d1, d1) * 1.45);
-    vec2 d2 = (uv - vec2(0.78, 0.76)) * vec2(aspect, 1.0);
-    float g2 = exp(-dot(d2, d2) * 1.8) * 0.45;
-    return mix(u_primary.rgb, u_accent.rgb, clamp(g1 * 0.65 + g2, 0.0, 1.0));
-}
-
-void main() {
-    vec2 pos = v_coords * size;
-    vec2 half_size = size * 0.5;
-    float r = min(u_corner_radius, min(half_size.x, half_size.y));
-    float dist = rounded_box_sdf(pos - half_size, half_size, r);
-    float mask = 1.0 - smoothstep(-0.75, 0.75, dist);
-
-    vec2 out_sz = max(u_output_size, vec2(1.0));
-    float aspect = out_sz.x / out_sz.y;
-    vec2 global_uv = (u_window_origin + pos) / out_sz;
-    vec2 step_uv = (vec2(14.0) * clamp(u_blur_strength, 0.2, 2.0)) / out_sz;
-
-    // 9-tap radial Gaussian diffusion over the ambient desktop field
-    vec3 blurred = sample_ambient(global_uv, aspect) * 0.28;
-    blurred += sample_ambient(global_uv + vec2( step_uv.x, 0.0), aspect) * 0.11;
-    blurred += sample_ambient(global_uv + vec2(-step_uv.x, 0.0), aspect) * 0.11;
-    blurred += sample_ambient(global_uv + vec2(0.0,  step_uv.y), aspect) * 0.11;
-    blurred += sample_ambient(global_uv + vec2(0.0, -step_uv.y), aspect) * 0.11;
-    blurred += sample_ambient(global_uv + vec2( step_uv.x,  step_uv.y) * 0.7, aspect) * 0.07;
-    blurred += sample_ambient(global_uv + vec2(-step_uv.x,  step_uv.y) * 0.7, aspect) * 0.07;
-    blurred += sample_ambient(global_uv + vec2( step_uv.x, -step_uv.y) * 0.7, aspect) * 0.07;
-    blurred += sample_ambient(global_uv + vec2(-step_uv.x, -step_uv.y) * 0.7, aspect) * 0.07;
-
-    // Subtle frosted sheen
-    vec3 glass = mix(blurred, vec3(0.14, 0.20, 0.30), 0.16);
-    float a = mask * 0.78 * u_opacity * alpha;
-    gl_FragColor = vec4(glass * a, a);
 }
 "#;
 
@@ -703,7 +681,6 @@ pub struct NeonShaders {
     pub shadow: GlesPixelProgram,
     pub border: GlesPixelProgram,
     pub backdrop: GlesPixelProgram,
-    pub frosted_glass: GlesPixelProgram,
     pub titlebar: GlesPixelProgram,
     pub rounded_rect: GlesPixelProgram,
     pub rounded_window: GlesTexProgram,
@@ -720,6 +697,7 @@ impl NeonShaders {
                 UniformName::new("u_rect_size", UniformType::_2f),
                 UniformName::new("u_corner_radius", UniformType::_1f),
                 UniformName::new("u_spread", UniformType::_1f),
+                UniformName::new("u_offset_y", UniformType::_1f),
                 UniformName::new("u_color", UniformType::_4f),
                 UniformName::new("u_opacity", UniformType::_1f),
             ],
@@ -738,19 +716,6 @@ impl NeonShaders {
         let backdrop = renderer.compile_custom_pixel_shader(
             BACKDROP_FRAGMENT_SHADER,
             &[
-                UniformName::new("u_primary", UniformType::_4f),
-                UniformName::new("u_accent", UniformType::_4f),
-            ],
-        )?;
-
-        let frosted_glass = renderer.compile_custom_pixel_shader(
-            FROSTED_GLASS_FRAGMENT_SHADER,
-            &[
-                UniformName::new("u_output_size", UniformType::_2f),
-                UniformName::new("u_window_origin", UniformType::_2f),
-                UniformName::new("u_corner_radius", UniformType::_1f),
-                UniformName::new("u_blur_strength", UniformType::_1f),
-                UniformName::new("u_opacity", UniformType::_1f),
                 UniformName::new("u_primary", UniformType::_4f),
                 UniformName::new("u_accent", UniformType::_4f),
             ],
@@ -819,7 +784,6 @@ impl NeonShaders {
             shadow,
             border,
             backdrop,
-            frosted_glass,
             titlebar,
             rounded_rect,
             rounded_window,

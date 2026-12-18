@@ -48,7 +48,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Device as ControlDevice, connector, crtc},
-        input::{DeviceCapability, Libinput},
+        input::{Device as LibinputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::Display,
@@ -424,30 +424,59 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
         );
     }
 
-    // 5. Initialize libinput bound to the libseat session.
+    // 5. Initialize libinput bound to the libseat session & track keyboard LEDs.
+    let keyboard_devices: Rc<RefCell<Vec<LibinputDevice>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let kbds_for_hook = Rc::clone(&keyboard_devices);
+        state.led_sync_hook = Some(Box::new(move |led_state| {
+            sync_libinput_keyboard_leds(&mut kbds_for_hook.borrow_mut(), led_state);
+        }));
+    }
+
     let mut libinput_ctx =
         Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
     libinput_ctx
         .udev_assign_seat(&seat_name)
         .map_err(|()| anyhow::anyhow!("Failed to assign libinput seat '{seat_name}'"))?;
+    // `udev_assign_seat()` populates libinput's internal event queue synchronously without
+    // leaving unread bytes on its epoll fd; drain those initial `DeviceAdded` events right away
+    // so keyboards, touchpads, mice, and hardware LEDs attach immediately at session boot rather
+    // than waiting until the next kernel udev/input event arrives.
+    if let Err(err) = libinput_ctx.dispatch() {
+        warn!(?err, "Initial libinput dispatch failed");
+    } else {
+        use smithay::reexports::input::event::{DeviceEvent as LibinputDeviceEvent, EventTrait};
+        for raw_ev in &mut libinput_ctx {
+            if let smithay::reexports::input::Event::Device(LibinputDeviceEvent::Added(added)) =
+                raw_ev
+            {
+                let mut device = added.device();
+                attach_libinput_device(&mut device, &state, &keyboard_devices);
+                process_input_event::<LibinputInputBackend>(
+                    &mut state,
+                    InputEvent::DeviceAdded { device },
+                );
+            }
+        }
+    }
     let libinput_for_session = libinput_ctx.clone();
     let libinput_backend = LibinputInputBackend::new(libinput_ctx);
 
+    let kbds_for_events = Rc::clone(&keyboard_devices);
     event_loop
         .handle()
         .insert_source(libinput_backend, move |mut event, _, state| {
-            if let InputEvent::DeviceAdded { ref mut device } = event {
-                let is_kbd = device.has_capability(DeviceCapability::Keyboard);
-                let is_ptr = device.has_capability(DeviceCapability::Pointer);
-                let is_touch = device.has_capability(DeviceCapability::Touch);
-                crate::input::apply_libinput_device_config(device, &state.config.input);
-                info!(
-                    device = %device.name(),
-                    keyboard = is_kbd,
-                    pointer = is_ptr,
-                    touch = is_touch,
-                    "Attached libinput device"
-                );
+            match &mut event {
+                InputEvent::DeviceAdded { device } => {
+                    attach_libinput_device(device, state, &kbds_for_events);
+                }
+                InputEvent::DeviceRemoved { device } => {
+                    let sysname = device.sysname().to_string();
+                    kbds_for_events
+                        .borrow_mut()
+                        .retain(|existing| existing.sysname() != sysname);
+                }
+                _ => {}
             }
             let should_flush = !matches!(
                 event,
@@ -464,9 +493,10 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
     {
         let rt_for_session = Rc::clone(&runtime);
         let mut libinput_ctrl = libinput_for_session;
+        let kbds_for_session = Rc::clone(&keyboard_devices);
         event_loop
             .handle()
-            .insert_source(session_notifier, move |event, _, _state| match event {
+            .insert_source(session_notifier, move |event, _, state| match event {
                 SessionEvent::PauseSession => {
                     info!("VT switched away — pausing DRM and libinput");
                     libinput_ctrl.suspend();
@@ -480,6 +510,12 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
                     if let Err(()) = libinput_ctrl.resume() {
                         warn!("Failed to resume libinput context");
                     }
+                    let cur_leds = state
+                        .seat
+                        .get_keyboard()
+                        .map(|k| k.led_state())
+                        .unwrap_or_default();
+                    sync_libinput_keyboard_leds(&mut kbds_for_session.borrow_mut(), cur_leds);
                     let mut rt = rt_for_session.borrow_mut();
                     if let Err(err) = rt.manager.activate(false) {
                         warn!(?err, "Failed to reactivate DRM device");
@@ -683,6 +719,50 @@ pub fn run_drm(config: DrmConfig) -> Result<()> {
 
     info!("NEON DE bare-metal DRM/KMS compositor shut down cleanly");
     Ok(())
+}
+
+fn attach_libinput_device(
+    device: &mut LibinputDevice,
+    state: &NeonState,
+    keyboard_devices: &Rc<RefCell<Vec<LibinputDevice>>>,
+) {
+    let is_kbd = device.has_capability(DeviceCapability::Keyboard);
+    let is_ptr = device.has_capability(DeviceCapability::Pointer);
+    let is_touch = device.has_capability(DeviceCapability::Touch);
+    crate::input::apply_libinput_device_config(device, &state.config.input);
+    if is_kbd {
+        let cur_leds = state
+            .seat
+            .get_keyboard()
+            .map(|k| k.led_state())
+            .unwrap_or_default();
+        let mut dev = device.clone();
+        dev.led_update(cur_leds.into());
+        let mut list = keyboard_devices.borrow_mut();
+        if !list
+            .iter()
+            .any(|existing| existing.sysname() == dev.sysname())
+        {
+            list.push(dev);
+        }
+    }
+    info!(
+        device = %device.name(),
+        keyboard = is_kbd,
+        pointer = is_ptr,
+        touch = is_touch,
+        "Attached libinput device"
+    );
+}
+
+fn sync_libinput_keyboard_leds(
+    devices: &mut [LibinputDevice],
+    led_state: smithay::input::keyboard::LedState,
+) {
+    let leds: smithay::reexports::input::Led = led_state.into();
+    for dev in devices.iter_mut() {
+        dev.led_update(leds);
+    }
 }
 
 fn spawn_sibling_binary(state: &NeonState, binary_name: &str) {

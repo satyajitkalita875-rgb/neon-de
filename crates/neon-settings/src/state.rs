@@ -159,10 +159,13 @@ impl SettingsController {
     pub fn persist_and_sync(&self, req: Option<IpcRequest>, note: &str) {
         let cfg = self.config.borrow().clone();
         apply_window_ui_style_class(&self.window, &cfg.appearance.ui_style);
-        self.theme.update(
+        self.theme.update_with_font(
             cfg.appearance.theme,
             &cfg.appearance.accent_color,
             &cfg.appearance.ui_style,
+            &cfg.appearance.font_family,
+            cfg.appearance.font_size,
+            cfg.appearance.font_scale,
         );
 
         let _ = self.worker_tx.send(WorkerMsg::PersistAndSync {
@@ -201,8 +204,14 @@ impl SettingsController {
         if let Some(style) = changed {
             let cfg = self.config.borrow().clone();
             apply_window_ui_style_class(&self.window, style);
-            self.theme
-                .update(cfg.appearance.theme, &cfg.appearance.accent_color, style);
+            self.theme.update_with_font(
+                cfg.appearance.theme,
+                &cfg.appearance.accent_color,
+                style,
+                &cfg.appearance.font_family,
+                cfg.appearance.font_size,
+                cfg.appearance.font_scale,
+            );
             self.notify_ui_style_changed(style);
         }
     }
@@ -267,10 +276,13 @@ impl SettingsController {
     pub fn push_full_config_live(&self) {
         let cfg = self.config.borrow().clone();
         apply_window_ui_style_class(&self.window, &cfg.appearance.ui_style);
-        self.theme.update(
+        self.theme.update_with_font(
             cfg.appearance.theme,
             &cfg.appearance.accent_color,
             &cfg.appearance.ui_style,
+            &cfg.appearance.font_family,
+            cfg.appearance.font_size,
+            cfg.appearance.font_scale,
         );
         let reqs = vec![
             build_effects_request(&cfg),
@@ -315,7 +327,17 @@ impl SettingsController {
         }
         self.persist_silent();
         self.push_full_config_live();
-        let layout = self.config.borrow().windows.button_layout;
+        let (layout, font_spec, font_scale) = {
+            let cfg = self.config.borrow();
+            (
+                cfg.windows.button_layout,
+                format!("{} {}", cfg.appearance.font_family, cfg.appearance.font_size),
+                cfg.appearance.font_scale,
+            )
+        };
+        if matches!(category_id, "appearance" | "all") {
+            apply_toolkit_appearance(None, None, Some(&font_spec), Some(font_scale));
+        }
         apply_window_button_layout(layout);
         self.notify_button_layout_changed(layout);
         self.rebuild_page(category_id);
@@ -441,6 +463,9 @@ pub fn build_appearance_request(cfg: &NeonConfig) -> IpcRequest {
         icon_theme: Some(cfg.appearance.icon_theme.clone()),
         cursor_theme: Some(cfg.appearance.cursor_theme.clone()),
         cursor_size: Some(cfg.appearance.cursor_size),
+        font_family: Some(cfg.appearance.font_family.clone()),
+        font_size: Some(cfg.appearance.font_size),
+        font_scale: Some(cfg.appearance.font_scale),
     })
 }
 
@@ -489,9 +514,6 @@ pub fn apply_toolkit_appearance(
     if let Some(s) = gtk4::Settings::default() {
         if let Some(icon) = icon_theme {
             s.set_gtk_icon_theme_name(Some(icon));
-            if let Some(display) = gtk4::gdk::Display::default() {
-                gtk4::IconTheme::for_display(&display).set_theme_name(Some(icon));
-            }
         }
         if let Some(font) = font_name {
             s.set_gtk_font_name(Some(font));
@@ -510,21 +532,23 @@ pub fn apply_toolkit_appearance(
             neon_system::portals::sync_system_icon_theme(&v);
         }
         if let Some(v) = font_t {
-            let _ = Command::new("gsettings")
-                .args(["set", "org.gnome.desktop.interface", "font-name", &v])
-                .status();
-        }
-        if let Some(scale) = text_scale {
-            let _ = Command::new("gsettings")
-                .args([
-                    "set",
-                    "org.gnome.desktop.interface",
-                    "text-scaling-factor",
-                    &format!("{scale:.2}"),
-                ])
-                .status();
+            let (fam, sz) = parse_font_spec(&v);
+            neon_system::portals::sync_system_font(fam, sz, text_scale.unwrap_or(1.0));
+        } else if let Some(scale) = text_scale {
+            neon_system::portals::sync_system_text_scale(scale);
         }
     });
+}
+
+fn parse_font_spec(spec: &str) -> (&str, u8) {
+    let trimmed = spec.trim();
+    if let Some((fam, sz_str)) = trimmed.rsplit_once(' ')
+        && let Ok(sz) = sz_str.trim().parse::<u8>()
+        && !fam.trim().is_empty()
+    {
+        return (fam.trim(), sz.clamp(8, 24));
+    }
+    (if trimmed.is_empty() { "Inter" } else { trimmed }, 11)
 }
 
 /// Synchronizes window titlebar button layout (macOS left traffic lights vs right controls)
@@ -640,6 +664,7 @@ mod tests {
             appearance,
             window_behavior: neon_ipc::WindowBehaviorInfo::default(),
             power: neon_ipc::PowerInfo::default(),
+            keyboard_locks: neon_ipc::KeyboardLockInfo::default(),
             xwayland_display: None,
         }
     }

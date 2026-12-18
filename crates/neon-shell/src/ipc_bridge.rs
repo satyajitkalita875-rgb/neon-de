@@ -9,7 +9,7 @@ use std::{
 
 use neon_ipc::{
     ContextMenuTarget, DesktopSnapshot, EventTopic, IpcClient, IpcEvent, IpcPayload, IpcRequest,
-    IpcResult, IpcServerMessage, default_socket_path,
+    IpcResult, IpcServerMessage, KeyboardLockInfo, default_socket_path,
 };
 use tracing::{debug, info, warn};
 
@@ -26,6 +26,7 @@ pub enum ShellIpcUpdate {
     SpotlightToggleRequested,
     QuickLookToggleRequested,
     DragStateChanged(bool),
+    KeyboardLockChanged(KeyboardLockInfo),
     ContextMenuRequested {
         x: i32,
         y: i32,
@@ -195,6 +196,24 @@ pub fn start_ipc_bridge(socket_path: PathBuf) -> (IpcCommandSender, Receiver<She
                                             return;
                                         }
                                     }
+                                    IpcEvent::KeyboardLockChanged {
+                                        caps_lock,
+                                        num_lock,
+                                        scroll_lock,
+                                    } => {
+                                        if update_tx
+                                            .send(ShellIpcUpdate::KeyboardLockChanged(
+                                                KeyboardLockInfo {
+                                                    caps_lock,
+                                                    num_lock,
+                                                    scroll_lock,
+                                                },
+                                            ))
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
                                     IpcEvent::ContextMenuRequested { x, y, target } => {
                                         if update_tx
                                             .send(ShellIpcUpdate::ContextMenuRequested {
@@ -251,6 +270,9 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
         desktop_sort_by,
         desktop_auto_arrange,
         icon_theme,
+        font_family,
+        font_size,
+        font_scale,
         ..
     } = req
     else {
@@ -274,7 +296,10 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
         || show_desktop_icons.is_some()
         || desktop_sort_by.is_some()
         || desktop_auto_arrange.is_some()
-        || icon_theme.is_some();
+        || icon_theme.is_some()
+        || font_family.is_some()
+        || font_size.is_some()
+        || font_scale.is_some();
     if !has_new_field {
         return;
     }
@@ -354,6 +379,19 @@ fn persist_legacy_appearance_update(req: &IpcRequest) {
     {
         cfg.appearance.icon_theme = it.trim().to_string();
     }
+    if let Some(ff) = font_family
+        && !ff.trim().is_empty()
+    {
+        cfg.appearance.font_family = ff.trim().to_string();
+    }
+    if let Some(fs) = font_size {
+        cfg.appearance.font_size = (*fs).clamp(8, 24);
+    }
+    if let Some(sc) = font_scale
+        && sc.is_finite()
+    {
+        cfg.appearance.font_scale = sc.clamp(0.75, 2.0);
+    }
     let _ = neon_config::save_atomic(&cfg_path, &cfg);
 }
 
@@ -399,6 +437,11 @@ pub fn overlay_legacy_appearance(
     }
     if appearance.protocol_rev < 12 {
         appearance.ui_style = neon_config::normalize_ui_style(&cfg.appearance.ui_style).into();
+    }
+    if appearance.protocol_rev < 13 {
+        appearance.font_family = Some(cfg.appearance.font_family.clone());
+        appearance.font_size = Some(cfg.appearance.font_size.clamp(8, 24));
+        appearance.font_scale = Some(cfg.appearance.font_scale.clamp(0.75, 2.0));
     }
 }
 

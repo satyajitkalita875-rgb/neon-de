@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/smithay"]
 members = [
     "crates/neon-workspaces",
     "crates/neon-window-manager",
@@ -62,3 +63,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 bitflags = "2"
+
+[patch.crates-io]
+smithay = { path = "vendor/smithay" }

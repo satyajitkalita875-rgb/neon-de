@@ -34,7 +34,7 @@ use gtk4::{
     glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use neon_ipc::{DesktopSnapshot, GlassShapeRect, IpcRequest, WindowInfo};
+use neon_ipc::{DesktopSnapshot, GlassShapeRect, IpcRequest, KeyboardLockInfo, WindowInfo};
 use neon_system::{
     SystemAction, SystemActionSender, SystemSnapshot,
     clipboard::{
@@ -61,16 +61,16 @@ use crate::{
         save_persisted_shelf_items,
     },
     island_visuals::{
-        IslandAuraKind, LiquidGlassPaint, NeonPalette, NotchAppearance, Rgb, Spring1D,
-        UiVectorIcon, draw_apple_battery_glyph, draw_apple_fallback_art, draw_apple_silent_pill,
-        draw_audio_waveform, draw_battery_ring, draw_cpu_bars, draw_dock_pill_backdrop,
-        draw_dock_pill_liquid_glass, draw_eq_response_graph, draw_hud_bar, draw_media_progress_bar,
-        draw_module_badge_tile, draw_module_vector_icon, draw_network_sparkline,
-        draw_notch_backdrop, draw_notch_liquid_glass, draw_round_circle_button,
-        draw_round_pin_button, draw_round_pin_button_glass, draw_sf_airplay_icon,
-        draw_sf_play_pause_icon, draw_sf_skip_icon, draw_timer_ring, draw_timer_ruler,
-        draw_ui_vector_icon, eq_band_color, eq_node_center, eq_plot_bounds, eq_x_to_freq,
-        eq_y_to_db, eq_y_to_q, extract_neon_palette_from_texture,
+        IslandAuraKind, KeyLockKind, LiquidGlassPaint, NeonPalette, NotchAppearance, Rgb, Spring1D,
+        UiVectorIcon, draw_apple_battery_glyph, draw_apple_fallback_art, draw_apple_key_lock_pill,
+        draw_apple_silent_pill, draw_audio_waveform, draw_battery_ring, draw_cpu_bars,
+        draw_dock_pill_backdrop, draw_dock_pill_liquid_glass, draw_eq_response_graph, draw_hud_bar,
+        draw_media_progress_bar, draw_module_badge_tile, draw_module_vector_icon,
+        draw_network_sparkline, draw_notch_backdrop, draw_notch_liquid_glass,
+        draw_round_circle_button, draw_round_pin_button, draw_round_pin_button_glass,
+        draw_sf_airplay_icon, draw_sf_play_pause_icon, draw_sf_skip_icon, draw_timer_ring,
+        draw_timer_ruler, draw_ui_vector_icon, eq_band_color, eq_node_center, eq_plot_bounds,
+        eq_x_to_freq, eq_y_to_db, eq_y_to_q, extract_neon_palette_from_texture,
     },
     notifications::{activate_notification, build_notification_icon},
 };
@@ -141,6 +141,33 @@ enum LivePillKind {
         silent: bool,
         label: String,
     },
+    KeyLock {
+        kind: KeyLockKind,
+        enabled: bool,
+    },
+}
+
+fn diff_changed_key_lock(
+    prev: KeyboardLockInfo,
+    next: KeyboardLockInfo,
+) -> Option<(KeyLockKind, bool)> {
+    if prev.caps_lock != next.caps_lock {
+        Some((KeyLockKind::CapsLock, next.caps_lock))
+    } else if prev.num_lock != next.num_lock {
+        Some((KeyLockKind::NumLock, next.num_lock))
+    } else if prev.scroll_lock != next.scroll_lock {
+        Some((KeyLockKind::ScrollLock, next.scroll_lock))
+    } else {
+        None
+    }
+}
+
+fn key_lock_title(kind: KeyLockKind) -> &'static str {
+    match kind {
+        KeyLockKind::CapsLock => "Caps Lock",
+        KeyLockKind::NumLock => "Num Lock",
+        KeyLockKind::ScrollLock => "Scroll Lock",
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +202,7 @@ struct IslandState {
     prev_brightness: Option<u32>,
     prev_on_battery: Option<bool>,
     prev_dnd: Option<bool>,
+    prev_key_locks: Option<KeyboardLockInfo>,
     hud_popup: Option<LivePillPopup>,
     // Notifications & Recording
     recording_active: bool,
@@ -298,6 +326,7 @@ impl IslandState {
             prev_brightness: None,
             prev_on_battery: None,
             prev_dnd: None,
+            prev_key_locks: None,
             hud_popup: None,
             recording_active: false,
             recording_secs: 0,
@@ -394,6 +423,27 @@ impl IslandState {
             && !self.test_force_expand
     }
 
+    fn trigger_key_lock_popup(&mut self, next: KeyboardLockInfo) -> bool {
+        let prev = self.prev_key_locks.unwrap_or_default();
+        self.prev_key_locks = Some(next);
+        let Some((kind, enabled)) = diff_changed_key_lock(prev, next) else {
+            return false;
+        };
+        if !self.locked
+            && self.combined_mode
+            && self.island_enabled
+            && !self.pinned_open
+            && !self.hovered
+        {
+            self.hud_popup = Some(LivePillPopup {
+                kind: LivePillKind::KeyLock { kind, enabled },
+                until: Instant::now() + Duration::from_millis(1900),
+            });
+            return true;
+        }
+        false
+    }
+
     /// True only once the island has finished its out animation and settled into stealth mode.
     fn is_stealth_sensor(&self) -> bool {
         self.wants_stealth_sensor()
@@ -425,6 +475,10 @@ pub struct DynamicIsland {
     pill_silent_group: GtkBox,
     pill_silent_badge: DrawingArea,
     pill_silent_lbl: Label,
+    pill_keylock_group: GtkBox,
+    pill_keylock_badge: DrawingArea,
+    pill_keylock_title: Label,
+    pill_keylock_state: Label,
     pill_hud_group: GtkBox,
     pill_hud_icon: DrawingArea,
     pill_hud_label: Label,
@@ -722,6 +776,28 @@ impl DynamicIsland {
         pill_silent_group.append(&pill_silent_lbl);
         pill_silent_group.set_visible(false);
 
+        // 1b-2. Apple Dynamic Island Keyboard Lock Pill (Caps Lock / Num Lock / Scroll Lock)
+        let pill_keylock_group = GtkBox::new(Orientation::Horizontal, 10);
+        pill_keylock_group.set_hexpand(true);
+        pill_keylock_group.set_valign(Align::Center);
+        let pill_keylock_badge = DrawingArea::new();
+        pill_keylock_badge.set_size_request(44, 26);
+        pill_keylock_badge.set_valign(Align::Center);
+        pill_keylock_badge.set_can_target(false);
+        let pill_keylock_title = Label::new(Some("Caps Lock"));
+        pill_keylock_title.add_css_class("neon-island-hud-name");
+        pill_keylock_title.set_halign(Align::Start);
+        let keylock_spacer = GtkBox::new(Orientation::Horizontal, 0);
+        keylock_spacer.set_hexpand(true);
+        let pill_keylock_state = Label::new(Some("On"));
+        pill_keylock_state.add_css_class("neon-ios-keylock-state");
+        pill_keylock_state.set_halign(Align::End);
+        pill_keylock_group.append(&pill_keylock_badge);
+        pill_keylock_group.append(&pill_keylock_title);
+        pill_keylock_group.append(&keylock_spacer);
+        pill_keylock_group.append(&pill_keylock_state);
+        pill_keylock_group.set_visible(false);
+
         // 1c. Live Volume / Brightness Slide-Out HUD strip
         let pill_hud_group = GtkBox::new(Orientation::Horizontal, 8);
         pill_hud_group.set_hexpand(true);
@@ -835,6 +911,7 @@ impl DynamicIsland {
 
         pill_row.append(&pill_charge_group);
         pill_row.append(&pill_silent_group);
+        pill_row.append(&pill_keylock_group);
         pill_row.append(&pill_hud_group);
         pill_row.append(&pill_rec_group);
         pill_row.append(&pill_timer_group);
@@ -2084,6 +2161,10 @@ impl DynamicIsland {
             pill_silent_group,
             pill_silent_badge,
             pill_silent_lbl,
+            pill_keylock_group,
+            pill_keylock_badge,
+            pill_keylock_title,
+            pill_keylock_state,
             pill_hud_group,
             pill_hud_icon,
             pill_hud_label,
@@ -2495,6 +2576,17 @@ impl DynamicIsland {
                     _ => st.dnd || st.sys.audio.muted,
                 };
                 draw_apple_silent_pill(cr, f64::from(w), f64::from(h), silent);
+            });
+        }
+        {
+            let st_rc = Rc::clone(&island.state);
+            island.pill_keylock_badge.set_draw_func(move |_, cr, w, h| {
+                let st = st_rc.borrow();
+                let (kind, enabled) = match st.hud_popup.as_ref().map(|p| &p.kind) {
+                    Some(LivePillKind::KeyLock { kind, enabled }) => (*kind, *enabled),
+                    _ => (KeyLockKind::CapsLock, true),
+                };
+                draw_apple_key_lock_pill(cr, f64::from(w), f64::from(h), kind, enabled);
             });
         }
         {
@@ -3193,7 +3285,13 @@ impl DynamicIsland {
             shelf_open_btn.connect_clicked(move |_| {
                 if let Some(p) = di.state.borrow().shelf_selected_path.clone() {
                     let target = p.parent().unwrap_or(&p).to_path_buf();
-                    let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+                    let _ = std::process::Command::new("xdg-open")
+                        .arg(target)
+                        .env_remove("GTK_USE_PORTAL")
+                        .env_remove("GDK_DEBUG")
+                        .env_remove("ADW_DISABLE_PORTAL")
+                        .env_remove("GSK_RENDERER")
+                        .spawn();
                     di.close_pinned();
                 }
             });
@@ -4153,7 +4251,7 @@ impl DynamicIsland {
         let obscured_fullscreen = is_island_obscured_by_fullscreen(snapshot);
         let accent = Rgb::from_hex(&snapshot.appearance.accent_color);
 
-        {
+        let keylock_triggered = {
             let mut st = self.state.borrow_mut();
             st.combined_mode = combined_mode;
             st.island_enabled = snapshot.appearance.dynamic_island_enabled;
@@ -4166,11 +4264,27 @@ impl DynamicIsland {
             st.overview_open = snapshot.overview_open;
             st.clock_24h = snapshot.appearance.clock_24h;
             st.accent = accent;
+            if st.prev_key_locks.is_none() {
+                st.prev_key_locks = Some(snapshot.keyboard_locks);
+                false
+            } else {
+                st.trigger_key_lock_popup(snapshot.keyboard_locks)
+            }
+        };
+        if keylock_triggered {
+            self.pill_keylock_badge.queue_draw();
         }
         if snapshot.locked {
             self.close_pinned();
         }
         self.sync_ui();
+    }
+
+    pub fn update_keyboard_locks(&self, locks: KeyboardLockInfo) {
+        if self.state.borrow_mut().trigger_key_lock_popup(locks) {
+            self.pill_keylock_badge.queue_draw();
+            self.sync_ui();
+        }
     }
 
     pub fn update_system(&self, sys: &SystemSnapshot, unread_notifs: usize, dnd: bool) {
@@ -4446,7 +4560,16 @@ impl DynamicIsland {
                 st.test_force_cairo_glass = true;
                 st.gpu_glass_supported = false;
             }
-            let is_compact_preview = matches!(effective_mode, "compact" | "charging" | "silent");
+            let is_compact_preview = matches!(
+                effective_mode,
+                "compact"
+                    | "charging"
+                    | "silent"
+                    | "capslock"
+                    | "numlock"
+                    | "scrolllock"
+                    | "keylock-off"
+            );
             st.test_force_expand = !is_compact_preview;
             st.hovered = !is_compact_preview;
             st.active_module = match effective_mode {
@@ -4465,6 +4588,46 @@ impl DynamicIsland {
                         kind: LivePillKind::Silent {
                             silent: true,
                             label: "Silent".into(),
+                        },
+                        until: Instant::now() + Duration::from_secs(30),
+                    });
+                    NotchModule::Home
+                }
+                "capslock" => {
+                    st.hud_popup = Some(LivePillPopup {
+                        kind: LivePillKind::KeyLock {
+                            kind: KeyLockKind::CapsLock,
+                            enabled: true,
+                        },
+                        until: Instant::now() + Duration::from_secs(30),
+                    });
+                    NotchModule::Home
+                }
+                "numlock" => {
+                    st.hud_popup = Some(LivePillPopup {
+                        kind: LivePillKind::KeyLock {
+                            kind: KeyLockKind::NumLock,
+                            enabled: true,
+                        },
+                        until: Instant::now() + Duration::from_secs(30),
+                    });
+                    NotchModule::Home
+                }
+                "scrolllock" => {
+                    st.hud_popup = Some(LivePillPopup {
+                        kind: LivePillKind::KeyLock {
+                            kind: KeyLockKind::ScrollLock,
+                            enabled: true,
+                        },
+                        until: Instant::now() + Duration::from_secs(30),
+                    });
+                    NotchModule::Home
+                }
+                "keylock-off" => {
+                    st.hud_popup = Some(LivePillPopup {
+                        kind: LivePillKind::KeyLock {
+                            kind: KeyLockKind::CapsLock,
+                            enabled: false,
                         },
                         until: Instant::now() + Duration::from_secs(30),
                     });
@@ -6622,6 +6785,7 @@ impl DynamicIsland {
                     LivePillKind::Charging { .. } | LivePillKind::Silent { .. } => {
                         (336.0, 44.0, 22.0, COMPACT_EAR_R)
                     }
+                    LivePillKind::KeyLock { .. } => (304.0, 40.0, 20.0, COMPACT_EAR_R),
                     LivePillKind::Hud { .. } => (324.0, 40.0, 20.0, COMPACT_EAR_R),
                 };
             }
@@ -7234,9 +7398,10 @@ impl DynamicIsland {
         let media_active = media.available
             && (media.playing || media.title.as_deref().is_some_and(|t| !t.is_empty()));
 
-        // Compact strip priority: Charging/Silent/HUD Pill > Desktop Drag Hint > Recording > Timer > Media > Idle
+        // Compact strip priority: Charging/Silent/KeyLock/HUD Pill > Desktop Drag Hint > Recording > Timer > Media > Idle
         self.pill_charge_group.set_visible(false);
         self.pill_silent_group.set_visible(false);
+        self.pill_keylock_group.set_visible(false);
         self.pill_hud_group.set_visible(false);
         self.pill_rec_group.set_visible(false);
         self.pill_timer_group.set_visible(false);
@@ -7260,6 +7425,18 @@ impl DynamicIsland {
                     }
                     self.pill_silent_badge.queue_draw();
                     self.pill_silent_group.set_visible(true);
+                }
+                LivePillKind::KeyLock { kind, enabled } => {
+                    self.pill_keylock_title.set_text(key_lock_title(*kind));
+                    self.pill_keylock_state
+                        .set_text(if *enabled { "On" } else { "Off" });
+                    if *enabled {
+                        self.pill_keylock_state.remove_css_class("off");
+                    } else {
+                        self.pill_keylock_state.add_css_class("off");
+                    }
+                    self.pill_keylock_badge.queue_draw();
+                    self.pill_keylock_group.set_visible(true);
                 }
                 LivePillKind::Hud {
                     label,
@@ -7396,6 +7573,7 @@ impl DynamicIsland {
                 match popup.kind {
                     LivePillKind::Charging { .. } => IslandAuraKind::Charging,
                     LivePillKind::Silent { .. } => IslandAuraKind::Silent,
+                    LivePillKind::KeyLock { enabled, .. } => IslandAuraKind::KeyLock { enabled },
                     LivePillKind::Hud { .. } => IslandAuraKind::Hud,
                 }
             } else if !should_expand && timer_running {
@@ -8415,6 +8593,7 @@ mod tests {
                 ..Default::default()
             },
             power: neon_ipc::PowerInfo::default(),
+            keyboard_locks: neon_ipc::KeyboardLockInfo::default(),
             xwayland_display: None,
         }
     }
@@ -8494,6 +8673,58 @@ mod tests {
         st.obscured_fullscreen = true;
         assert!(!st.wants_stealth_sensor());
         assert!(!st.is_stealth_sensor());
+    }
+
+    #[test]
+    fn keyboard_lock_transitions_wake_dynamic_island_even_when_obscured() {
+        let mut st = IslandState::new();
+        st.combined_mode = true;
+        st.island_enabled = true;
+        st.obscured = true;
+        st.obscured_fullscreen = false;
+        st.prev_key_locks = Some(KeyboardLockInfo::default());
+        assert!(st.wants_stealth_sensor());
+
+        // Enabling Num Lock wakes the Dynamic Island live notification pill even inside an app.
+        let num_on = KeyboardLockInfo {
+            caps_lock: false,
+            num_lock: true,
+            scroll_lock: false,
+        };
+        assert!(st.trigger_key_lock_popup(num_on));
+        assert!(matches!(
+            st.hud_popup.as_ref().map(|p| &p.kind),
+            Some(LivePillKind::KeyLock {
+                kind: KeyLockKind::NumLock,
+                enabled: true
+            })
+        ));
+        assert!(!st.wants_stealth_sensor());
+
+        // Enabling Caps Lock transitions cleanly to Caps Lock notification.
+        let caps_on = KeyboardLockInfo {
+            caps_lock: true,
+            num_lock: true,
+            scroll_lock: false,
+        };
+        assert!(st.trigger_key_lock_popup(caps_on));
+        assert!(matches!(
+            st.hud_popup.as_ref().map(|p| &p.kind),
+            Some(LivePillKind::KeyLock {
+                kind: KeyLockKind::CapsLock,
+                enabled: true
+            })
+        ));
+
+        // Toggling Caps Lock back off shows "Off" notification cleanly.
+        assert!(st.trigger_key_lock_popup(num_on));
+        assert!(matches!(
+            st.hud_popup.as_ref().map(|p| &p.kind),
+            Some(LivePillKind::KeyLock {
+                kind: KeyLockKind::CapsLock,
+                enabled: false
+            })
+        ));
     }
 }
 

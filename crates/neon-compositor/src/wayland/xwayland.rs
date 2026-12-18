@@ -461,6 +461,8 @@ impl XwmHandler for NeonState {
 
         let skip_open_anim = is_splash || is_client_pos;
         let skip_focus = is_special_non_focused_popup(&surface);
+        let x11_depth = surface.depth();
+        let x11_decorated = surface.is_decorated();
         let window = Window::new_x11_window(surface);
         attach_window_id(&window, id);
         self.managed_windows.insert(id, window.clone());
@@ -499,6 +501,8 @@ impl XwmHandler for NeonState {
             wants_ssd,
             wants_fullscreen,
             wants_maximized,
+            depth = x11_depth,
+            is_decorated = x11_decorated,
             "Mapped XWayland X11 window"
         );
     }

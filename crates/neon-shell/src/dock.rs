@@ -3869,6 +3869,7 @@ mod tests {
                 ..Default::default()
             },
             power: neon_ipc::PowerInfo::default(),
+            keyboard_locks: neon_ipc::KeyboardLockInfo::default(),
             xwayland_display: None,
         };
 
@@ -4089,6 +4090,7 @@ mod tests {
             appearance: neon_ipc::AppearanceInfo::default(),
             window_behavior: neon_ipc::WindowBehaviorInfo::default(),
             power: neon_ipc::PowerInfo::default(),
+            keyboard_locks: neon_ipc::KeyboardLockInfo::default(),
             xwayland_display: None,
         };
 

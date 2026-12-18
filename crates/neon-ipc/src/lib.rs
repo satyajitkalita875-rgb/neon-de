@@ -227,7 +227,8 @@ impl Default for EffectsInfo {
 /// Monotonic capability revision for `AppearanceInfo` / compositor IPC features.
 /// `rev >= 10` guarantees native compositor input injection & exact window move/resize IPC.
 /// `rev >= 12` guarantees live `ui_style` ("macos" | "android") persistence & broadcast.
-pub const APPEARANCE_PROTOCOL_REV: u32 = 12;
+/// `rev >= 13` guarantees live `font_family`, `font_size`, and `font_scale` persistence & broadcast.
+pub const APPEARANCE_PROTOCOL_REV: u32 = 13;
 
 /// Screen-space Liquid Glass region reported by `neon-shell` for `neon-dynamic-island`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -356,6 +357,12 @@ pub struct AppearanceInfo {
     pub cursor_theme: Option<String>,
     #[serde(default)]
     pub cursor_size: Option<u32>,
+    #[serde(default)]
+    pub font_family: Option<String>,
+    #[serde(default)]
+    pub font_size: Option<u8>,
+    #[serde(default)]
+    pub font_scale: Option<f64>,
 }
 
 impl Default for AppearanceInfo {
@@ -396,6 +403,9 @@ impl Default for AppearanceInfo {
             icon_theme: Some("WhiteSur".into()),
             cursor_theme: Some("macOS".into()),
             cursor_size: Some(20),
+            font_family: Some("Inter".into()),
+            font_size: Some(11),
+            font_scale: Some(1.0),
         }
     }
 }
@@ -439,6 +449,9 @@ pub struct AppearanceUpdate {
     pub icon_theme: Option<String>,
     pub cursor_theme: Option<String>,
     pub cursor_size: Option<u32>,
+    pub font_family: Option<String>,
+    pub font_size: Option<u8>,
+    pub font_scale: Option<f64>,
 }
 
 impl From<AppearanceUpdate> for IpcRequest {
@@ -478,6 +491,9 @@ impl From<AppearanceUpdate> for IpcRequest {
             icon_theme: u.icon_theme,
             cursor_theme: u.cursor_theme,
             cursor_size: u.cursor_size,
+            font_family: u.font_family,
+            font_size: u.font_size,
+            font_scale: u.font_scale,
         }
     }
 }
@@ -563,6 +579,15 @@ impl Default for WindowBehaviorInfo {
     }
 }
 
+/// Live keyboard lock-indicator state synchronized from compositor XKB `LedState`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyboardLockInfo {
+    pub caps_lock: bool,
+    pub num_lock: bool,
+    pub scroll_lock: bool,
+}
+
 /// Complete desktop state snapshot consumed by `neon-shell` and `neon-settings`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesktopSnapshot {
@@ -577,6 +602,8 @@ pub struct DesktopSnapshot {
     pub window_behavior: WindowBehaviorInfo,
     #[serde(default)]
     pub power: PowerInfo,
+    #[serde(default)]
+    pub keyboard_locks: KeyboardLockInfo,
     #[serde(default)]
     pub xwayland_display: Option<String>,
 }
@@ -832,6 +859,12 @@ pub enum IpcRequest {
         cursor_theme: Option<String>,
         #[serde(default)]
         cursor_size: Option<u32>,
+        #[serde(default)]
+        font_family: Option<String>,
+        #[serde(default)]
+        font_size: Option<u8>,
+        #[serde(default)]
+        font_scale: Option<f64>,
     },
     UpdateWindowBehavior {
         focus_follows_mouse: Option<bool>,
@@ -959,6 +992,11 @@ pub enum IpcEvent {
     QuickLookToggleRequested,
     DragStateChanged {
         active: bool,
+    },
+    KeyboardLockChanged {
+        caps_lock: bool,
+        num_lock: bool,
+        scroll_lock: bool,
     },
     ContextMenuRequested {
         x: i32,

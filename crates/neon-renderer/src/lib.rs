@@ -48,7 +48,6 @@ use smithay::{
         session_lock::LockSurface,
         shell::{wlr_layer::Layer as WlrLayer, xdg::XdgToplevelSurfaceData},
     },
-    xwayland::xwm::WmWindowType,
 };
 use tracing::{info, warn};
 
@@ -101,6 +100,9 @@ impl Default for BlurSettings {
 
 /// Returns whether a shell layer-surface namespace should receive a GPU backdrop blur pass.
 pub fn should_blur_layer_surface(namespace: &str, android_opaque_chrome: bool) -> bool {
+    if matches!(namespace, "neon-quick-settings" | "neon-notification-center") {
+        return false;
+    }
     if !android_opaque_chrome {
         return true;
     }
@@ -108,8 +110,6 @@ pub fn should_blur_layer_surface(namespace: &str, android_opaque_chrome: bool) -
         namespace,
         "neon-panel"
             | "neon-dock"
-            | "neon-quick-settings"
-            | "neon-notification-center"
             | "neon-overview"
             | "neon-spotlight"
     )
@@ -236,17 +236,6 @@ struct CachedBackdrop {
 }
 
 #[derive(Debug, Clone)]
-struct CachedGlass {
-    element: PixelShaderElement,
-    area: Rectangle<i32, Logical>,
-    output_size: [f32; 2],
-    window_origin: [f32; 2],
-    corner_radius: f32,
-    blur_strength: f32,
-    opacity: f32,
-}
-
-#[derive(Debug, Clone)]
 struct CachedTitlebar {
     element: PixelShaderElement,
     area: Rectangle<i32, Logical>,
@@ -270,7 +259,6 @@ pub struct NeonRenderer {
     damage_tracker: OutputDamageTracker,
     shadow_cache: HashMap<WindowId, CachedShadow>,
     border_cache: HashMap<WindowId, CachedBorder>,
-    glass_cache: HashMap<WindowId, CachedGlass>,
     titlebar_cache: HashMap<WindowId, CachedTitlebar>,
     rounded_radii_cache: HashMap<WindowId, (i32, i32)>,
     backdrop_cache: Option<CachedBackdrop>,
@@ -307,7 +295,7 @@ impl NeonRenderer {
         let shaders = match NeonShaders::compile(renderer) {
             Ok(compiled) => {
                 info!(
-                    "Compiled NEON DE custom GLES shaders (shadow, border, backdrop, frosted-glass, titlebar, rounded-window, backdrop-blur)"
+                    "Compiled NEON DE custom GLES shaders (shadow, border, backdrop, titlebar, rounded-window, backdrop-blur)"
                 );
                 Some(compiled)
             }
@@ -325,7 +313,6 @@ impl NeonRenderer {
             damage_tracker: OutputDamageTracker::from_output(output),
             shadow_cache: HashMap::new(),
             border_cache: HashMap::new(),
-            glass_cache: HashMap::new(),
             titlebar_cache: HashMap::new(),
             rounded_radii_cache: HashMap::new(),
             backdrop_cache: None,
@@ -1009,14 +996,6 @@ impl NeonRenderer {
             }
         }
 
-        let output_logical_size = output
-            .current_mode()
-            .map(|m| {
-                let sz = m.size.to_f64().to_logical(scale_f);
-                [sz.w as f32, sz.h as f32]
-            })
-            .unwrap_or([1280.0, 800.0]);
-
         let mut inserted_lower_layers = false;
         let mut pending_window_blurs: Vec<(WindowId, usize, usize, Rectangle<i32, Logical>, f32, f32)> =
             Vec::new();
@@ -1082,33 +1061,11 @@ impl NeonRenderer {
                 } => {
                     seen_windows.insert(*window_id);
 
-                    let mut skip_glass_backdrop = *fullscreen;
                     let mut use_real_window_blur = false;
                     let mut visible_eff_rect = eff_rect;
                     if let Some(window) = resolve_window(*window_id) {
                         if let WindowSurface::Wayland(s) = window.underlying_surface() {
                             use_real_window_blur = is_vibrant_window_surface(s.wl_surface());
-                        }
-                        if let Some(x11) = window.x11_surface()
-                            && (x11.is_decorated()
-                                || x11.is_popup()
-                                || matches!(
-                                    x11.window_type(),
-                                    Some(
-                                        WmWindowType::Splash
-                                            | WmWindowType::Notification
-                                            | WmWindowType::Tooltip
-                                            | WmWindowType::PopupMenu
-                                            | WmWindowType::DropdownMenu
-                                            | WmWindowType::Menu
-                                            | WmWindowType::Toolbar
-                                    )
-                                ))
-                        {
-                            // Frameless / CSD / splash X11 windows (such as DaVinci Resolve)
-                            // manage their own chrome and transparency; avoid drawing a rectangular
-                            // frosted-glass box behind them.
-                            skip_glass_backdrop = true;
                         }
                         let win_geo = window.geometry();
                         let (sx, sy) = node.scale;
@@ -1324,24 +1281,6 @@ impl NeonRenderer {
                     };
 
                     let blur_insert_idx = elements.len();
-                    if blur.enabled
-                        && !skip_glass_backdrop
-                        && !use_real_window_blur
-                        && frame_rect.size.w > 0
-                        && frame_rect.size.h > 0
-                        && let Some(elem) = self.get_or_update_glass(
-                            *window_id,
-                            frame_rect,
-                            output_logical_size,
-                            BlurSettings {
-                                corner_radius: node.corner_radius,
-                                ..blur
-                            },
-                            node.opacity,
-                        )
-                    {
-                        elements.push(NeonRenderElement::from(elem));
-                    }
 
                     if let Some(border) = node.border
                         && frame_rect.size.w > 0
@@ -1362,8 +1301,8 @@ impl NeonRenderer {
                     }
 
                     if use_real_window_blur
+                        && !*fullscreen
                         && blur.enabled
-                        && !skip_glass_backdrop
                         && active_blur_strength > 0.01
                         && ws_slide.is_none()
                         && frame_rect.size.w > 0
@@ -1529,7 +1468,6 @@ impl NeonRenderer {
         // Prune cached shader elements for windows that are no longer visible or were closed.
         self.shadow_cache.retain(|id, _| seen_windows.contains(id));
         self.border_cache.retain(|id, _| seen_windows.contains(id));
-        self.glass_cache.retain(|id, _| seen_windows.contains(id));
         self.titlebar_cache.retain(|id, _| seen_windows.contains(id));
         self.rounded_radii_cache
             .retain(|id, _| seen_windows.contains(id));
@@ -2198,75 +2136,6 @@ impl NeonRenderer {
         Some(element)
     }
 
-    fn get_or_update_glass(
-        &mut self,
-        id: WindowId,
-        window_rect: Rectangle<i32, Logical>,
-        output_size: [f32; 2],
-        blur: BlurSettings,
-        opacity: f32,
-    ) -> Option<PixelShaderElement> {
-        let program = self.shaders.as_ref()?.frosted_glass.clone();
-        let window_origin = [window_rect.loc.x as f32, window_rect.loc.y as f32];
-        let primary = [0.047_f32, 0.059, 0.090, 1.0];
-        let accent = [0.090_f32, 0.145, 0.245, 1.0];
-
-        let make_uniforms = || {
-            vec![
-                Uniform::new("u_output_size", output_size),
-                Uniform::new("u_window_origin", window_origin),
-                Uniform::new("u_corner_radius", blur.corner_radius),
-                Uniform::new("u_blur_strength", blur.strength),
-                Uniform::new("u_opacity", opacity),
-                Uniform::new("u_primary", primary),
-                Uniform::new("u_accent", accent),
-            ]
-        };
-
-        if let Some(cached) = self.glass_cache.get_mut(&id) {
-            if cached.area != window_rect {
-                cached.element.resize(window_rect, None);
-                cached.area = window_rect;
-            }
-            if cached.output_size != output_size
-                || cached.window_origin != window_origin
-                || (cached.corner_radius - blur.corner_radius).abs() > 1e-4
-                || (cached.blur_strength - blur.strength).abs() > 1e-4
-                || (cached.opacity - opacity).abs() > 1e-4
-            {
-                cached.element.update_uniforms(make_uniforms());
-                cached.output_size = output_size;
-                cached.window_origin = window_origin;
-                cached.corner_radius = blur.corner_radius;
-                cached.blur_strength = blur.strength;
-                cached.opacity = opacity;
-            }
-            return Some(cached.element.clone());
-        }
-
-        let element = PixelShaderElement::new(
-            program,
-            window_rect,
-            None,
-            1.0,
-            make_uniforms(),
-            Kind::Unspecified,
-        );
-        self.glass_cache.insert(
-            id,
-            CachedGlass {
-                element: element.clone(),
-                area: window_rect,
-                output_size,
-                window_origin,
-                corner_radius: blur.corner_radius,
-                blur_strength: blur.strength,
-                opacity,
-            },
-        );
-        Some(element)
-    }
-
     fn get_or_update_shadow(
         &mut self,
         id: WindowId,
@@ -2275,12 +2144,7 @@ impl NeonRenderer {
         opacity: f32,
     ) -> Option<PixelShaderElement> {
         let program = self.shaders.as_ref()?.shadow.clone();
-        let pad = style.spread.ceil() as i32;
-        let offset_y = style.offset_y.round() as i32;
-        let area = Rectangle::new(
-            (window_rect.loc.x - pad, window_rect.loc.y - pad + offset_y).into(),
-            (window_rect.size.w + pad * 2, window_rect.size.h + pad * 2).into(),
-        );
+        let area = compute_shadow_area(window_rect, style);
         let rect_size = [window_rect.size.w as f32, window_rect.size.h as f32];
 
         let make_uniforms = || {
@@ -2288,6 +2152,7 @@ impl NeonRenderer {
                 Uniform::new("u_rect_size", rect_size),
                 Uniform::new("u_corner_radius", style.corner_radius),
                 Uniform::new("u_spread", style.spread),
+                Uniform::new("u_offset_y", style.offset_y),
                 Uniform::new("u_color", style.color),
                 Uniform::new("u_opacity", opacity),
             ]
@@ -2569,9 +2434,42 @@ fn csd_border_inset_logical(
     if matches_app { 1 } else { 0 }
 }
 
+/// Computes the shadow shader quad strictly centered around `window_rect` with enough
+/// margin on all sides to contain both the edge contact layer and offset ambient fade.
+fn compute_shadow_area(
+    window_rect: Rectangle<i32, Logical>,
+    style: ShadowStyle,
+) -> Rectangle<i32, Logical> {
+    let pad = (style.spread + style.offset_y.abs()).ceil() as i32;
+    Rectangle::new(
+        (window_rect.loc.x - pad, window_rect.loc.y - pad).into(),
+        (window_rect.size.w + pad * 2, window_rect.size.h + pad * 2).into(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_area_centers_on_window_rect_with_full_spread_and_offset_margin() {
+        let win = Rectangle::new((100, 80).into(), (800, 600).into());
+        let style = ShadowStyle::for_window(1.0, 16.0);
+        let area = compute_shadow_area(win, style);
+        let expected_pad = (style.spread + style.offset_y.abs()).ceil() as i32;
+
+        assert_eq!(area.loc, Point::from((100 - expected_pad, 80 - expected_pad)));
+        assert_eq!(
+            area.size,
+            Size::from((800 + expected_pad * 2, 600 + expected_pad * 2))
+        );
+        // Center of the quad must match the exact center of the un-shifted window.
+        assert_eq!(area.loc.x * 2 + area.size.w, win.loc.x * 2 + win.size.w);
+        assert_eq!(area.loc.y * 2 + area.size.h, win.loc.y * 2 + win.size.h);
+        assert!(shaders::SHADOW_FRAGMENT_SHADER.contains("uniform float u_offset_y;"));
+        assert!(shaders::SHADOW_FRAGMENT_SHADER.contains("outside_mask"));
+        assert!(!shaders::SHADOW_FRAGMENT_SHADER.contains("0.78"));
+    }
 
     #[test]
     fn vibrant_window_app_ids_enable_real_backdrop_blur() {
@@ -2630,14 +2528,17 @@ mod tests {
 
     #[test]
     fn android_opaque_chrome_skips_chrome_blur_while_keeping_modals_and_macos() {
-        for ns in [
-            "neon-panel",
-            "neon-dock",
-            "neon-quick-settings",
-            "neon-notification-center",
-            "neon-overview",
-            "neon-spotlight",
-        ] {
+        for ns in ["neon-quick-settings", "neon-notification-center"] {
+            assert!(
+                !should_blur_layer_surface(ns, false),
+                "solid Settings-style {ns} must skip backdrop blur in macOS mode"
+            );
+            assert!(
+                !should_blur_layer_surface(ns, true),
+                "solid Settings-style {ns} must skip backdrop blur in Android mode"
+            );
+        }
+        for ns in ["neon-panel", "neon-dock", "neon-overview", "neon-spotlight"] {
             assert!(
                 should_blur_layer_surface(ns, false),
                 "macOS mode must keep blur enabled for {ns}"

@@ -1646,4 +1646,88 @@ mod tests {
             assert_eq!(digit_keysym_to_workspace_index(Keysym::from(non_ws)), None);
         }
     }
+
+    #[test]
+    fn caps_num_and_scroll_lock_trigger_hardware_led_sync_and_ipc_events() {
+        use std::{cell::RefCell, rc::Rc};
+
+        let event_loop: smithay::reexports::calloop::EventLoop<NeonState> =
+            smithay::reexports::calloop::EventLoop::try_new().unwrap();
+        let display: smithay::reexports::wayland_server::Display<NeonState> =
+            smithay::reexports::wayland_server::Display::new().unwrap();
+        let mut state = NeonState::new(
+            &display,
+            event_loop.handle(),
+            event_loop.get_signal(),
+            "neon-led-test".into(),
+        );
+        let synced_leds = Rc::new(RefCell::new(Vec::new()));
+        {
+            let log = Rc::clone(&synced_leds);
+            state.led_sync_hook = Some(Box::new(move |leds| {
+                log.borrow_mut().push(leds);
+            }));
+        }
+
+        assert_eq!(state.keyboard_locks, neon_ipc::KeyboardLockInfo::default());
+
+        // Toggle Num Lock ON (evdev 69 -> XKB 77)
+        inject_key(&mut state, 69 + 8, true);
+        inject_key(&mut state, 69 + 8, false);
+        assert!(state.keyboard_locks.num_lock);
+        assert!(!state.keyboard_locks.caps_lock);
+
+        // Toggle Caps Lock ON (evdev 58 -> XKB 66)
+        inject_key(&mut state, 58 + 8, true);
+        inject_key(&mut state, 58 + 8, false);
+        assert!(state.keyboard_locks.caps_lock);
+        assert!(state.keyboard_locks.num_lock);
+
+        // Toggle Caps Lock OFF
+        inject_key(&mut state, 58 + 8, true);
+        inject_key(&mut state, 58 + 8, false);
+        assert!(!state.keyboard_locks.caps_lock);
+        assert!(state.keyboard_locks.num_lock);
+
+        // Toggle Scroll Lock ON (XKB default us keymap doesn't assign mod3 to Scroll_Lock unless mapped,
+        // so test direct LedState updates for Scroll Lock alongside Caps/Num key toggles).
+        state.handle_led_state_changed(smithay::input::keyboard::LedState {
+            num: Some(true),
+            caps: Some(false),
+            scroll: Some(true),
+        });
+        assert!(state.keyboard_locks.scroll_lock);
+
+        assert_eq!(
+            state.pending_keyboard_lock_events,
+            vec![
+                neon_ipc::KeyboardLockInfo {
+                    caps_lock: false,
+                    num_lock: true,
+                    scroll_lock: false,
+                },
+                neon_ipc::KeyboardLockInfo {
+                    caps_lock: true,
+                    num_lock: true,
+                    scroll_lock: false,
+                },
+                neon_ipc::KeyboardLockInfo {
+                    caps_lock: false,
+                    num_lock: true,
+                    scroll_lock: false,
+                },
+                neon_ipc::KeyboardLockInfo {
+                    caps_lock: false,
+                    num_lock: true,
+                    scroll_lock: true,
+                },
+            ]
+        );
+        let leds = synced_leds.borrow();
+        assert_eq!(leds.len(), 4);
+        assert_eq!(leds[0].num, Some(true));
+        assert_eq!(leds[1].caps, Some(true));
+        assert_eq!(leds[2].caps, Some(false));
+        assert_eq!(leds[3].scroll, Some(true));
+    }
 }

@@ -292,6 +292,10 @@ pub fn open_path(path: &Path) {
     if Command::new("gio")
         .arg("open")
         .arg(path)
+        .env_remove("GTK_USE_PORTAL")
+        .env_remove("GDK_DEBUG")
+        .env_remove("ADW_DISABLE_PORTAL")
+        .env_remove("GSK_RENDERER")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -301,6 +305,10 @@ pub fn open_path(path: &Path) {
     }
     let _ = Command::new("xdg-open")
         .arg(path)
+        .env_remove("GTK_USE_PORTAL")
+        .env_remove("GDK_DEBUG")
+        .env_remove("ADW_DISABLE_PORTAL")
+        .env_remove("GSK_RENDERER")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
@@ -333,7 +341,11 @@ pub fn open_terminal_in(dir: &Path) {
             .is_ok_and(|s| s.success())
         {
             let mut cmd = Command::new(bin);
-            cmd.current_dir(&cwd);
+            cmd.current_dir(&cwd)
+                .env_remove("GTK_USE_PORTAL")
+                .env_remove("GDK_DEBUG")
+                .env_remove("ADW_DISABLE_PORTAL")
+                .env_remove("GSK_RENDERER");
             let _ = cmd.spawn();
             return;
         }

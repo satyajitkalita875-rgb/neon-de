@@ -19,7 +19,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use neon_ipc::{WindowInfo, WorkspaceInfo};
@@ -162,6 +162,7 @@ pub enum ResultKind {
 }
 
 /// Ranked Spotlight hit displayed in the left list and previewed in the right Quick Look pane.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct SpotlightResult {
     pub title: String,
@@ -232,14 +233,6 @@ impl FileIndex {
         });
     }
 
-    pub fn entry_count(&self) -> usize {
-        self.entries.read().map(|g| g.len()).unwrap_or(0)
-    }
-
-    pub fn is_indexing(&self) -> bool {
-        self.indexing.load(Ordering::Relaxed)
-    }
-
     fn search(&self, query_lower: &str, tokens: &[&str], limit: usize) -> Vec<SpotlightResult> {
         // Direct filesystem path completion when typing `/` or `~/`.
         if query_lower.starts_with('/') || query_lower.starts_with("~/") {
@@ -252,12 +245,20 @@ impl FileIndex {
 
         let mut scored: Vec<(u32, &IndexedFile)> = Vec::new();
 
+        let include_desktop_files = query_lower.contains(".desktop");
         if query_lower.is_empty() {
-            for item in guard.iter().filter(|f| f.is_recent).take(limit) {
+            for item in guard
+                .iter()
+                .filter(|f| f.is_recent && !f.name_lower.ends_with(".desktop"))
+                .take(limit)
+            {
                 scored.push((650, item));
             }
         } else {
             for item in guard.iter() {
+                if !include_desktop_files && item.name_lower.ends_with(".desktop") {
+                    continue;
+                }
                 let Some(mut score) =
                     score_multi_token(&item.name_lower, &item.rel_lower, query_lower, tokens)
                 else {
@@ -1566,150 +1567,6 @@ fn percent_encode_query(s: &str) -> String {
     out
 }
 
-/// Formats human-readable file metadata (kind, size, modified time) for Quick Look preview.
-pub fn read_file_quick_info(path: &Path) -> (String, String, String) {
-    let meta = fs::metadata(path).ok();
-    let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-    let kind = if is_dir {
-        "Folder".to_string()
-    } else {
-        match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .as_deref()
-        {
-            Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp") => "Image".to_string(),
-            Some("mp4" | "mkv" | "webm" | "mov" | "avi") => "Video".to_string(),
-            Some("mp3" | "wav" | "flac" | "ogg" | "m4a") => "Audio".to_string(),
-            Some("pdf") => "PDF Document".to_string(),
-            Some("rs") => "Rust Source".to_string(),
-            Some("c" | "h") => "C Source".to_string(),
-            Some("py") => "Python Script".to_string(),
-            Some("js" | "ts" | "tsx" | "jsx") => "TypeScript / JS".to_string(),
-            Some("toml" | "yaml" | "yml" | "json" | "ini") => "Configuration".to_string(),
-            Some("md" | "txt") => "Text Document".to_string(),
-            Some("sh" | "bash" | "zsh") => "Shell Script".to_string(),
-            Some("zip" | "tar" | "gz" | "xz" | "7z" | "rar") => "Archive".to_string(),
-            Some(ext) => format!("{} File", ext.to_uppercase()),
-            None => "File".to_string(),
-        }
-    };
-
-    let size_str = if is_dir {
-        let count = fs::read_dir(path).map(|rd| rd.take(500).count()).unwrap_or(0);
-        if count >= 500 {
-            "500+ items".to_string()
-        } else if count == 1 {
-            "1 item".to_string()
-        } else {
-            format!("{count} items")
-        }
-    } else if let Some(len) = meta.as_ref().map(|m| m.len()) {
-        format_bytes(len)
-    } else {
-        "—".to_string()
-    };
-
-    let modified_str = meta
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|n| n.as_secs())
-                .unwrap_or(d.as_secs());
-            format_relative_age(d.as_secs(), now)
-        })
-        .unwrap_or_else(|| "—".to_string());
-
-    (kind, size_str, modified_str)
-}
-
-pub fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.2} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.1} KB", b / KB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-pub fn is_previewable_image(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .as_deref(),
-        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg")
-    )
-}
-
-pub fn read_text_preview(path: &Path) -> Option<String> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase());
-    let allowed = matches!(
-        ext.as_deref(),
-        Some(
-            "rs" | "c"
-                | "h"
-                | "cpp"
-                | "hpp"
-                | "py"
-                | "js"
-                | "ts"
-                | "tsx"
-                | "jsx"
-                | "json"
-                | "toml"
-                | "yaml"
-                | "yml"
-                | "md"
-                | "txt"
-                | "sh"
-                | "css"
-                | "html"
-                | "xml"
-                | "blp"
-                | "conf"
-                | "ini"
-                | "log"
-                | "desktop"
-                | "service"
-                | "meson"
-        )
-    ) || matches!(
-        path.file_name().and_then(|n| n.to_str()),
-        Some("Makefile" | "Dockerfile" | "README" | "LICENSE" | ".gitignore")
-    );
-    if !allowed {
-        return None;
-    }
-    let meta = fs::metadata(path).ok()?;
-    if meta.len() > 256 * 1024 {
-        return None;
-    }
-    let raw = fs::read_to_string(path).ok()?;
-    let mut lines = Vec::new();
-    for line in raw.lines().take(13) {
-        let trimmed: String = line.chars().take(46).collect();
-        lines.push(trimmed);
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    Some(lines.join("\n"))
-}
-
 // ============================================================================
 // Built-in Math, Percentage, Hex/Bin, & Unit Converter
 // ============================================================================
@@ -2168,5 +2025,38 @@ mod tests {
         let p1 = score_multi_token("google chrome", "browser", "chr", &["chr"]).unwrap();
         let p2 = score_multi_token("google chrome", "browser", "gch", &["gch"]).unwrap();
         assert!(p1 > p2);
+    }
+
+    #[test]
+    fn empty_query_with_explicit_filter_returns_curated_items() {
+        let index = FileIndex {
+            entries: Arc::new(RwLock::new(vec![
+                IndexedFile {
+                    path: PathBuf::from("/home/u/Desktop/app.desktop"),
+                    name: "app.desktop".into(),
+                    name_lower: "app.desktop".into(),
+                    rel_lower: "~/desktop/app.desktop".into(),
+                    is_dir: false,
+                    is_recent: true,
+                    depth: 1,
+                },
+                IndexedFile {
+                    path: PathBuf::from("/home/u/Documents/notes.md"),
+                    name: "notes.md".into(),
+                    name_lower: "notes.md".into(),
+                    rel_lower: "~/documents/notes.md".into(),
+                    is_dir: false,
+                    is_recent: true,
+                    depth: 1,
+                },
+            ])),
+            last_indexed: Arc::new(RwLock::new(Some(Instant::now()))),
+            indexing: Arc::new(AtomicBool::new(false)),
+        };
+        let hits = index.search("notes", &["notes"], 8);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "notes.md");
+        assert!(index.search("app", &["app"], 8).is_empty());
+        assert_eq!(index.search("app.desktop", &["app.desktop"], 8).len(), 1);
     }
 }

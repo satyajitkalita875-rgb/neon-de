@@ -166,10 +166,34 @@ fn main() {
     // GTK 4.22's default Vulkan renderer uses single-sample shaders on rounded rectangles and 1px
     // borders (producing jagged dotted corners on 1x displays), whereas Cairo uses 256-level
     // analytic scanline anti-aliasing across every card, pill, border, slider, and switch.
-    // SAFETY: Invoked at the very start of `main()` before any worker threads are spawned.
-    if std::env::var_os("GSK_RENDERER").is_none() {
-        unsafe {
+    // SAFETY: Invoked at the very start of `main()` before any worker threads or GTK init.
+    // Disable GTK4/libadwaita D-Bus portal queries inside the desktop shell itself so `neon-shell`
+    // can never block on `xdg-desktop-portal` startup during login (user apps launched from the
+    // shell have these stripped so they retain normal XDG Desktop Portal integration).
+    unsafe {
+        if std::env::var_os("GSK_RENDERER").is_none() {
             std::env::set_var("GSK_RENDERER", "cairo");
+        }
+        if std::env::var_os("FREETYPE_PROPERTIES").is_none() {
+            std::env::set_var(
+                "FREETYPE_PROPERTIES",
+                neon_system::portals::NEON_FREETYPE_PROPERTIES,
+            );
+        }
+        if std::env::var_os("GTK_USE_PORTAL").is_none() {
+            std::env::set_var("GTK_USE_PORTAL", "0");
+        }
+        if std::env::var_os("ADW_DISABLE_PORTAL").is_none() {
+            std::env::set_var("ADW_DISABLE_PORTAL", "1");
+        }
+        match std::env::var("GDK_DEBUG") {
+            Ok(existing) if existing.split(',').any(|tok| tok.trim() == "no-portals") => {}
+            Ok(existing) if !existing.trim().is_empty() => {
+                std::env::set_var("GDK_DEBUG", format!("{existing},no-portals"));
+            }
+            _ => {
+                std::env::set_var("GDK_DEBUG", "no-portals");
+            }
         }
     }
 
@@ -285,7 +309,47 @@ fn main() {
     let clipboard_store_ui = Arc::clone(&clipboard_store);
 
     app.connect_activate(move |app| {
-        let mut theme_ctrl = style::ShellThemeController::init();
+        let activate_started = std::time::Instant::now();
+        let cfg_path = neon_config::default_config_path();
+        let startup_cfg = neon_config::load_or_default(&cfg_path);
+        let initial_ui_style = ui_style_override
+            .unwrap_or_else(|| neon_config::normalize_ui_style(&startup_cfg.appearance.ui_style));
+        let initial_is_android = initial_ui_style == "android";
+        let initial_is_light = matches!(startup_cfg.appearance.theme, neon_config::ThemeMode::NeonLight);
+
+        let mut startup_appearance = neon_ipc::AppearanceInfo {
+            protocol_rev: 0,
+            theme: match startup_cfg.appearance.theme {
+                neon_config::ThemeMode::NeonLight => "neon_light".into(),
+                neon_config::ThemeMode::Auto => "auto".into(),
+                neon_config::ThemeMode::NeonDark => "neon_dark".into(),
+            },
+            accent_color: startup_cfg.appearance.accent_color.clone(),
+            wallpaper: startup_cfg.appearance.wallpaper_path.clone(),
+            reduce_blur: startup_cfg.appearance.reduce_blur,
+            cursor_theme: Some(startup_cfg.appearance.cursor_theme.clone()),
+            cursor_size: Some(startup_cfg.appearance.cursor_size),
+            font_family: Some(startup_cfg.appearance.font_family.clone()),
+            font_size: Some(startup_cfg.appearance.font_size.clamp(8, 24)),
+            font_scale: Some(
+                (startup_cfg.appearance.font_scale * startup_cfg.privacy_accessibility.text_scale)
+                    .clamp(0.75, 2.0),
+            ),
+            ..Default::default()
+        };
+        ipc_bridge::overlay_legacy_appearance(&mut startup_appearance, &startup_cfg);
+        startup_appearance.ui_style = initial_ui_style.into();
+        let mut startup_effects = neon_ipc::EffectsInfo {
+            enabled: startup_cfg.effects.enabled,
+            reduced_motion: startup_cfg.effects.reduced_motion,
+            speed_scale: startup_cfg.effects.speed_scale,
+            ..Default::default()
+        };
+        ipc_bridge::overlay_legacy_effects(&mut startup_effects, 0, &startup_cfg);
+
+        // Compile & apply the real configured CSS theme ONCE up front instead of parsing dark CSS,
+        // building 14 windows, and immediately restyling the whole widget tree for light mode.
+        let mut theme_ctrl = style::ShellThemeController::init_with(&startup_appearance, &startup_effects);
 
         let initial_apps = discover_applications();
         info!(
@@ -316,27 +380,6 @@ fn main() {
             }
             let spotlight_ctrl_rx_local = spotlight_ctrl_rx.borrow_mut().take();
             let sys_rx_local = sys_rx.borrow_mut().take();
-            let cfg_path = neon_config::default_config_path();
-            let startup_cfg = neon_config::load_or_default(&cfg_path);
-            let initial_ui_style = ui_style_override.unwrap_or_else(|| {
-                neon_config::normalize_ui_style(&startup_cfg.appearance.ui_style)
-            });
-            let initial_is_android = initial_ui_style == "android";
-            {
-                let mut startup_appearance = neon_ipc::AppearanceInfo {
-                    protocol_rev: 0,
-                    theme: match startup_cfg.appearance.theme {
-                        neon_config::ThemeMode::NeonLight => "neon_light".into(),
-                        neon_config::ThemeMode::Auto => "auto".into(),
-                        neon_config::ThemeMode::NeonDark => "neon_dark".into(),
-                    },
-                    accent_color: startup_cfg.appearance.accent_color.clone(),
-                    ..Default::default()
-                };
-                ipc_bridge::overlay_legacy_appearance(&mut startup_appearance, &startup_cfg);
-                startup_appearance.ui_style = initial_ui_style.into();
-                theme_ctrl.apply_if_changed(&startup_appearance, &neon_ipc::EffectsInfo::default());
-            }
             spotlight.set_ui_style(initial_is_android);
             let mut last_ui_style_android: Option<bool> = Some(initial_is_android);
             let mut last_cfg_stamp: Option<(Option<std::time::SystemTime>, u64, u64)> = None;
@@ -466,9 +509,15 @@ fn main() {
 
         let latest_windows: Rc<RefCell<Vec<neon_ipc::WindowInfo>>> = Rc::new(RefCell::new(Vec::new()));
 
-        // Background wallpaper layer renders behind all desktop windows & panels.
-        let wallpaper_layer =
-            WallpaperLayer::build(app, context_menu.clone(), ipc_sender.clone());
+        // Background wallpaper layer renders behind all desktop windows & panels, loading the
+        // user's real configured wallpaper directly on first paint without decoding a throwaway default.
+        let wallpaper_layer = WallpaperLayer::build(
+            app,
+            context_menu.clone(),
+            ipc_sender.clone(),
+            startup_appearance.wallpaper.as_deref(),
+            initial_is_light,
+        );
         let screenshot_overlay =
             ScreenshotOverlay::build(app, ipc_sender.clone(), Arc::clone(&notif_store));
         let toast_overlay = NotificationOverlay::build(
@@ -498,6 +547,7 @@ fn main() {
             app,
             ipc_sender.clone(),
             sys_tx.clone(),
+            Arc::clone(&notif_store),
             toast_overlay.clone(),
             power_menu.clone(),
         );
@@ -1056,26 +1106,6 @@ fn main() {
         let store_for_loop = Arc::clone(&notif_store);
         let mut last_sys = neon_system::SystemSnapshot::default();
         let mut last_rec_state: Option<u64> = None;
-        let cfg_path = neon_config::default_config_path();
-        let startup_cfg = neon_config::load_or_default(&cfg_path);
-        let initial_ui_style = ui_style_override
-            .unwrap_or_else(|| neon_config::normalize_ui_style(&startup_cfg.appearance.ui_style));
-        let initial_is_android = initial_ui_style == "android";
-        {
-            let mut startup_appearance = neon_ipc::AppearanceInfo {
-                protocol_rev: 0,
-                theme: match startup_cfg.appearance.theme {
-                    neon_config::ThemeMode::NeonLight => "neon_light".into(),
-                    neon_config::ThemeMode::Auto => "auto".into(),
-                    neon_config::ThemeMode::NeonDark => "neon_dark".into(),
-                },
-                accent_color: startup_cfg.appearance.accent_color.clone(),
-                ..Default::default()
-            };
-            ipc_bridge::overlay_legacy_appearance(&mut startup_appearance, &startup_cfg);
-            startup_appearance.ui_style = initial_ui_style.into();
-            theme_ctrl.apply_if_changed(&startup_appearance, &neon_ipc::EffectsInfo::default());
-        }
         quick_settings.set_ui_style(initial_is_android);
         dock.set_ui_style(initial_is_android);
         dock_preview.set_ui_style(initial_is_android);
@@ -1090,6 +1120,11 @@ fn main() {
         dynamic_island.set_ui_style(initial_is_android);
         overview.set_ui_style(initial_is_android);
         let mut last_ui_style_android: Option<bool> = Some(initial_is_android);
+
+        info!(
+            elapsed_ms = activate_started.elapsed().as_millis() as u64,
+            "NEON DE Desktop Shell initial UI ready"
+        );
 
         if open_island_on_start.is_none() {
             let eq_startup = neon_system::eq::load_eq_profile().sanitized();
@@ -1341,6 +1376,12 @@ fn main() {
                             }
                             ShellIpcUpdate::DragStateChanged(active) => {
                                 dynamic_island.set_desktop_drag_active(active);
+                            }
+                            ShellIpcUpdate::KeyboardLockChanged(locks) => {
+                                top_panel.update_keyboard_locks(locks);
+                                if open_island_timer.is_none() {
+                                    dynamic_island.update_keyboard_locks(locks);
+                                }
                             }
                             ShellIpcUpdate::ContextMenuRequested { x, y, target } => {
                                 context_menu.handle_compositor_request(x, y, target);

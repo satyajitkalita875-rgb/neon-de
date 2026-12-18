@@ -16,15 +16,18 @@
 
 use std::{
     cell::{Cell, RefCell},
+    f64::consts::PI,
     rc::Rc,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerKey, GestureClick,
-    Label, Orientation, PasswordEntry, Revealer, RevealerTransitionType, Scale, ScrolledWindow,
-    Separator, Stack, StackTransitionType, Switch, gdk, glib, prelude::*,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea,
+    EventControllerKey, EventControllerScroll, EventControllerScrollFlags, GestureClick,
+    GestureDrag, Label, Orientation, Overlay, PasswordEntry, Revealer, RevealerTransitionType,
+    Scale, ScrolledWindow, Separator, Stack, StackTransitionType, Switch, cairo, gdk, gdk_pixbuf,
+    glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use neon_ipc::{AppearanceInfo, EffectsInfo, IpcRequest, WindowBehaviorInfo};
@@ -35,7 +38,9 @@ use neon_system::{
         BluetoothDevice, list_all_bluetooth_devices, pair_device, set_bluetooth_discovery,
         set_device_connected,
     },
+    media::MediaStatus,
     network::{WifiAccessPoint, connect_wifi, list_wifi_networks},
+    notifications::NotificationStore,
     power::{BatteryState, read_backlight_percent},
 };
 
@@ -44,11 +49,15 @@ use crate::{
     notifications::NotificationOverlay,
     panel::{format_date_short, format_time_only, launch_sibling_binary},
     power_menu::PowerMenuOverlay,
-    qs_icons::{QsCircleBadge, QsIconKind, QsVectorIcon},
+    qs_icons::{QsCircleBadge, QsIconKind, QsVectorIcon, render_supersampled_icon},
 };
 
-const QS_WIDTH: i32 = 324;
+const QS_WIDTH: i32 = 336;
 const ANDROID_QS_WIDTH: i32 = 356;
+const QS_MEDIA_CARD_WIDTH: i32 = 150;
+const QS_HERO_ROW_HEIGHT: i32 = 148;
+const QS_SLIDER_PILL_WIDTH: i32 = 70;
+const QS_CIRCLE_BTN_SIZE: i32 = 58;
 /// Scrollable body viewport height bounds for the Android Quick Settings shade (between the
 /// sticky clock/battery header and sticky Settings/Power footer) so it never collapses under
 /// `resizable(false)` and expanded inline drawers open smoothly without clipping the brightness bar.
@@ -105,6 +114,7 @@ pub struct QuickSettingsPanel {
     is_android: Rc<Cell<bool>>,
     clock_24h: Rc<Cell<bool>>,
     ipc: IpcCommandSender,
+    notif_store: Arc<NotificationStore>,
     is_open: Rc<Cell<bool>>,
     anim_gen: Rc<Cell<u64>>,
     motion_enabled: Rc<Cell<bool>>,
@@ -113,27 +123,34 @@ pub struct QuickSettingsPanel {
     on_state_listeners: StateChangeListeners,
     syncing: Rc<Cell<bool>>,
     // Header
+    header_date_lbl: Label,
+    last_header_date: Rc<RefCell<String>>,
     header_battery_box: GtkBox,
     header_battery_icon: QsVectorIcon,
     header_battery_lbl: Label,
-    header_title_lbl: Label,
     // Connectivity Row: 2×1 Split Pills with spring-flip dropdown chevrons
     wifi_pill: GtkBox,
-    wifi_icon: QsCircleBadge,
+    wifi_icon: QsVectorIcon,
     wifi_main_btn: Button,
     wifi_sub: Label,
     wifi_arrow_icon: QsVectorIcon,
     wifi_enabled_state: Rc<Cell<bool>>,
     bt_pill: GtkBox,
-    bt_icon: QsCircleBadge,
+    bt_icon: QsVectorIcon,
     bt_main_btn: Button,
     bt_sub: Label,
     bt_arrow_icon: QsVectorIcon,
     bt_powered_state: Rc<Cell<bool>>,
-    // Inline Material 3 Expressive Connectivity Dropdown Drawer (shared between macOS & Android views)
-    macos_conn_dd_slot: GtkBox,
+    // Inline/Overlay Connectivity Popup (centered origin-morph popup on macOS, inline drawer on Android)
+    main_page: GtkBox,
+    conn_popup_layer: GtkBox,
+    conn_popup_card: GtkBox,
+    macos_conn_popup_slot: GtkBox,
+    conn_dd_wrap: GtkBox,
     android_conn_dd_slot: GtkBox,
     active_conn_dd: Rc<Cell<ActiveConnDropdown>>,
+    last_popup_origin: Rc<Cell<ActiveConnDropdown>>,
+    conn_popup_gen: Rc<Cell<u64>>,
     conn_dd_revealer: Revealer,
     conn_dd_card: GtkBox,
     conn_dd_stack: Stack,
@@ -158,16 +175,25 @@ pub struct QuickSettingsPanel {
     pending_system_snapshot: Rc<RefCell<Option<SystemSnapshot>>>,
     last_vol_edit: Rc<Cell<Option<(std::time::Instant, f64)>>>,
     last_android_clock: Rc<RefCell<(String, String)>>,
-    // Unified Display, Output & Input Audio Sliders Card (macOS)
-    brightness_card: GtkBox,
-    sliders_divider: Separator,
-    brightness_pct_label: Label,
-    brightness_scale: Scale,
-    audio_card: GtkBox,
+    // Hero Bento Row: MPRIS Media Card + Vertical Pill Sliders (Brightness & Volume)
+    media_art_area: DrawingArea,
+    media_art_path: Rc<RefCell<Option<String>>>,
+    media_art_pixbuf: Rc<RefCell<Option<gdk_pixbuf::Pixbuf>>>,
+    media_title_lbl: Label,
+    media_sub_lbl: Label,
+    media_prev_btn: Button,
+    media_play_btn: Button,
+    media_play_icon: QsVectorIcon,
+    media_next_btn: Button,
+    media_bus_name: Rc<RefCell<Option<String>>>,
+    media_output_btn: Button,
+    brightness_pill: VerticalPillSlider,
+    volume_pill: VerticalPillSlider,
+    // Inline Audio & Microphone Drawer (toggled from Media card output button)
+    audio_drawer_revealer: Revealer,
+    audio_drawer_card: GtkBox,
     vol_pct_label: Label,
     volume_scale: Scale,
-    mute_btn: Button,
-    mute_icon: QsVectorIcon,
     out_dev_btn: Button,
     out_dev_lbl: Label,
     out_dev_chevron: QsVectorIcon,
@@ -189,15 +215,19 @@ pub struct QuickSettingsPanel {
     in_dev_revealer: Revealer,
     in_dev_list: GtkBox,
     last_sources_sig: Rc<RefCell<AudioDeviceSig>>,
-    // Compact Circular Quick-Toggle Tiles (macOS)
+    // 4×2 Circular Quick-Toggle Grid (8 real desktop features)
+    dark_mode_btn: Button,
+    dnd_btn: Button,
+    dnd_icon: QsVectorIcon,
     tiling_btn: Button,
     tiling_layout_btn: Button,
-    tiling_layout_icon: QsCircleBadge,
-    tiling_layout_lbl: Label,
+    tiling_layout_icon: QsVectorIcon,
+    mic_toggle_btn: Button,
+    mic_toggle_icon: QsVectorIcon,
     auto_tiling_enabled: Rc<Cell<bool>>,
     tiling_layout_name: Rc<RefCell<String>>,
-    dark_mode_btn: Button,
     is_light_theme: Rc<Cell<bool>>,
+    accent_rgb: Rc<Cell<(f64, f64, f64)>>,
     // Power Mode Rounded Pill Bar (macOS)
     pm_saver_btn: Button,
     pm_balanced_btn: Button,
@@ -259,6 +289,7 @@ impl QuickSettingsPanel {
         app: &Application,
         ipc: IpcCommandSender,
         sys_tx: SystemActionSender,
+        notif_store: Arc<NotificationStore>,
         toast_overlay: NotificationOverlay,
         power_menu: PowerMenuOverlay,
     ) -> Self {
@@ -324,17 +355,29 @@ impl QuickSettingsPanel {
         let last_bt_sig: Rc<RefCell<Option<BtListSig>>> = Rc::new(RefCell::new(None));
         let android_scroll_gen = Rc::new(Cell::new(0u64));
 
-        // Outer frosted-glass Control Center card (single unified surface — no separate pages)
+        // Outer solid Settings-style Control Center card (no blur/glass, single unified surface)
         let card = GtkBox::new(Orientation::Vertical, 0);
         card.add_css_class("neon-qs-panel-card");
         card.set_size_request(QS_WIDTH, -1);
 
-        let main_page = GtkBox::new(Orientation::Vertical, 9);
+        let accent_rgb = Rc::new(Cell::new(parse_hex_rgb_f64("#0A84FF")));
+        let main_page = GtkBox::new(Orientation::Vertical, 11);
         main_page.add_css_class("neon-qs-page");
+        main_page.add_css_class("neon-qs-main-layer");
 
-        // --- Header: Battery Pill (left) + Compact Power Button (right) ---
+        // --- Row 0: Compact Header (Short Date left + Battery pill right) ---
         let header_row = GtkBox::new(Orientation::Horizontal, 8);
+        header_row.add_css_class("neon-qs-header-row");
         header_row.set_valign(Align::Center);
+
+        let init_header_date = format_date_short();
+        let last_header_date = Rc::new(RefCell::new(init_header_date.clone()));
+        let header_date_lbl = Label::new(Some(&init_header_date));
+        header_date_lbl.add_css_class("neon-qs-header-date");
+        header_date_lbl.set_halign(Align::Start);
+
+        let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
+        header_spacer.set_hexpand(true);
 
         let header_battery_box = GtkBox::new(Orientation::Horizontal, 5);
         header_battery_box.add_css_class("neon-qs-status-pill");
@@ -344,48 +387,29 @@ impl QuickSettingsPanel {
                 pct: 100,
                 charging: false,
             },
-            21,
+            20,
             12,
         );
         let header_battery_lbl = Label::new(Some("100%"));
-        header_battery_lbl.add_css_class("neon-cc-title");
+        header_battery_lbl.add_css_class("neon-qs-status-lbl");
         header_battery_box.append(header_battery_icon.widget());
         header_battery_box.append(&header_battery_lbl);
 
-        let header_title_lbl = Label::new(Some("Control Center"));
-        header_title_lbl.add_css_class("neon-cc-title");
-        header_title_lbl.set_visible(false);
-
-        let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
-        header_spacer.set_hexpand(true);
-
-        let power_menu_btn = new_qs_button();
-        power_menu_btn.add_css_class("neon-qs-header-power-btn");
-        power_menu_btn.set_tooltip_text(Some("Power Menu"));
-        let pm_btn_inner = GtkBox::new(Orientation::Horizontal, 5);
-        pm_btn_inner.set_valign(Align::Center);
-        let pm_btn_icon = QsVectorIcon::new(QsIconKind::Power, 13);
-        let pm_btn_lbl = Label::new(Some("Power"));
-        pm_btn_lbl.add_css_class("neon-qs-header-btn-lbl");
-        pm_btn_inner.append(pm_btn_icon.widget());
-        pm_btn_inner.append(&pm_btn_lbl);
-        power_menu_btn.set_child(Some(&pm_btn_inner));
-
-        header_row.append(&header_battery_box);
-        header_row.append(&header_title_lbl);
+        header_row.append(&header_date_lbl);
         header_row.append(&header_spacer);
-        header_row.append(&power_menu_btn);
+        header_row.append(&header_battery_box);
         main_page.append(&header_row);
 
-        // --- Row 1: 2×1 Wi-Fi & Bluetooth Split Pills + Inline M3 Expressive Dropdown Drawer ---
+        // --- Row 1: 2×1 Large Split Wi-Fi & Bluetooth Pills + Inline Dropdown Drawer ---
         let conn_section = GtkBox::new(Orientation::Vertical, 0);
 
-        let conn_row = GtkBox::new(Orientation::Horizontal, 8);
+        let conn_row = GtkBox::new(Orientation::Horizontal, 10);
         conn_row.set_homogeneous(true);
         conn_row.set_hexpand(true);
 
         let (wifi_pill, wifi_icon, wifi_main_btn, wifi_sub, wifi_arrow_btn, wifi_arrow_icon) =
             build_split_connectivity_pill(QsIconKind::Wifi { strength: 100 }, "Wi-Fi", "Checking…");
+        wifi_pill.add_css_class("qs-accent-blue");
         {
             let sys_tx_w = sys_tx.clone();
             let wifi_state = Rc::clone(&wifi_enabled_state);
@@ -396,6 +420,7 @@ impl QuickSettingsPanel {
 
         let (bt_pill, bt_icon, bt_main_btn, bt_sub, bt_arrow_btn, bt_arrow_icon) =
             build_split_connectivity_pill(QsIconKind::Bluetooth, "Bluetooth", "Checking…");
+        bt_pill.add_css_class("qs-accent-blue");
         {
             let sys_tx_b = sys_tx.clone();
             let bt_state = Rc::clone(&bt_powered_state);
@@ -415,7 +440,7 @@ impl QuickSettingsPanel {
         conn_dd_revealer.set_reveal_child(false);
 
         let conn_dd_wrap = GtkBox::new(Orientation::Vertical, 0);
-        conn_dd_wrap.set_margin_top(7);
+        conn_dd_wrap.set_margin_top(8);
 
         let conn_dd_card = GtkBox::new(Orientation::Vertical, 0);
         conn_dd_card.add_css_class("neon-qs-dd-drawer");
@@ -464,13 +489,13 @@ impl QuickSettingsPanel {
         let wifi_list_wrap = GtkBox::new(Orientation::Vertical, 0);
         wifi_list_wrap.add_css_class("neon-qs-dd-list-wrap");
         let wifi_scroller = ScrolledWindow::builder()
-            .min_content_height(48)
-            .max_content_height(184)
+            .min_content_height(132)
+            .max_content_height(200)
             .propagate_natural_height(true)
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .build();
         wifi_scroller.add_css_class("neon-qs-dd-scroller");
-        let wifi_dd_list = GtkBox::new(Orientation::Vertical, 3);
+        let wifi_dd_list = GtkBox::new(Orientation::Vertical, 4);
         wifi_scroller.set_child(Some(&wifi_dd_list));
         wifi_list_wrap.append(&wifi_scroller);
         wifi_dd_body.append(&wifi_list_wrap);
@@ -490,13 +515,13 @@ impl QuickSettingsPanel {
         let bt_list_wrap = GtkBox::new(Orientation::Vertical, 0);
         bt_list_wrap.add_css_class("neon-qs-dd-list-wrap");
         let bt_scroller = ScrolledWindow::builder()
-            .min_content_height(48)
-            .max_content_height(184)
+            .min_content_height(132)
+            .max_content_height(200)
             .propagate_natural_height(true)
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .build();
         bt_scroller.add_css_class("neon-qs-dd-scroller");
-        let bt_dd_list = GtkBox::new(Orientation::Vertical, 3);
+        let bt_dd_list = GtkBox::new(Orientation::Vertical, 4);
         bt_scroller.set_child(Some(&bt_dd_list));
         bt_list_wrap.append(&bt_scroller);
         bt_dd_body.append(&bt_list_wrap);
@@ -505,120 +530,290 @@ impl QuickSettingsPanel {
         conn_dd_stack.add_named(&bt_dd_body, Some("bluetooth"));
         conn_dd_stack.set_visible_child_name("wifi");
 
+        let conn_more_settings_btn = new_qs_label_button("More settings");
+        conn_more_settings_btn.add_css_class("neon-qs-more-settings-btn");
+        conn_more_settings_btn.set_hexpand(true);
+        conn_more_settings_btn.set_margin_top(8);
+
         conn_dd_card.append(&conn_dd_stack);
-        conn_dd_wrap.append(&conn_dd_card);
+        conn_dd_card.append(&conn_more_settings_btn);
         conn_dd_revealer.set_child(Some(&conn_dd_wrap));
-        let macos_conn_dd_slot = GtkBox::new(Orientation::Vertical, 0);
-        macos_conn_dd_slot.append(&conn_dd_revealer);
-        conn_section.append(&macos_conn_dd_slot);
+
+        // Centered origin-morph popup overlay over `main_page` (matching HyperOS/OriginOS recording)
+        let conn_popup_layer = GtkBox::new(Orientation::Vertical, 0);
+        conn_popup_layer.add_css_class("neon-qs-popup-scrim");
+        conn_popup_layer.set_hexpand(true);
+        conn_popup_layer.set_vexpand(true);
+        conn_popup_layer.set_visible(false);
+
+        let conn_popup_card = GtkBox::new(Orientation::Vertical, 0);
+        conn_popup_card.add_css_class("neon-qs-popup-card");
+        conn_popup_card.set_valign(Align::Center);
+        conn_popup_card.set_halign(Align::Fill);
+        conn_popup_card.set_vexpand(true);
+        conn_popup_card.set_margin_start(4);
+        conn_popup_card.set_margin_end(4);
+
+        let macos_conn_popup_slot = GtkBox::new(Orientation::Vertical, 0);
+        macos_conn_popup_slot.append(&conn_dd_card);
+        conn_popup_card.append(&macos_conn_popup_slot);
+        conn_popup_layer.append(&conn_popup_card);
+
+        let last_popup_origin = Rc::new(Cell::new(ActiveConnDropdown::Wifi));
+        let conn_popup_gen = Rc::new(Cell::new(0u64));
+
         main_page.append(&conn_section);
 
-        // --- Row 2: Compact Display, Sound Output & Mic Input Sliders Card ---
-        let sliders_stack = GtkBox::new(Orientation::Vertical, 6);
-        sliders_stack.add_css_class("neon-qs-inner-card");
+        // --- Row 2: Hero Bento Row (Exact 50/50 split: Media Card left + Brightness & Volume Pills right) ---
+        let hero_row = GtkBox::new(Orientation::Horizontal, 10);
+        hero_row.set_homogeneous(true);
+        hero_row.set_hexpand(true);
+        hero_row.set_size_request(-1, QS_HERO_ROW_HEIGHT);
 
-        // Display Brightness
-        let brightness_card = GtkBox::new(Orientation::Vertical, 2);
-        let bright_head = GtkBox::new(Orientation::Horizontal, 6);
-        bright_head.set_valign(Align::Center);
-        let bright_title = Label::new(Some("Display"));
-        bright_title.add_css_class("neon-cc-title");
-        bright_title.set_hexpand(true);
-        bright_title.set_halign(Align::Start);
+        let media_card = GtkBox::new(Orientation::Vertical, 6);
+        media_card.add_css_class("neon-qs-media-card");
+        media_card.set_size_request(QS_MEDIA_CARD_WIDTH, QS_HERO_ROW_HEIGHT);
+        media_card.set_hexpand(true);
+        media_card.set_vexpand(false);
 
+        let media_top = GtkBox::new(Orientation::Horizontal, 6);
+        media_top.set_valign(Align::Start);
+
+        let media_art_path: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let media_art_pixbuf: Rc<RefCell<Option<gdk_pixbuf::Pixbuf>>> = Rc::new(RefCell::new(None));
+        let media_art_area = DrawingArea::new();
+        media_art_area.set_content_width(42);
+        media_art_area.set_content_height(42);
+        media_art_area.set_size_request(42, 42);
+        media_art_area.set_hexpand(false);
+        media_art_area.set_vexpand(false);
+        {
+            let pb_rc = Rc::clone(&media_art_pixbuf);
+            let light_rc = Rc::clone(&is_light_theme);
+            media_art_area.set_draw_func(move |area, cr, w, h| {
+                let scale = area.scale_factor().max(1);
+                draw_album_art_surface(
+                    cr,
+                    w as f64,
+                    h as f64,
+                    scale,
+                    pb_rc.borrow().as_ref(),
+                    light_rc.get(),
+                );
+            });
+        }
+
+        let media_top_spacer = GtkBox::new(Orientation::Horizontal, 0);
+        media_top_spacer.set_hexpand(true);
+
+        let media_output_btn = new_qs_button();
+        media_output_btn.add_css_class("neon-qs-media-output-btn");
+        media_output_btn.set_size_request(28, 28);
+        media_output_btn.set_halign(Align::End);
+        media_output_btn.set_valign(Align::Start);
+        media_output_btn.set_tooltip_text(Some("Audio Output & Microphone"));
+        let media_output_icon = QsVectorIcon::new(QsIconKind::AudioOutput, 16);
+        media_output_btn.set_child(Some(media_output_icon.widget()));
+
+        media_top.append(&media_art_area);
+        media_top.append(&media_top_spacer);
+        media_top.append(&media_output_btn);
+
+        let media_meta = GtkBox::new(Orientation::Vertical, 1);
+        media_meta.set_vexpand(true);
+        media_meta.set_valign(Align::Center);
+
+        let media_title_lbl = Label::new(Some("Not Playing"));
+        media_title_lbl.add_css_class("neon-qs-media-title");
+        media_title_lbl.set_halign(Align::Start);
+        media_title_lbl.set_xalign(0.0);
+        media_title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        media_title_lbl.set_max_width_chars(12);
+
+        let media_sub_lbl = Label::new(Some("No active media"));
+        media_sub_lbl.add_css_class("neon-qs-media-sub");
+        media_sub_lbl.set_halign(Align::Start);
+        media_sub_lbl.set_xalign(0.0);
+        media_sub_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        media_sub_lbl.set_max_width_chars(14);
+
+        media_meta.append(&media_title_lbl);
+        media_meta.append(&media_sub_lbl);
+
+        let media_controls = GtkBox::new(Orientation::Horizontal, 2);
+        media_controls.set_homogeneous(true);
+        media_controls.set_valign(Align::End);
+
+        let media_bus_name: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+        let media_prev_btn = new_qs_button();
+        media_prev_btn.add_css_class("neon-qs-media-ctrl-btn");
+        media_prev_btn.set_tooltip_text(Some("Previous Track"));
+        media_prev_btn.set_sensitive(false);
+        let media_prev_icon = QsVectorIcon::new(QsIconKind::SeekBack, 18);
+        media_prev_btn.set_child(Some(media_prev_icon.widget()));
+
+        let media_play_btn = new_qs_button();
+        media_play_btn.add_css_class("neon-qs-media-ctrl-btn");
+        media_play_btn.add_css_class("play-pause");
+        media_play_btn.set_tooltip_text(Some("Play / Pause"));
+        media_play_btn.set_sensitive(false);
+        let media_play_icon = QsVectorIcon::new(QsIconKind::Play, 20);
+        media_play_btn.set_child(Some(media_play_icon.widget()));
+
+        let media_next_btn = new_qs_button();
+        media_next_btn.add_css_class("neon-qs-media-ctrl-btn");
+        media_next_btn.set_tooltip_text(Some("Next Track"));
+        media_next_btn.set_sensitive(false);
+        let media_next_icon = QsVectorIcon::new(QsIconKind::SeekForward, 18);
+        media_next_btn.set_child(Some(media_next_icon.widget()));
+
+        for (btn, method) in [
+            (&media_prev_btn, "Previous"),
+            (&media_play_btn, "PlayPause"),
+            (&media_next_btn, "Next"),
+        ] {
+            let tx = sys_tx.clone();
+            let bus = Rc::clone(&media_bus_name);
+            let method = method.to_string();
+            btn.connect_clicked(move |_| {
+                tx.send(SystemAction::MediaCommand {
+                    bus_name: bus.borrow().clone(),
+                    method: method.clone(),
+                });
+            });
+        }
+
+        media_controls.append(&media_prev_btn);
+        media_controls.append(&media_play_btn);
+        media_controls.append(&media_next_btn);
+
+        media_card.append(&media_top);
+        media_card.append(&media_meta);
+        media_card.append(&media_controls);
+
+        // Right side: Two vertical fill-pill sliders (Display Brightness + Output Volume 0..150%)
         let initial_brightness = read_backlight_percent();
+        let brightness_scale = Scale::with_range(Orientation::Horizontal, 5.0, 100.0, 1.0);
+        brightness_scale.set_value(f64::from(initial_brightness.unwrap_or(100)));
         let brightness_pct_label =
             Label::new(Some(&format!("{}%", initial_brightness.unwrap_or(100))));
-        brightness_pct_label.add_css_class("neon-cc-sub");
-        bright_head.append(&bright_title);
-        bright_head.append(&brightness_pct_label);
 
-        let bright_row = GtkBox::new(Orientation::Horizontal, 8);
-        bright_row.set_valign(Align::Center);
-        let dim_sun = centered_slot_icon(QsIconKind::SunHigh, 16, 24, false);
-        let brightness_scale = Scale::with_range(Orientation::Horizontal, 5.0, 100.0, 1.0);
-        brightness_scale.add_css_class("neon-cc-slider");
-        brightness_scale.set_draw_value(false);
-        brightness_scale.set_hexpand(true);
-        brightness_scale.set_valign(Align::Center);
-        brightness_scale.set_value(f64::from(initial_brightness.unwrap_or(100)));
-        {
-            let sys_tx_br = sys_tx.clone();
-            let syncing_c = Rc::clone(&syncing);
-            let pct_lbl = brightness_pct_label.clone();
-            brightness_scale.connect_value_changed(move |s| {
-                let pct = s.value().round() as u32;
-                pct_lbl.set_text(&format!("{pct}%"));
-                if syncing_c.get() {
-                    return;
-                }
-                sys_tx_br.send(SystemAction::SetBrightness(pct));
-            });
-        }
-        bright_row.append(&dim_sun);
-        bright_row.append(&brightness_scale);
-
-        brightness_card.append(&bright_head);
-        brightness_card.append(&bright_row);
-        brightness_card.set_visible(initial_brightness.is_some());
-
-        let sliders_divider = Separator::new(Orientation::Horizontal);
-        sliders_divider.add_css_class("neon-cc-slider-divider");
-        sliders_divider.set_visible(initial_brightness.is_some());
-
-        // Sound Output (with inline M3 Expressive Output Device Dropdown)
-        let audio_card = GtkBox::new(Orientation::Vertical, 2);
-        let audio_head = GtkBox::new(Orientation::Horizontal, 6);
-        audio_head.set_valign(Align::Center);
-        let sound_title = Label::new(Some("Output"));
-        sound_title.add_css_class("neon-cc-title");
-        sound_title.set_halign(Align::Start);
-
-        let (out_dev_btn, out_dev_lbl, out_dev_chevron) = build_device_dropdown_pill("Speakers");
-        out_dev_btn.set_tooltip_text(Some("Choose sound output device"));
-
-        let out_head_spacer = GtkBox::new(Orientation::Horizontal, 0);
-        out_head_spacer.set_hexpand(true);
-
-        let vol_pct_label = Label::new(Some("70%"));
-        vol_pct_label.add_css_class("neon-cc-sub");
-        audio_head.append(&sound_title);
-        audio_head.append(&out_dev_btn);
-        audio_head.append(&out_head_spacer);
-        audio_head.append(&vol_pct_label);
-
-        let sound_row = GtkBox::new(Orientation::Horizontal, 8);
-        sound_row.set_valign(Align::Center);
-
-        let mute_icon = QsVectorIcon::new(QsIconKind::SpeakerHigh, 16);
-        mute_icon.widget().set_halign(Align::Center);
-        mute_icon.widget().set_valign(Align::Center);
-        mute_icon.widget().set_hexpand(true);
-        mute_icon.widget().set_vexpand(true);
-        let mute_btn = new_qs_button();
-        mute_btn.add_css_class("neon-cc-inline-icon-btn");
-        mute_btn.set_size_request(24, 24);
-        mute_btn.set_hexpand(false);
-        mute_btn.set_vexpand(false);
-        mute_btn.set_halign(Align::Center);
-        mute_btn.set_valign(Align::Center);
-        mute_btn.set_child(Some(mute_icon.widget()));
-        mute_btn.set_tooltip_text(Some("Mute / Unmute Output"));
-        {
-            let sys_tx_m = sys_tx.clone();
-            mute_btn.connect_clicked(move |_| {
-                sys_tx_m.send(SystemAction::ToggleSinkMute);
-            });
-        }
+        let brightness_pill = VerticalPillSlider::new(
+            QS_SLIDER_PILL_WIDTH,
+            QS_HERO_ROW_HEIGHT,
+            5.0,
+            100.0,
+            f64::from(initial_brightness.unwrap_or(100)),
+            QsIconKind::SunHigh,
+            accent_rgb.get(),
+            None,
+        );
+        brightness_pill.widget().set_hexpand(true);
+        brightness_pill
+            .widget()
+            .set_tooltip_text(Some("Display Brightness (drag or scroll)"));
+        brightness_pill
+            .widget()
+            .set_visible(initial_brightness.is_some());
 
         let volume_scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
         let last_vol_edit: Rc<Cell<Option<(std::time::Instant, f64)>>> = Rc::new(Cell::new(None));
         let vol_sync_peer: Rc<RefCell<Option<(Scale, Label)>>> = Rc::new(RefCell::new(None));
-        volume_scale.add_css_class("neon-cc-slider");
-        volume_scale.set_draw_value(false);
-        volume_scale.set_hexpand(true);
-        volume_scale.set_valign(Align::Center);
         volume_scale.set_value(70.0);
+        let vol_pct_label = Label::new(Some("70%"));
+        vol_pct_label.add_css_class("neon-cc-sub");
+
+        let volume_pill = VerticalPillSlider::new(
+            QS_SLIDER_PILL_WIDTH,
+            QS_HERO_ROW_HEIGHT,
+            0.0,
+            150.0,
+            70.0,
+            QsIconKind::SpeakerHigh,
+            accent_rgb.get(),
+            {
+                let sys_tx_m = sys_tx.clone();
+                Some(Box::new(move || {
+                    sys_tx_m.send(SystemAction::ToggleSinkMute);
+                }))
+            },
+        );
+        volume_pill.widget().set_hexpand(true);
+        volume_pill
+            .widget()
+            .set_tooltip_text(Some("Output Volume 0–150% (right-click to mute)"));
+
+        // Wire Brightness pill -> SystemAction + hidden brightness_scale/pct sync
+        {
+            let sys_tx_br = sys_tx.clone();
+            let syncing_c = Rc::clone(&syncing);
+            let br_scale = brightness_scale.clone();
+            let br_lbl = brightness_pct_label.clone();
+            brightness_pill.connect_changed(move |val| {
+                let pct = val.round().clamp(5.0, 100.0) as u32;
+                br_lbl.set_text(&format!("{pct}%"));
+                if syncing_c.get() {
+                    return;
+                }
+                syncing_c.set(true);
+                br_scale.set_value(f64::from(pct));
+                syncing_c.set(false);
+                sys_tx_br.send(SystemAction::SetBrightness(pct));
+            });
+        }
+        {
+            let sys_tx_br = sys_tx.clone();
+            let syncing_c = Rc::clone(&syncing);
+            let br_lbl = brightness_pct_label.clone();
+            let br_pill = brightness_pill.clone();
+            brightness_scale.connect_value_changed(move |s| {
+                let pct = s.value().round() as u32;
+                br_lbl.set_text(&format!("{pct}%"));
+                if syncing_c.get() {
+                    return;
+                }
+                br_pill.set_value(f64::from(pct));
+                sys_tx_br.send(SystemAction::SetBrightness(pct));
+            });
+        }
+
+        // Wire Volume pill -> SystemAction + last_vol_edit guard + volume_scale/Android sync
+        {
+            let sys_tx_v = sys_tx.clone();
+            let syncing_c = Rc::clone(&syncing);
+            let edit_c = Rc::clone(&last_vol_edit);
+            let vol_lbl = vol_pct_label.clone();
+            let v_scale = volume_scale.clone();
+            let v_pill = volume_pill.clone();
+            let peer_rc = Rc::clone(&vol_sync_peer);
+            volume_pill.connect_changed(move |val| {
+                let pct = val.round().clamp(0.0, 150.0);
+                let pct_u = pct as u32;
+                let pct_text = format!("{pct_u}%");
+                vol_lbl.set_text(&pct_text);
+                if syncing_c.get() {
+                    return;
+                }
+                v_pill.set_muted(false);
+                v_pill.set_icon(if pct_u == 0 {
+                    QsIconKind::SpeakerMuted
+                } else if pct_u >= 35 {
+                    QsIconKind::SpeakerHigh
+                } else {
+                    QsIconKind::SpeakerLow
+                });
+                edit_c.set(Some((std::time::Instant::now(), pct)));
+                syncing_c.set(true);
+                v_scale.set_value(pct);
+                if let Some((ref peer_scale, ref peer_lbl)) = *peer_rc.borrow() {
+                    peer_scale.set_value(pct);
+                    peer_lbl.set_text(&pct_text);
+                }
+                syncing_c.set(false);
+                sys_tx_v.send(SystemAction::SetSinkVolume((pct / 100.0) as f32));
+            });
+        }
         {
             let sys_tx_v = sys_tx.clone();
             let syncing_c = Rc::clone(&syncing);
@@ -631,46 +826,76 @@ impl QuickSettingsPanel {
                 &last_vol_edit,
                 &sys_tx_v,
             );
+            let v_pill = volume_pill.clone();
+            let sync_v = Rc::clone(&syncing);
+            volume_scale.connect_value_changed(move |s| {
+                if sync_v.get() {
+                    return;
+                }
+                v_pill.set_value(s.value());
+            });
         }
 
-        sound_row.append(&mute_btn);
-        sound_row.append(&volume_scale);
+        let sliders_pair = GtkBox::new(Orientation::Horizontal, 10);
+        sliders_pair.set_homogeneous(true);
+        sliders_pair.set_hexpand(true);
+        sliders_pair.append(brightness_pill.widget());
+        sliders_pair.append(volume_pill.widget());
+
+        hero_row.append(&media_card);
+        hero_row.append(&sliders_pair);
+        main_page.append(&hero_row);
+
+        // --- Inline Audio Output & Microphone Drawer (toggled by Media card output button) ---
+        let audio_drawer_revealer = Revealer::new();
+        audio_drawer_revealer.set_transition_type(RevealerTransitionType::SlideDown);
+        audio_drawer_revealer.set_transition_duration(220);
+        audio_drawer_revealer.set_reveal_child(false);
+
+        let audio_drawer_card = GtkBox::new(Orientation::Vertical, 8);
+        audio_drawer_card.add_css_class("neon-qs-dd-drawer");
+        audio_drawer_card.set_margin_top(0);
+
+        let out_head = GtkBox::new(Orientation::Horizontal, 6);
+        out_head.set_valign(Align::Center);
+        let out_title = Label::new(Some("Output"));
+        out_title.add_css_class("neon-qs-dd-title");
+        out_title.set_halign(Align::Start);
+        let (out_dev_btn, out_dev_lbl, out_dev_chevron) = build_device_dropdown_pill("Speakers");
+        out_dev_btn.set_tooltip_text(Some("Choose sound output device"));
+        let out_spacer = GtkBox::new(Orientation::Horizontal, 0);
+        out_spacer.set_hexpand(true);
+        out_head.append(&out_title);
+        out_head.append(&out_dev_btn);
+        out_head.append(&out_spacer);
+        out_head.append(&vol_pct_label);
 
         let out_dev_revealer = Revealer::new();
         out_dev_revealer.set_transition_type(RevealerTransitionType::SlideDown);
         out_dev_revealer.set_transition_duration(220);
         out_dev_revealer.set_reveal_child(false);
         let out_dev_wrap = GtkBox::new(Orientation::Vertical, 0);
-        out_dev_wrap.set_margin_top(6);
+        out_dev_wrap.set_margin_top(2);
         let out_dev_list = GtkBox::new(Orientation::Vertical, 3);
         out_dev_list.add_css_class("neon-qs-device-list");
         out_dev_wrap.append(&out_dev_list);
         out_dev_revealer.set_child(Some(&out_dev_wrap));
-
         let macos_out_dd_slot = GtkBox::new(Orientation::Vertical, 0);
         macos_out_dd_slot.append(&out_dev_revealer);
-
-        audio_card.append(&audio_head);
-        audio_card.append(&sound_row);
-        audio_card.append(&macos_out_dd_slot);
 
         let mic_divider = Separator::new(Orientation::Horizontal);
         mic_divider.add_css_class("neon-cc-slider-divider");
 
-        // Microphone / Input (inline M3 Expressive Input Device Dropdown + Volume Slider + Mute)
-        let mic_card = GtkBox::new(Orientation::Vertical, 2);
+        let mic_card = GtkBox::new(Orientation::Vertical, 4);
         let mic_head = GtkBox::new(Orientation::Horizontal, 6);
         mic_head.set_valign(Align::Center);
         let mic_title = Label::new(Some("Input"));
-        mic_title.add_css_class("neon-cc-title");
+        mic_title.add_css_class("neon-qs-dd-title");
         mic_title.set_halign(Align::Start);
-
         let (in_dev_btn, in_dev_lbl, in_dev_chevron) = build_device_dropdown_pill("Microphone");
         in_dev_btn.set_tooltip_text(Some("Choose microphone input device"));
-
         let in_head_spacer = GtkBox::new(Orientation::Horizontal, 0);
         in_head_spacer.set_hexpand(true);
-
         let mic_pct_label = Label::new(Some("100%"));
         mic_pct_label.add_css_class("neon-cc-sub");
         mic_head.append(&mic_title);
@@ -680,17 +905,10 @@ impl QuickSettingsPanel {
 
         let mic_row = GtkBox::new(Orientation::Horizontal, 8);
         mic_row.set_valign(Align::Center);
-
         let mic_mute_icon = QsVectorIcon::new(QsIconKind::Mic, 16);
-        mic_mute_icon.widget().set_halign(Align::Center);
-        mic_mute_icon.widget().set_valign(Align::Center);
-        mic_mute_icon.widget().set_hexpand(true);
-        mic_mute_icon.widget().set_vexpand(true);
         let mic_mute_btn = new_qs_button();
         mic_mute_btn.add_css_class("neon-cc-inline-icon-btn");
-        mic_mute_btn.set_size_request(24, 24);
-        mic_mute_btn.set_hexpand(false);
-        mic_mute_btn.set_vexpand(false);
+        mic_mute_btn.set_size_request(26, 26);
         mic_mute_btn.set_halign(Align::Center);
         mic_mute_btn.set_valign(Align::Center);
         mic_mute_btn.set_child(Some(mic_mute_icon.widget()));
@@ -730,12 +948,11 @@ impl QuickSettingsPanel {
         in_dev_revealer.set_transition_duration(220);
         in_dev_revealer.set_reveal_child(false);
         let in_dev_wrap = GtkBox::new(Orientation::Vertical, 0);
-        in_dev_wrap.set_margin_top(6);
+        in_dev_wrap.set_margin_top(2);
         let in_dev_list = GtkBox::new(Orientation::Vertical, 3);
         in_dev_list.add_css_class("neon-qs-device-list");
         in_dev_wrap.append(&in_dev_list);
         in_dev_revealer.set_child(Some(&in_dev_wrap));
-
         let macos_in_dd_slot = GtkBox::new(Orientation::Vertical, 0);
         macos_in_dd_slot.append(&in_dev_revealer);
 
@@ -743,39 +960,104 @@ impl QuickSettingsPanel {
         mic_card.append(&mic_row);
         mic_card.append(&macos_in_dd_slot);
 
-        sliders_stack.append(&brightness_card);
-        sliders_stack.append(&sliders_divider);
-        sliders_stack.append(&audio_card);
-        sliders_stack.append(&mic_divider);
-        sliders_stack.append(&mic_card);
-        main_page.append(&sliders_stack);
+        audio_drawer_card.append(&out_head);
+        audio_drawer_card.append(&macos_out_dd_slot);
+        audio_drawer_card.append(&mic_divider);
+        audio_drawer_card.append(&mic_card);
+        audio_drawer_revealer.set_child(Some(&audio_drawer_card));
+        main_page.append(&audio_drawer_revealer);
 
-        // --- Row 3: Compact Rounded Circular Quick-Toggle Tiles ---
-        let toggles_row = GtkBox::new(Orientation::Horizontal, 8);
-        toggles_row.add_css_class("neon-qs-circles-row");
-        toggles_row.set_homogeneous(true);
-        toggles_row.set_hexpand(true);
+        // --- Row 3 & Row 4: 4×2 Pure Circular Quick-Toggle Grid (8 real desktop items) ---
+        let toggles_grid_box = GtkBox::new(Orientation::Vertical, 10);
+        toggles_grid_box.add_css_class("neon-qs-circles-grid");
+
+        let toggles_row_1 = GtkBox::new(Orientation::Horizontal, 10);
+        toggles_row_1.set_homogeneous(true);
+        toggles_row_1.set_hexpand(true);
+
+        let toggles_row_2 = GtkBox::new(Orientation::Horizontal, 10);
+        toggles_row_2.set_homogeneous(true);
+        toggles_row_2.set_hexpand(true);
 
         let auto_tiling_enabled = Rc::new(Cell::new(false));
         let tiling_layout_name = Rc::new(RefCell::new("dwindle".to_string()));
 
-        let (tiling_col, tiling_btn, _, _) =
-            build_hyperos_circle_tile(QsIconKind::Tiling, "Tiling");
-        tiling_btn.set_tooltip_text(Some("Toggle Auto-Tiling (Super+T)"));
-
-        let (layout_col, tiling_layout_btn, tiling_layout_icon, tiling_layout_lbl) =
-            build_hyperos_circle_tile(QsIconKind::LayoutDwindle, "Dwindle");
-        tiling_layout_btn.set_tooltip_text(Some("Switch Tiling Layout (Dwindle ↔ Master–Stack)"));
-
-        let (dark_col, dark_mode_btn, _, _) =
-            build_hyperos_circle_tile(QsIconKind::Moon, "Dark Mode");
+        // Row 3: Dark Mode, Do Not Disturb, Auto-Tiling, Tiling Layout
+        let (dark_mode_btn, _) = build_origin_circle_tile(
+            QsIconKind::Moon,
+            "Toggle Dark / Light Theme",
+            "qs-accent-indigo",
+        );
         dark_mode_btn.add_css_class("active");
-        dark_mode_btn.set_tooltip_text(Some("Toggle Dark / Light Theme"));
 
-        let (shot_col, shot_btn, _, _) =
-            build_hyperos_circle_tile(QsIconKind::Screenshot, "Screenshot");
-        shot_btn.set_tooltip_text(Some("Screenshot & Screen Record"));
+        let (dnd_btn, dnd_icon) = build_origin_circle_tile(
+            QsIconKind::Bell,
+            "Do Not Disturb (Silence notifications)",
+            "qs-accent-red",
+        );
 
+        let (tiling_btn, _) = build_origin_circle_tile(
+            QsIconKind::Tiling,
+            "Toggle Auto-Tiling (Super+T)",
+            "qs-accent-blue",
+        );
+
+        let (tiling_layout_btn, tiling_layout_icon) = build_origin_circle_tile(
+            QsIconKind::LayoutDwindle,
+            "Switch Tiling Layout (Dwindle ↔ Master–Stack)",
+            "qs-accent-blue",
+        );
+
+        // Row 4: Screenshot, Microphone Mute, Settings, Power Menu
+        let (shot_btn, _) = build_origin_circle_tile(
+            QsIconKind::Screenshot,
+            "Screenshot & Screen Record",
+            "qs-accent-blue",
+        );
+
+        let (mic_toggle_btn, mic_toggle_icon) = build_origin_circle_tile(
+            QsIconKind::Mic,
+            "Mute / Unmute Microphone",
+            "qs-accent-blue",
+        );
+
+        let (settings_btn, _) = build_origin_circle_tile(
+            QsIconKind::SettingsGear,
+            "Open NEON Settings",
+            "qs-accent-blue",
+        );
+
+        let (power_menu_btn, _) = build_origin_circle_tile(
+            QsIconKind::Power,
+            "Power Menu",
+            "qs-accent-red",
+        );
+
+        {
+            let ipc_t = ipc.clone();
+            let is_light = Rc::clone(&is_light_theme);
+            dark_mode_btn.connect_clicked(move |_| {
+                let next_theme = if is_light.get() {
+                    "neon_dark"
+                } else {
+                    "neon_light"
+                };
+                ipc_t.send(IpcRequest::from(neon_ipc::AppearanceUpdate {
+                    theme: Some(next_theme.to_string()),
+                    ..Default::default()
+                }));
+            });
+        }
+        {
+            let store_c = Arc::clone(&notif_store);
+            let btn_c = dnd_btn.clone();
+            let icon_c = dnd_icon.clone();
+            dnd_btn.connect_clicked(move |_| {
+                let next = !store_c.is_do_not_disturb();
+                store_c.set_do_not_disturb(next);
+                sync_dnd_circle_ui(&btn_c, &icon_c, next);
+            });
+        }
         {
             let ipc_t = ipc.clone();
             let enabled_c = Rc::clone(&auto_tiling_enabled);
@@ -783,11 +1065,10 @@ impl QuickSettingsPanel {
             let btn_c = tiling_btn.clone();
             let lbtn_c = tiling_layout_btn.clone();
             let lico_c = tiling_layout_icon.clone();
-            let llbl_c = tiling_layout_lbl.clone();
             tiling_btn.connect_clicked(move |_| {
                 let next = !enabled_c.get();
                 enabled_c.set(next);
-                sync_tiling_tiles_ui(&btn_c, &lbtn_c, &lico_c, &llbl_c, next, &layout_c.borrow());
+                sync_tiling_tiles_ui(&btn_c, &lbtn_c, &lico_c, next, &layout_c.borrow());
                 ipc_t.send(IpcRequest::UpdateWindowBehavior {
                     focus_follows_mouse: None,
                     snap_gap: None,
@@ -807,7 +1088,6 @@ impl QuickSettingsPanel {
             let btn_c = tiling_btn.clone();
             let lbtn_c = tiling_layout_btn.clone();
             let lico_c = tiling_layout_icon.clone();
-            let llbl_c = tiling_layout_lbl.clone();
             tiling_layout_btn.connect_clicked(move |_| {
                 let next_layout = if layout_c.borrow().eq_ignore_ascii_case("master_stack") {
                     "dwindle"
@@ -815,7 +1095,7 @@ impl QuickSettingsPanel {
                     "master_stack"
                 };
                 *layout_c.borrow_mut() = next_layout.to_string();
-                sync_tiling_tiles_ui(&btn_c, &lbtn_c, &lico_c, &llbl_c, enabled_c.get(), next_layout);
+                sync_tiling_tiles_ui(&btn_c, &lbtn_c, &lico_c, enabled_c.get(), next_layout);
                 ipc_t.send(IpcRequest::UpdateWindowBehavior {
                     focus_follows_mouse: None,
                     snap_gap: None,
@@ -829,29 +1109,28 @@ impl QuickSettingsPanel {
             });
         }
         {
-            let ipc_t = ipc.clone();
-            let is_light = Rc::clone(&is_light_theme);
-            dark_mode_btn.connect_clicked(move |_| {
-                let next_theme = if is_light.get() {
-                    "neon_dark"
-                } else {
-                    "neon_light"
-                };
-                ipc_t.send(IpcRequest::from(neon_ipc::AppearanceUpdate {
-                    theme: Some(next_theme.to_string()),
-                    ..Default::default()
-                }));
+            let sys_tx_mm = sys_tx.clone();
+            mic_toggle_btn.connect_clicked(move |_| {
+                sys_tx_mm.send(SystemAction::ToggleSourceMute);
             });
         }
 
-        toggles_row.append(&tiling_col);
-        toggles_row.append(&layout_col);
-        toggles_row.append(&dark_col);
-        toggles_row.append(&shot_col);
-        main_page.append(&toggles_row);
+        toggles_row_1.append(&dark_mode_btn);
+        toggles_row_1.append(&dnd_btn);
+        toggles_row_1.append(&tiling_btn);
+        toggles_row_1.append(&tiling_layout_btn);
 
-        // --- Row 4: Compact Rounded Pill Power Mode Bar ---
-        let pm_track = GtkBox::new(Orientation::Horizontal, 4);
+        toggles_row_2.append(&shot_btn);
+        toggles_row_2.append(&mic_toggle_btn);
+        toggles_row_2.append(&settings_btn);
+        toggles_row_2.append(&power_menu_btn);
+
+        toggles_grid_box.append(&toggles_row_1);
+        toggles_grid_box.append(&toggles_row_2);
+        main_page.append(&toggles_grid_box);
+
+        // --- Row 5: Solid Settings-style Power Profile Segmented Control ---
+        let pm_track = GtkBox::new(Orientation::Horizontal, 3);
         pm_track.add_css_class("neon-qs-seg-track");
         pm_track.set_homogeneous(true);
 
@@ -1099,7 +1378,6 @@ impl QuickSettingsPanel {
             let m_btn = tiling_btn.clone();
             let m_lbtn = tiling_layout_btn.clone();
             let m_lico = tiling_layout_icon.clone();
-            let m_llbl = tiling_layout_lbl.clone();
             let a_tbtn = android_tiling_tile_btn.clone();
             let a_tsub = android_tiling_sub.clone();
             let a_lbtn = android_layout_tile_btn.clone();
@@ -1109,7 +1387,7 @@ impl QuickSettingsPanel {
                 let next = !enabled_c.get();
                 enabled_c.set(next);
                 let cur_layout = layout_c.borrow().clone();
-                sync_tiling_tiles_ui(&m_btn, &m_lbtn, &m_lico, &m_llbl, next, &cur_layout);
+                sync_tiling_tiles_ui(&m_btn, &m_lbtn, &m_lico, next, &cur_layout);
                 sync_android_tiling_tiles_ui(
                     &a_tbtn,
                     &a_tsub,
@@ -1138,7 +1416,6 @@ impl QuickSettingsPanel {
             let m_btn = tiling_btn.clone();
             let m_lbtn = tiling_layout_btn.clone();
             let m_lico = tiling_layout_icon.clone();
-            let m_llbl = tiling_layout_lbl.clone();
             let a_tbtn = android_tiling_tile_btn.clone();
             let a_tsub = android_tiling_sub.clone();
             let a_lbtn = android_layout_tile_btn.clone();
@@ -1152,7 +1429,7 @@ impl QuickSettingsPanel {
                 };
                 *layout_c.borrow_mut() = next_layout.to_string();
                 let en = enabled_c.get();
-                sync_tiling_tiles_ui(&m_btn, &m_lbtn, &m_lico, &m_llbl, en, next_layout);
+                sync_tiling_tiles_ui(&m_btn, &m_lbtn, &m_lico, en, next_layout);
                 sync_android_tiling_tiles_ui(
                     &a_tbtn,
                     &a_tsub,
@@ -1433,12 +1710,16 @@ impl QuickSettingsPanel {
         android_footer.append(&android_footer_power_btn);
         android_root.append(&android_footer);
 
-        // Live-switchable Stack ("macos" Control Center <-> "android" M3 Expressive Shade)
+        // Live-switchable Stack ("macos" Control Center with centered popup Overlay <-> "android" Shade)
+        let macos_overlay = Overlay::new();
+        macos_overlay.set_child(Some(&main_page));
+        macos_overlay.add_overlay(&conn_popup_layer);
+
         let view_stack = Stack::new();
         view_stack.set_hhomogeneous(false);
         view_stack.set_vhomogeneous(false);
         view_stack.set_transition_type(StackTransitionType::None);
-        view_stack.add_named(&main_page, Some("macos"));
+        view_stack.add_named(&macos_overlay, Some("macos"));
         view_stack.add_named(&android_root, Some("android"));
         view_stack.set_visible_child_name("macos");
 
@@ -1454,6 +1735,7 @@ impl QuickSettingsPanel {
             is_android,
             clock_24h,
             ipc: ipc.clone(),
+            notif_store,
             is_open,
             anim_gen,
             motion_enabled: Rc::new(Cell::new(true)),
@@ -1461,10 +1743,11 @@ impl QuickSettingsPanel {
             on_before_open: Rc::new(RefCell::new(None)),
             on_state_listeners,
             syncing,
+            header_date_lbl,
+            last_header_date,
             header_battery_box,
             header_battery_icon,
             header_battery_lbl,
-            header_title_lbl,
             wifi_pill,
             wifi_icon,
             wifi_main_btn,
@@ -1477,9 +1760,15 @@ impl QuickSettingsPanel {
             bt_sub,
             bt_arrow_icon,
             bt_powered_state,
-            macos_conn_dd_slot,
+            main_page,
+            conn_popup_layer,
+            conn_popup_card,
+            macos_conn_popup_slot,
+            conn_dd_wrap,
             android_conn_dd_slot,
             active_conn_dd,
+            last_popup_origin,
+            conn_popup_gen,
             conn_dd_revealer,
             conn_dd_card,
             conn_dd_stack,
@@ -1504,15 +1793,23 @@ impl QuickSettingsPanel {
             pending_system_snapshot: Rc::new(RefCell::new(None)),
             last_vol_edit,
             last_android_clock,
-            brightness_card,
-            sliders_divider,
-            brightness_pct_label,
-            brightness_scale,
-            audio_card,
+            media_art_area,
+            media_art_path,
+            media_art_pixbuf,
+            media_title_lbl,
+            media_sub_lbl,
+            media_prev_btn,
+            media_play_btn,
+            media_play_icon,
+            media_next_btn,
+            media_bus_name,
+            media_output_btn,
+            brightness_pill,
+            volume_pill,
+            audio_drawer_revealer,
+            audio_drawer_card,
             vol_pct_label,
             volume_scale,
-            mute_btn,
-            mute_icon,
             out_dev_btn,
             out_dev_lbl,
             out_dev_chevron,
@@ -1534,14 +1831,18 @@ impl QuickSettingsPanel {
             in_dev_revealer,
             in_dev_list,
             last_sources_sig,
+            dark_mode_btn,
+            dnd_btn,
+            dnd_icon,
             tiling_btn,
             tiling_layout_btn,
             tiling_layout_icon,
-            tiling_layout_lbl,
+            mic_toggle_btn,
+            mic_toggle_icon,
             auto_tiling_enabled,
             tiling_layout_name,
-            dark_mode_btn,
             is_light_theme,
+            accent_rgb,
             pm_saver_btn,
             pm_balanced_btn,
             pm_perf_btn,
@@ -1606,12 +1907,45 @@ impl QuickSettingsPanel {
             });
         }
 
-        // Wire single Android Settings pill (launches neon-settings cleanly reaped)
-        {
+        // Wire Settings buttons (macOS circle, popup "More settings", and Android footer)
+        for btn in [&settings_btn, &conn_more_settings_btn, &android_footer_settings_btn] {
             let p = panel.clone();
-            android_footer_settings_btn.connect_clicked(move |_| {
+            btn.connect_clicked(move |_| {
                 p.close_immediate();
                 launch_sibling_binary("neon-settings");
+            });
+        }
+
+        // Clicking the dimmed Quick Settings area outside the centered Wi-Fi/Bluetooth popup card closes it
+        {
+            let p = panel.clone();
+            let scrim_click = GestureClick::new();
+            scrim_click.set_button(1);
+            scrim_click.connect_pressed(move |_, _, x, y| {
+                if p.active_conn_dd.get() == ActiveConnDropdown::None {
+                    return;
+                }
+                if let Some(bounds) = p.conn_popup_card.compute_bounds(&p.conn_popup_layer) {
+                    let xf = x as f32;
+                    let yf = y as f32;
+                    let inside = xf >= bounds.x()
+                        && xf <= bounds.x() + bounds.width()
+                        && yf >= bounds.y()
+                        && yf <= bounds.y() + bounds.height();
+                    if inside {
+                        return;
+                    }
+                }
+                p.close_conn_dropdown(false);
+            });
+            panel.conn_popup_layer.add_controller(scrim_click);
+        }
+
+        // Wire Media card audio-output button -> smoothly toggles inline Audio & Mic drawer
+        {
+            let p = panel.clone();
+            panel.media_output_btn.connect_clicked(move |_| {
+                p.toggle_audio_drawer();
             });
         }
 
@@ -1655,12 +1989,15 @@ impl QuickSettingsPanel {
             });
         }
 
-        // Live 1s diff-guarded clock refresh for Android Quick Settings Shade header while open
+        // Live 1s diff-guarded clock & date refresh while open
         {
             let p = panel.clone();
             glib::timeout_add_local(Duration::from_secs(1), move || {
-                if p.is_android.get() && p.is_open.get() {
-                    p.sync_android_clock_if_changed();
+                if p.is_open.get() {
+                    p.sync_header_date_if_changed();
+                    if p.is_android.get() {
+                        p.sync_android_clock_if_changed();
+                    }
                 }
                 glib::ControlFlow::Continue
             });
@@ -1767,6 +2104,8 @@ impl QuickSettingsPanel {
                 if key == gdk::Key::Escape && p.is_open.get() {
                     if p.active_conn_dd.get() != ActiveConnDropdown::None {
                         p.close_conn_dropdown(false);
+                    } else if p.audio_drawer_revealer.reveals_child() {
+                        p.set_audio_drawer_open(false);
                     } else if p.out_dev_revealer.reveals_child() {
                         p.set_audio_dropdown_open(true, false);
                     } else if p.in_dev_revealer.reveals_child() {
@@ -1782,6 +2121,16 @@ impl QuickSettingsPanel {
         }
 
         panel
+    }
+
+    /// Updates the Quick Settings header short date strictly when formatted text changes.
+    fn sync_header_date_if_changed(&self) {
+        let next = format_date_short();
+        let mut prev = self.last_header_date.borrow_mut();
+        if *prev != next {
+            self.header_date_lbl.set_text(&next);
+            *prev = next;
+        }
     }
 
     /// Updates the Android Quick Settings header clock & date strictly when formatted text changes.
@@ -1850,16 +2199,13 @@ impl QuickSettingsPanel {
             self.card.remove_css_class("ui-android");
         }
 
-        // Move the shared inline dropdown revealers into the active view's slots so Wi-Fi,
-        // Bluetooth, Output, and Input drawers reuse the exact same async workers & state.
-        reparent_into_box(
-            &self.conn_dd_revealer,
-            if is_android {
-                &self.android_conn_dd_slot
-            } else {
-                &self.macos_conn_dd_slot
-            },
-        );
+        // Move the shared connectivity & audio dropdown content into the active view's slots
+        if is_android {
+            reparent_into_box(&self.conn_dd_card, &self.conn_dd_wrap);
+            reparent_into_box(&self.conn_dd_revealer, &self.android_conn_dd_slot);
+        } else {
+            reparent_into_box(&self.conn_dd_card, &self.macos_conn_popup_slot);
+        }
         reparent_into_box(
             &self.out_dev_revealer,
             if is_android {
@@ -1910,6 +2256,7 @@ impl QuickSettingsPanel {
         self.conn_dd_revealer.set_transition_duration(scale(230.0));
         self.conn_dd_stack.set_transition_duration(scale(150.0));
         self.wifi_pw_revealer.set_transition_duration(scale(190.0));
+        self.audio_drawer_revealer.set_transition_duration(scale(220.0));
         self.out_dev_revealer.set_transition_duration(scale(220.0));
         self.in_dev_revealer.set_transition_duration(scale(220.0));
     }
@@ -1964,6 +2311,12 @@ impl QuickSettingsPanel {
         }
         self.sys_tx.send(SystemAction::RefreshNow);
         self.refresh_brightness();
+        self.sync_header_date_if_changed();
+        sync_dnd_circle_ui(
+            &self.dnd_btn,
+            &self.dnd_icon,
+            self.notif_store.is_do_not_disturb(),
+        );
         if self.is_android.get() {
             self.sync_android_clock_if_changed();
             self.android_scroller.vadjustment().set_value(0.0);
@@ -2048,17 +2401,62 @@ impl QuickSettingsPanel {
         self.close_conn_dropdown(true);
     }
 
+    fn toggle_audio_drawer(&self) {
+        let open = !self.audio_drawer_revealer.reveals_child();
+        self.set_audio_drawer_open(open);
+    }
+
+    fn set_audio_drawer_open(&self, open: bool) {
+        if open {
+            self.close_conn_dropdown(false);
+            let dur = if self.motion_enabled.get() {
+                ((220.0 / self.speed_scale.get()).round() as u32).clamp(100, 360)
+            } else {
+                0
+            };
+            self.audio_drawer_revealer.set_transition_duration(dur);
+            self.media_output_btn.add_css_class("active");
+            if self.motion_enabled.get() {
+                trigger_drawer_spring_entrance(self.audio_drawer_card.upcast_ref());
+            }
+            self.audio_drawer_revealer.set_reveal_child(true);
+            // Auto-expand the Output device list inside the drawer so switching sinks is 1 click.
+            let prev = self.out_dev_revealer.transition_duration();
+            self.out_dev_revealer.set_transition_duration(0);
+            self.out_dev_revealer.set_reveal_child(true);
+            self.out_dev_revealer.set_transition_duration(prev);
+            self.out_dev_btn.add_css_class("dropdown-open");
+            self.out_dev_chevron.add_css_class("expanded");
+        } else {
+            let dur = if self.motion_enabled.get() {
+                ((170.0 / self.speed_scale.get()).round() as u32).clamp(75, 280)
+            } else {
+                0
+            };
+            self.audio_drawer_revealer.set_transition_duration(dur);
+            self.audio_drawer_revealer.set_reveal_child(false);
+            self.audio_drawer_card.remove_css_class("dd-entering");
+            self.media_output_btn.remove_css_class("active");
+        }
+    }
+
     fn collapse_audio_dropdowns_immediate(&self) {
         self.android_scroll_gen
             .set(self.android_scroll_gen.get().wrapping_add(1));
+        let prev_drawer = self.audio_drawer_revealer.transition_duration();
         let prev_out = self.out_dev_revealer.transition_duration();
         let prev_in = self.in_dev_revealer.transition_duration();
+        self.audio_drawer_revealer.set_transition_duration(0);
         self.out_dev_revealer.set_transition_duration(0);
         self.in_dev_revealer.set_transition_duration(0);
+        self.audio_drawer_revealer.set_reveal_child(false);
         self.out_dev_revealer.set_reveal_child(false);
         self.in_dev_revealer.set_reveal_child(false);
+        self.audio_drawer_revealer.set_transition_duration(prev_drawer);
         self.out_dev_revealer.set_transition_duration(prev_out);
         self.in_dev_revealer.set_transition_duration(prev_in);
+        self.audio_drawer_card.remove_css_class("dd-entering");
+        self.media_output_btn.remove_css_class("active");
         self.out_dev_list.remove_css_class("dd-entering");
         self.in_dev_list.remove_css_class("dd-entering");
         self.out_dev_chevron.remove_css_class("expanded");
@@ -2187,6 +2585,12 @@ impl QuickSettingsPanel {
     }
 
     fn close_conn_dropdown(&self, immediate: bool) {
+        let prev_origin = match self.active_conn_dd.get() {
+            ActiveConnDropdown::None => self.last_popup_origin.get(),
+            other => other,
+        };
+        let gen_id = self.conn_popup_gen.get().wrapping_add(1);
+        self.conn_popup_gen.set(gen_id);
         self.active_conn_dd.set(ActiveConnDropdown::None);
         self.wifi_pill.remove_css_class("dropdown-open");
         self.bt_pill.remove_css_class("dropdown-open");
@@ -2201,20 +2605,56 @@ impl QuickSettingsPanel {
         self.wifi_pw_revealer.set_reveal_child(false);
         *self.wifi_pw_ssid.borrow_mut() = None;
 
-        if immediate {
-            let prev = self.conn_dd_revealer.transition_duration();
-            self.conn_dd_revealer.set_transition_duration(0);
-            self.conn_dd_revealer.set_reveal_child(false);
-            self.conn_dd_revealer.set_transition_duration(prev);
-        } else {
-            if self.motion_enabled.get() {
-                let dur = ((175.0 / self.speed_scale.get()).round() as u32).clamp(80, 290);
-                self.conn_dd_revealer.set_transition_duration(dur);
+        // macOS centered origin-morph popup dismissal
+        self.main_page.remove_css_class("popup-dimmed");
+        if !self.is_android.get() {
+            if immediate || !self.motion_enabled.get() || !self.conn_popup_layer.is_visible() {
+                self.conn_popup_card.remove_css_class("popup-prep");
+                self.conn_popup_card.remove_css_class("from-wifi");
+                self.conn_popup_card.remove_css_class("from-bt");
+                self.conn_popup_layer.set_visible(false);
             } else {
-                self.conn_dd_revealer.set_transition_duration(0);
+                let origin_cls = if prev_origin == ActiveConnDropdown::Bluetooth {
+                    "from-bt"
+                } else {
+                    "from-wifi"
+                };
+                self.conn_popup_card.remove_css_class("popup-prep");
+                self.conn_popup_card.remove_css_class("from-wifi");
+                self.conn_popup_card.remove_css_class("from-bt");
+                self.conn_popup_card.add_css_class(origin_cls);
+
+                let layer = self.conn_popup_layer.clone();
+                let card = self.conn_popup_card.clone();
+                let gen_c = Rc::clone(&self.conn_popup_gen);
+                let hide_ms = ((220.0 / self.speed_scale.get()).round() as u64).clamp(110, 360);
+                glib::timeout_add_local_once(Duration::from_millis(hide_ms), move || {
+                    if gen_c.get() == gen_id {
+                        layer.set_visible(false);
+                        card.remove_css_class("from-wifi");
+                        card.remove_css_class("from-bt");
+                        card.remove_css_class("popup-prep");
+                    }
+                });
             }
-            self.conn_dd_revealer.set_reveal_child(false);
+        } else {
+            self.conn_popup_layer.set_visible(false);
+            if immediate {
+                let prev = self.conn_dd_revealer.transition_duration();
+                self.conn_dd_revealer.set_transition_duration(0);
+                self.conn_dd_revealer.set_reveal_child(false);
+                self.conn_dd_revealer.set_transition_duration(prev);
+            } else {
+                if self.motion_enabled.get() {
+                    let dur = ((175.0 / self.speed_scale.get()).round() as u32).clamp(80, 290);
+                    self.conn_dd_revealer.set_transition_duration(dur);
+                } else {
+                    self.conn_dd_revealer.set_transition_duration(0);
+                }
+                self.conn_dd_revealer.set_reveal_child(false);
+            }
         }
+
         if gtk4_layer_shell::is_supported() && self.is_open.get() {
             self.window.set_keyboard_mode(KeyboardMode::OnDemand);
         }
@@ -2232,6 +2672,13 @@ impl QuickSettingsPanel {
         } else {
             0
         };
+        if self.audio_drawer_revealer.reveals_child() {
+            self.audio_drawer_revealer
+                .set_transition_duration(close_audio_dur);
+            self.audio_drawer_card.remove_css_class("dd-entering");
+            self.audio_drawer_revealer.set_reveal_child(false);
+        }
+        self.media_output_btn.remove_css_class("active");
         if self.out_dev_revealer.reveals_child() {
             self.out_dev_revealer
                 .set_transition_duration(close_audio_dur);
@@ -2255,9 +2702,14 @@ impl QuickSettingsPanel {
         self.wifi_pw_revealer.set_reveal_child(false);
         *self.wifi_pw_ssid.borrow_mut() = None;
 
+        let already_open_macos = !self.is_android.get() && self.conn_popup_layer.is_visible()
+            && self.active_conn_dd.get() != ActiveConnDropdown::None;
         let already_revealed = self.conn_dd_revealer.reveals_child();
         let prev_target = self.active_conn_dd.get();
+        let gen_id = self.conn_popup_gen.get().wrapping_add(1);
+        self.conn_popup_gen.set(gen_id);
         self.active_conn_dd.set(target);
+        self.last_popup_origin.set(target);
 
         match target {
             ActiveConnDropdown::Wifi => {
@@ -2311,6 +2763,52 @@ impl QuickSettingsPanel {
                 self.load_bluetooth_devices(false);
             }
             ActiveConnDropdown::None => unreachable!(),
+        }
+
+        if !self.is_android.get() {
+            let origin_cls = if target == ActiveConnDropdown::Bluetooth {
+                "from-bt"
+            } else {
+                "from-wifi"
+            };
+            if already_open_macos || !self.motion_enabled.get() {
+                self.conn_popup_card.remove_css_class("popup-prep");
+                self.conn_popup_card.remove_css_class("from-wifi");
+                self.conn_popup_card.remove_css_class("from-bt");
+                self.conn_popup_layer.set_visible(true);
+                self.main_page.add_css_class("popup-dimmed");
+            } else {
+                // Commit starting transform anchored to the trigger pill (top-left Wi-Fi / top-right Bluetooth),
+                // then release on paint frame 2 so the card glides & scales smoothly into center while
+                // Quick Settings gently recedes behind it.
+                self.conn_popup_card.add_css_class("popup-prep");
+                self.conn_popup_card.remove_css_class("from-wifi");
+                self.conn_popup_card.remove_css_class("from-bt");
+                self.conn_popup_card.add_css_class(origin_cls);
+                self.conn_popup_layer.set_visible(true);
+
+                let card = self.conn_popup_card.clone();
+                let main_p = self.main_page.clone();
+                let gen_c = Rc::clone(&self.conn_popup_gen);
+                let ticks = Rc::new(Cell::new(0u8));
+                card.add_tick_callback(move |w, _| {
+                    if gen_c.get() != gen_id {
+                        return glib::ControlFlow::Break;
+                    }
+                    let n = ticks.get().saturating_add(1);
+                    ticks.set(n);
+                    if n >= 2 {
+                        w.remove_css_class("popup-prep");
+                        w.remove_css_class("from-wifi");
+                        w.remove_css_class("from-bt");
+                        main_p.add_css_class("popup-dimmed");
+                        glib::ControlFlow::Break
+                    } else {
+                        glib::ControlFlow::Continue
+                    }
+                });
+            }
+            return;
         }
 
         if self.motion_enabled.get() {
@@ -2611,10 +3109,7 @@ impl QuickSettingsPanel {
 
                 clear_box(&self.bt_dd_list);
                 if devs.is_empty() {
-                    append_placeholder(
-                        &self.bt_dd_list,
-                        "No Bluetooth devices — tap refresh to scan",
-                    );
+                    append_bt_empty_state(&self.bt_dd_list, "No paired devices available");
                     return;
                 }
                 let animate = self.motion_enabled.get() && !had_rows;
@@ -2828,20 +3323,17 @@ impl QuickSettingsPanel {
 
     fn refresh_brightness(&self) {
         if let Some(pct) = read_backlight_percent() {
-            self.brightness_card.set_visible(true);
-            self.sliders_divider.set_visible(true);
+            self.brightness_pill.widget().set_visible(true);
             self.android_brightness_card.set_visible(true);
             self.android_scroller
                 .set_min_content_height(ANDROID_QS_MIN_HEIGHT_WITH_BRIGHTNESS);
             self.syncing.set(true);
-            self.brightness_scale.set_value(f64::from(pct));
-            self.brightness_pct_label.set_text(&format!("{pct}%"));
+            self.brightness_pill.set_value(f64::from(pct));
             self.android_brightness_scale.set_value(f64::from(pct));
             self.android_brightness_pct.set_text(&format!("{pct}%"));
             self.syncing.set(false);
         } else {
-            self.brightness_card.set_visible(false);
-            self.sliders_divider.set_visible(false);
+            self.brightness_pill.widget().set_visible(false);
             self.android_brightness_card.set_visible(false);
             self.android_scroller
                 .set_min_content_height(ANDROID_QS_MIN_HEIGHT_NO_BRIGHTNESS);
@@ -2850,8 +3342,13 @@ impl QuickSettingsPanel {
 
     pub fn update_appearance(&self, appearance: &AppearanceInfo) {
         let light = appearance.theme == "neon_light" || appearance.theme == "light";
+        let accent = parse_hex_rgb_f64(&appearance.accent_color);
         self.is_light_theme.set(light);
+        self.accent_rgb.set(accent);
         self.clock_24h.set(appearance.clock_24h);
+        self.brightness_pill.set_theme(light, accent);
+        self.volume_pill.set_theme(light, accent);
+        self.media_art_area.queue_draw();
         if self.is_android.get() && self.is_open.get() {
             self.sync_android_clock_if_changed();
         }
@@ -2879,7 +3376,6 @@ impl QuickSettingsPanel {
             &self.tiling_btn,
             &self.tiling_layout_btn,
             &self.tiling_layout_icon,
-            &self.tiling_layout_lbl,
             wb.auto_tiling,
             layout,
         );
@@ -2931,15 +3427,23 @@ impl QuickSettingsPanel {
             self.header_battery_icon.set_kind(bat_kind);
             self.header_battery_lbl.set_text(&pct_text);
             self.header_battery_box.set_visible(true);
-            self.header_title_lbl.set_visible(false);
             self.android_battery_icon.set_kind(bat_kind);
             self.android_battery_lbl.set_text(&pct_text);
             self.android_battery_pill.set_visible(true);
         } else {
             self.header_battery_box.set_visible(false);
-            self.header_title_lbl.set_visible(true);
             self.android_battery_pill.set_visible(false);
         }
+
+        // Sync Do Not Disturb circle live
+        sync_dnd_circle_ui(
+            &self.dnd_btn,
+            &self.dnd_icon,
+            self.notif_store.is_do_not_disturb(),
+        );
+
+        // Live MPRIS Media Player card
+        self.apply_media_status(&snap.media);
 
         // Wi-Fi tile + inline dropdown switch & live signal/off icon (macOS + Android)
         self.wifi_enabled_state.set(snap.network.wifi_enabled);
@@ -3015,7 +3519,8 @@ impl QuickSettingsPanel {
                 .as_deref()
                 .unwrap_or("Speakers");
             let short_sink = compact_audio_device_name(sink);
-            self.audio_card.set_tooltip_text(Some(sink));
+            self.media_output_btn
+                .set_tooltip_text(Some(&format!("Audio Output: {sink}")));
             self.android_audio_card.set_tooltip_text(Some(sink));
             self.out_dev_lbl.set_text(&short_sink);
             self.android_out_dev_lbl.set_text(&short_sink);
@@ -3036,6 +3541,8 @@ impl QuickSettingsPanel {
             let vol_text = format!("{pct}%");
             self.volume_scale.set_value(f64::from(pct));
             self.vol_pct_label.set_text(&vol_text);
+            self.volume_pill.set_value(f64::from(pct));
+            self.volume_pill.set_muted(snap.audio.muted);
             self.android_volume_scale.set_value(f64::from(pct));
             self.android_vol_pct.set_text(&vol_text);
             let icon = if snap.audio.muted || pct == 0 {
@@ -3045,13 +3552,11 @@ impl QuickSettingsPanel {
             } else {
                 QsIconKind::SpeakerLow
             };
-            self.mute_icon.set_kind(icon);
+            self.volume_pill.set_icon(icon);
             self.android_mute_icon.set_kind(icon);
             if snap.audio.muted {
-                self.mute_btn.add_css_class("muted");
                 self.android_mute_btn.add_css_class("muted");
             } else {
-                self.mute_btn.remove_css_class("muted");
                 self.android_mute_btn.remove_css_class("muted");
             }
 
@@ -3082,12 +3587,23 @@ impl QuickSettingsPanel {
                 QsIconKind::Mic
             };
             self.mic_mute_icon.set_kind(mic_icon);
+            self.mic_toggle_icon.set_kind(mic_icon);
             self.android_mic_mute_icon.set_kind(mic_icon);
             if snap.audio.mic_muted {
                 self.mic_mute_btn.add_css_class("muted");
+                self.mic_toggle_btn.remove_css_class("qs-accent-blue");
+                self.mic_toggle_btn.add_css_class("qs-accent-red");
+                self.mic_toggle_btn.add_css_class("active");
+                self.mic_toggle_btn
+                    .set_tooltip_text(Some(&format!("Microphone muted — {source} (click to unmute)")));
                 self.android_mic_mute_btn.add_css_class("muted");
             } else {
                 self.mic_mute_btn.remove_css_class("muted");
+                self.mic_toggle_btn.remove_css_class("qs-accent-red");
+                self.mic_toggle_btn.add_css_class("qs-accent-blue");
+                self.mic_toggle_btn.remove_css_class("active");
+                self.mic_toggle_btn
+                    .set_tooltip_text(Some(&format!("Mute microphone — {source}")));
                 self.android_mic_mute_btn.remove_css_class("muted");
             }
         } else {
@@ -3121,6 +3637,43 @@ impl QuickSettingsPanel {
         );
 
         self.syncing.set(false);
+    }
+
+    fn apply_media_status(&self, media: &MediaStatus) {
+        *self.media_bus_name.borrow_mut() = media.bus_name.clone();
+        let has_player = media.available;
+        self.media_prev_btn.set_sensitive(has_player);
+        self.media_play_btn.set_sensitive(has_player);
+        self.media_next_btn.set_sensitive(has_player);
+
+        let title = media
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if has_player { "Media Ready" } else { "Not Playing" });
+        let subtitle = format_media_subtitle(
+            media.artist.as_deref(),
+            media.player_name.as_deref(),
+            has_player,
+        );
+        self.media_title_lbl.set_text(title);
+        self.media_sub_lbl.set_text(&subtitle);
+        self.media_play_icon.set_kind(if media.playing {
+            QsIconKind::Pause
+        } else {
+            QsIconKind::Play
+        });
+
+        let next_art = media.art_path.as_deref().map(str::to_string);
+        if *self.media_art_path.borrow() != next_art {
+            let loaded = next_art
+                .as_deref()
+                .and_then(|p| gdk_pixbuf::Pixbuf::from_file_at_scale(p, 128, 128, true).ok());
+            *self.media_art_path.borrow_mut() = next_art;
+            *self.media_art_pixbuf.borrow_mut() = loaded;
+            self.media_art_area.queue_draw();
+        }
     }
 }
 
@@ -3309,6 +3862,25 @@ fn append_placeholder(bx: &GtkBox, text: &str) {
     bx.append(&lbl);
 }
 
+fn append_bt_empty_state(bx: &GtkBox, text: &str) {
+    let col = GtkBox::new(Orientation::Vertical, 10);
+    col.set_halign(Align::Center);
+    col.set_valign(Align::Center);
+    col.set_vexpand(true);
+    col.set_margin_top(26);
+    col.set_margin_bottom(26);
+
+    let icon = QsVectorIcon::new(QsIconKind::Bluetooth, 34);
+    icon.add_css_class("neon-qs-empty-icon");
+    let lbl = Label::new(Some(text));
+    lbl.add_css_class("neon-cc-sub");
+    lbl.set_halign(Align::Center);
+
+    col.append(icon.widget());
+    col.append(&lbl);
+    bx.append(&col);
+}
+
 fn compact_audio_device_name(raw: &str) -> String {
     let cleaned = raw
         .replace("Family 17h/19h/1ah HD Audio Controller", "Built-in Audio")
@@ -3332,12 +3904,12 @@ fn compact_audio_device_name(raw: &str) -> String {
     }
 }
 
-/// Builds a split connectivity pill (left toggle + right `⌄` inline dropdown chevron).
+/// Builds a large OriginOS/iOS-style split connectivity pill (left icon+label toggle, right `⌄` drawer trigger).
 fn build_split_connectivity_pill(
     icon_kind: QsIconKind,
     title: &str,
     subtitle: &str,
-) -> (GtkBox, QsCircleBadge, Button, Label, Button, QsVectorIcon) {
+) -> (GtkBox, QsVectorIcon, Button, Label, Button, QsVectorIcon) {
     let pill = GtkBox::new(Orientation::Horizontal, 0);
     pill.add_css_class("neon-qs-split-pill");
     pill.set_hexpand(true);
@@ -3346,13 +3918,13 @@ fn build_split_connectivity_pill(
     main_btn.add_css_class("neon-qs-split-main");
     main_btn.set_hexpand(true);
 
-    let main_row = GtkBox::new(Orientation::Horizontal, 7);
+    let main_row = GtkBox::new(Orientation::Horizontal, 10);
     main_row.set_valign(Align::Center);
 
-    let icon_circle = QsCircleBadge::new(Some(icon_kind), 28, 15);
-    icon_circle.add_css_class("neon-qs-tile-icon-circle");
+    let icon = QsVectorIcon::new(icon_kind, 21);
+    icon.add_css_class("neon-qs-pill-icon");
 
-    let text = GtkBox::new(Orientation::Vertical, 0);
+    let text = GtkBox::new(Orientation::Vertical, 1);
     text.set_hexpand(true);
     text.set_valign(Align::Center);
 
@@ -3364,12 +3936,12 @@ fn build_split_connectivity_pill(
     sub_lbl.add_css_class("neon-qs-pill-sub");
     sub_lbl.set_halign(Align::Start);
     sub_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    sub_lbl.set_max_width_chars(11);
+    sub_lbl.set_max_width_chars(9);
 
     text.append(&title_lbl);
     text.append(&sub_lbl);
 
-    main_row.append(icon_circle.widget());
+    main_row.append(icon.widget());
     main_row.append(&text);
     main_btn.set_child(Some(&main_row));
 
@@ -3388,7 +3960,7 @@ fn build_split_connectivity_pill(
     pill.append(&sep);
     pill.append(&arrow_btn);
 
-    (pill, icon_circle, main_btn, sub_lbl, arrow_btn, arrow_icon)
+    (pill, icon, main_btn, sub_lbl, arrow_btn, arrow_icon)
 }
 
 /// Builds the compact inline dropdown header (`[Icon] Title / Status ... [Scan] [Switch]`).
@@ -3476,59 +4048,485 @@ fn build_device_dropdown_pill(initial_text: &str) -> (Button, Label, QsVectorIco
     (btn, lbl, chevron)
 }
 
-/// Builds a compact Liquid Glass circular quick-toggle button with a short label below.
-fn build_hyperos_circle_tile(
+/// Builds a pure 56×56 circular icon toggle matching the clean OriginOS/iOS grid.
+fn build_origin_circle_tile(
     icon_kind: QsIconKind,
-    label: &str,
-) -> (GtkBox, Button, QsCircleBadge, Label) {
-    let col = GtkBox::new(Orientation::Vertical, 4);
-    col.set_halign(Align::Center);
-    col.set_valign(Align::Center);
-    col.set_hexpand(true);
-
+    tooltip: &str,
+    color_class: &str,
+) -> (Button, QsVectorIcon) {
     let btn = new_qs_button();
     btn.add_css_class("neon-qs-circle-btn");
-    btn.set_size_request(44, 44);
+    btn.add_css_class(color_class);
+    btn.set_size_request(QS_CIRCLE_BTN_SIZE, QS_CIRCLE_BTN_SIZE);
     btn.set_hexpand(false);
     btn.set_vexpand(false);
     btn.set_halign(Align::Center);
     btn.set_valign(Align::Center);
+    btn.set_tooltip_text(Some(tooltip));
 
-    let badge = QsCircleBadge::new(Some(icon_kind), 44, 19);
-    badge.add_css_class("neon-qs-circle-badge");
-    btn.set_child(Some(badge.widget()));
+    let icon = QsVectorIcon::new(icon_kind, 22);
+    icon.add_css_class("neon-qs-circle-icon");
+    btn.set_child(Some(icon.widget()));
+    (btn, icon)
+}
 
-    let lbl = Label::new(Some(label));
-    lbl.add_css_class("neon-qs-circle-lbl");
-    lbl.set_halign(Align::Center);
-    lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-
-    col.append(&btn);
-    col.append(&lbl);
-    (col, btn, badge, lbl)
+fn sync_dnd_circle_ui(btn: &Button, icon: &QsVectorIcon, dnd_on: bool) {
+    if dnd_on {
+        btn.add_css_class("active");
+        icon.set_kind(QsIconKind::BellOff);
+        btn.set_tooltip_text(Some("Do Not Disturb: On (click to allow notifications)"));
+    } else {
+        btn.remove_css_class("active");
+        icon.set_kind(QsIconKind::Bell);
+        btn.set_tooltip_text(Some("Do Not Disturb: Off (click to silence notifications)"));
+    }
 }
 
 fn sync_tiling_tiles_ui(
     tiling_btn: &Button,
     layout_btn: &Button,
-    layout_icon: &QsCircleBadge,
-    layout_lbl: &Label,
+    layout_icon: &QsVectorIcon,
     enabled: bool,
     layout: &str,
 ) {
     let is_master = layout.eq_ignore_ascii_case("master_stack");
-    layout_lbl.set_text(if is_master { "Master" } else { "Dwindle" });
     layout_icon.set_kind(if is_master {
         QsIconKind::LayoutMaster
     } else {
         QsIconKind::LayoutDwindle
     });
+    layout_btn.set_tooltip_text(Some(if is_master {
+        "Tiling Layout: Master–Stack (click for Dwindle)"
+    } else {
+        "Tiling Layout: Dwindle (click for Master–Stack)"
+    }));
     if enabled {
         tiling_btn.add_css_class("active");
         layout_btn.add_css_class("active");
     } else {
         tiling_btn.remove_css_class("active");
         layout_btn.remove_css_class("active");
+    }
+}
+
+fn parse_hex_rgb_f64(hex: &str) -> (f64, f64, f64) {
+    let s = hex.trim().strip_prefix('#').unwrap_or("");
+    if s.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&s[0..2], 16),
+            u8::from_str_radix(&s[2..4], 16),
+            u8::from_str_radix(&s[4..6], 16),
+        )
+    {
+        return (
+            f64::from(r) / 255.0,
+            f64::from(g) / 255.0,
+            f64::from(b) / 255.0,
+        );
+    }
+    (10.0 / 255.0, 132.0 / 255.0, 1.0)
+}
+
+fn format_media_subtitle(artist: Option<&str>, player_name: Option<&str>, available: bool) -> String {
+    if !available {
+        return "No active media".to_string();
+    }
+    match (
+        artist.map(str::trim).filter(|s| !s.is_empty()),
+        player_name.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(a), Some(p)) if !a.eq_ignore_ascii_case(p) => format!("{a} · {p}"),
+        (Some(a), _) => a.to_string(),
+        (None, Some(p)) => p.to_string(),
+        (None, None) => "Connected player".to_string(),
+    }
+}
+
+fn vertical_slider_value_from_y(y: f64, height: f64, min: f64, max: f64) -> f64 {
+    if height <= 1.0 || max <= min {
+        return min;
+    }
+    let frac = (1.0 - y / height).clamp(0.0, 1.0);
+    min + frac * (max - min)
+}
+
+fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -0.5 * PI, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, 0.5 * PI);
+    cr.arc(x + r, y + h - r, r, 0.5 * PI, PI);
+    cr.arc(x + r, y + r, r, PI, 1.5 * PI);
+    cr.close_path();
+}
+
+fn draw_album_art_surface(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    scale: i32,
+    pixbuf: Option<&gdk_pixbuf::Pixbuf>,
+    light: bool,
+) {
+    cr.save().ok();
+    rounded_rect_path(cr, 0.0, 0.0, w, h, 10.0);
+    cr.clip();
+
+    if let Some(pb) = pixbuf {
+        let pw = pb.width() as f64;
+        let ph = pb.height() as f64;
+        if pw > 0.0 && ph > 0.0 {
+            let s = (w / pw).max(h / ph);
+            let dw = pw * s;
+            let dh = ph * s;
+            let ox = (w - dw) * 0.5;
+            let oy = (h - dh) * 0.5;
+            cr.save().ok();
+            cr.translate(ox, oy);
+            cr.scale(s, s);
+            cr.set_source_pixbuf(pb, 0.0, 0.0);
+            let _ = cr.paint();
+            cr.restore().ok();
+        }
+    } else {
+        if light {
+            cr.set_source_rgb(0.902, 0.902, 0.925);
+        } else {
+            cr.set_source_rgb(0.196, 0.196, 0.220);
+        }
+        let _ = cr.paint();
+
+        let glyph_rgba = if light {
+            (0.43, 0.43, 0.45, 0.92)
+        } else {
+            (0.82, 0.82, 0.86, 0.92)
+        };
+        if let Some(surf) = render_supersampled_icon(QsIconKind::MusicNote, 20, 20, scale, glyph_rgba)
+        {
+            surf.set_device_scale(scale as f64, scale as f64);
+            let _ = cr.set_source_surface(&surf, (w - 20.0) * 0.5, (h - 20.0) * 0.5);
+            let _ = cr.paint();
+        }
+    }
+
+    cr.restore().ok();
+    rounded_rect_path(cr, 0.5, 0.5, (w - 1.0).max(0.0), (h - 1.0).max(0.0), 9.5);
+    cr.set_line_width(1.0);
+    if light {
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.08);
+    } else {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
+    }
+    let _ = cr.stroke();
+}
+
+struct VerticalSliderState {
+    min: f64,
+    max: f64,
+    value: f64,
+    light: bool,
+    muted: bool,
+    dragging: bool,
+    icon_kind: QsIconKind,
+    active_icon_rgb: (f64, f64, f64),
+    on_changed: Option<Rc<dyn Fn(f64)>>,
+}
+
+/// Custom solid vertical fill-pill slider matching the OriginOS/iOS Control Center reference.
+#[derive(Clone)]
+struct VerticalPillSlider {
+    area: DrawingArea,
+    state: Rc<RefCell<VerticalSliderState>>,
+}
+
+impl VerticalPillSlider {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        width: i32,
+        height: i32,
+        min: f64,
+        max: f64,
+        initial: f64,
+        icon_kind: QsIconKind,
+        active_icon_rgb: (f64, f64, f64),
+        on_right_click: Option<Box<dyn Fn()>>,
+    ) -> Self {
+        let area = DrawingArea::new();
+        area.set_content_width(width);
+        area.set_content_height(height);
+        area.set_size_request(width, height);
+        area.set_hexpand(false);
+        area.set_vexpand(false);
+        area.set_valign(Align::Fill);
+        area.add_css_class("neon-qs-vert-pill");
+
+        let state = Rc::new(RefCell::new(VerticalSliderState {
+            min,
+            max,
+            value: initial.clamp(min, max),
+            light: false,
+            muted: false,
+            dragging: false,
+            icon_kind,
+            active_icon_rgb,
+            on_changed: None,
+        }));
+
+        {
+            let st = Rc::clone(&state);
+            area.set_draw_func(move |w_ref, cr, w, h| {
+                let s = st.borrow();
+                let wf = w as f64;
+                let hf = h as f64;
+                let radius = 22.0;
+                let frac = if s.max > s.min {
+                    ((s.value - s.min) / (s.max - s.min)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+
+                // Clip entire pill to rounded 22px silhouette
+                cr.save().ok();
+                rounded_rect_path(cr, 0.0, 0.0, wf, hf, radius);
+                cr.clip();
+
+                // Solid Settings-style track background (zero blur/glass)
+                if s.light {
+                    cr.set_source_rgb(0.894, 0.894, 0.918); // #E4E4EA
+                } else {
+                    cr.set_source_rgb(0.196, 0.196, 0.220); // #323238
+                }
+                let _ = cr.paint();
+
+                // Live system accent rising fill (muted uses subdued neutral fill)
+                let fill_h = hf * frac;
+                let (ar, ag, ab) = s.active_icon_rgb;
+                if fill_h > 0.5 {
+                    if s.muted {
+                        if s.light {
+                            cr.set_source_rgb(0.76, 0.76, 0.80);
+                        } else {
+                            cr.set_source_rgb(0.32, 0.32, 0.36);
+                        }
+                    } else {
+                        cr.set_source_rgb(ar, ag, ab);
+                    }
+                    cr.rectangle(0.0, hf - fill_h, wf, fill_h + 1.0);
+                    let _ = cr.fill();
+                }
+
+                // Crisp 4× supersampled icon anchored cleanly near bottom; adapts color to fill coverage
+                let icon_size = 22;
+                let scale = w_ref.scale_factor().max(1);
+                let icon_center_from_bottom = 16.0 + icon_size as f64 * 0.5;
+                let icon_on_fill = !s.muted && fill_h >= icon_center_from_bottom;
+                let accent_lum = 0.2126 * ar + 0.7152 * ag + 0.0722 * ab;
+                let icon_rgba = if s.muted {
+                    (1.0, 0.231, 0.188, 1.0) // #FF3B30
+                } else if icon_on_fill {
+                    if accent_lum > 0.76 {
+                        (0.09, 0.10, 0.13, 0.96)
+                    } else {
+                        (1.0, 1.0, 1.0, 0.98)
+                    }
+                } else if s.light {
+                    (0.114, 0.114, 0.122, 0.86)
+                } else {
+                    (0.961, 0.961, 0.969, 0.90)
+                };
+                if let Some(surf) =
+                    render_supersampled_icon(s.icon_kind, icon_size, icon_size, scale, icon_rgba)
+                {
+                    surf.set_device_scale(scale as f64, scale as f64);
+                    let ix = (wf - icon_size as f64) * 0.5;
+                    let iy = hf - 16.0 - icon_size as f64;
+                    let _ = cr.set_source_surface(&surf, ix, iy);
+                    let _ = cr.paint();
+                }
+
+                // Subtle live percentage readout while dragging or above 100% boost
+                if s.dragging || s.value > 100.5 {
+                    let text = format!("{:.0}%", s.value.round());
+                    let top_on_fill = !s.muted && fill_h > hf - 24.0;
+                    if top_on_fill {
+                        if accent_lum > 0.76 {
+                            cr.set_source_rgba(0.09, 0.10, 0.13, 0.92);
+                        } else {
+                            cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+                        }
+                    } else if s.light {
+                        cr.set_source_rgba(0.114, 0.114, 0.122, 0.85);
+                    } else {
+                        cr.set_source_rgba(0.961, 0.961, 0.969, 0.90);
+                    }
+                    cr.select_font_face("Inter", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+                    cr.set_font_size(10.5);
+                    if let Ok(ext) = cr.text_extents(&text) {
+                        cr.move_to((wf - ext.width()) * 0.5 - ext.x_bearing(), 20.0);
+                        let _ = cr.show_text(&text);
+                    }
+                }
+
+                cr.restore().ok();
+
+                // Crisp 1px Settings hairline border
+                rounded_rect_path(cr, 0.5, 0.5, (wf - 1.0).max(0.0), (hf - 1.0).max(0.0), radius - 0.5);
+                cr.set_line_width(1.0);
+                if s.light {
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.08);
+                } else {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.08);
+                }
+                let _ = cr.stroke();
+            });
+        }
+
+        let slider = Self { area, state };
+
+        // Left-click jump
+        {
+            let sl = slider.clone();
+            let click = GestureClick::new();
+            click.set_button(1);
+            click.connect_pressed(move |_, _, _x, y| {
+                let h = sl.area.height() as f64;
+                sl.apply_pointer_y(y, h, true);
+            });
+            slider.area.add_controller(click);
+        }
+
+        // Right-click optional action (e.g. mute toggle on Volume pill)
+        if let Some(cb) = on_right_click {
+            let rclick = GestureClick::new();
+            rclick.set_button(3);
+            rclick.connect_pressed(move |_, _, _, _| cb());
+            slider.area.add_controller(rclick);
+        }
+
+        // Smooth 1:1 vertical drag
+        {
+            let sl = slider.clone();
+            let drag = GestureDrag::new();
+            drag.set_button(1);
+            let start_y = Rc::new(Cell::new(0.0_f64));
+            {
+                let sl_b = sl.clone();
+                let sy = Rc::clone(&start_y);
+                drag.connect_drag_begin(move |_, _x, y| {
+                    sy.set(y);
+                    sl_b.state.borrow_mut().dragging = true;
+                    let h = sl_b.area.height() as f64;
+                    sl_b.apply_pointer_y(y, h, true);
+                });
+            }
+            {
+                let sl_u = sl.clone();
+                let sy = Rc::clone(&start_y);
+                drag.connect_drag_update(move |_, _dx, dy| {
+                    let h = sl_u.area.height() as f64;
+                    sl_u.apply_pointer_y(sy.get() + dy, h, true);
+                });
+            }
+            {
+                let sl_e = sl.clone();
+                drag.connect_drag_end(move |_, _, _| {
+                    sl_e.state.borrow_mut().dragging = false;
+                    sl_e.area.queue_draw();
+                });
+            }
+            slider.area.add_controller(drag);
+        }
+
+        // Vertical scroll wheel (±5% per notch)
+        {
+            let sl = slider.clone();
+            let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+            scroll.connect_scroll(move |_, _dx, dy| {
+                let delta = -dy * 5.0;
+                let (next, emit) = {
+                    let mut s = sl.state.borrow_mut();
+                    let nv = (s.value + delta).clamp(s.min, s.max);
+                    let changed = (nv - s.value).abs() > 0.01;
+                    s.value = nv;
+                    (nv, changed)
+                };
+                if emit {
+                    sl.area.queue_draw();
+                    sl.emit_changed(next);
+                }
+                glib::Propagation::Stop
+            });
+            slider.area.add_controller(scroll);
+        }
+
+        slider
+    }
+
+    fn widget(&self) -> &DrawingArea {
+        &self.area
+    }
+
+    fn connect_changed<F: Fn(f64) + 'static>(&self, cb: F) {
+        self.state.borrow_mut().on_changed = Some(Rc::new(cb));
+    }
+
+    fn set_value(&self, value: f64) {
+        let mut s = self.state.borrow_mut();
+        let clamped = value.clamp(s.min, s.max);
+        if (s.value - clamped).abs() > 0.05 {
+            s.value = clamped;
+            drop(s);
+            self.area.queue_draw();
+        }
+    }
+
+    fn set_icon(&self, kind: QsIconKind) {
+        let mut s = self.state.borrow_mut();
+        if s.icon_kind != kind {
+            s.icon_kind = kind;
+            drop(s);
+            self.area.queue_draw();
+        }
+    }
+
+    fn set_muted(&self, muted: bool) {
+        let mut s = self.state.borrow_mut();
+        if s.muted != muted {
+            s.muted = muted;
+            drop(s);
+            self.area.queue_draw();
+        }
+    }
+
+    fn set_theme(&self, light: bool, active_icon_rgb: (f64, f64, f64)) {
+        let mut s = self.state.borrow_mut();
+        if s.light != light || s.active_icon_rgb != active_icon_rgb {
+            s.light = light;
+            s.active_icon_rgb = active_icon_rgb;
+            drop(s);
+            self.area.queue_draw();
+        }
+    }
+
+    fn apply_pointer_y(&self, y: f64, h: f64, emit: bool) {
+        let (next, changed) = {
+            let mut s = self.state.borrow_mut();
+            let nv = vertical_slider_value_from_y(y, h, s.min, s.max);
+            let ch = (nv - s.value).abs() > 0.05;
+            s.value = nv;
+            (nv, ch)
+        };
+        self.area.queue_draw();
+        if emit && changed {
+            self.emit_changed(next);
+        }
+    }
+
+    fn emit_changed(&self, val: f64) {
+        let cb = self.state.borrow().on_changed.clone();
+        if let Some(cb) = cb {
+            cb(val);
+        }
     }
 }
 
@@ -3593,28 +4591,6 @@ fn set_active_power_seg(saver: &Button, balanced: &Button, perf: &Button, active
             btn.remove_css_class("active");
         }
     }
-}
-
-fn centered_slot_icon(kind: QsIconKind, pixel_size: i32, slot_px: i32, muted: bool) -> GtkBox {
-    let slot = GtkBox::new(Orientation::Horizontal, 0);
-    slot.set_size_request(slot_px, slot_px);
-    slot.set_hexpand(false);
-    slot.set_vexpand(false);
-    slot.set_halign(Align::Center);
-    slot.set_valign(Align::Center);
-
-    let icon = QsVectorIcon::new(kind, pixel_size);
-    icon.add_css_class(if muted {
-        "neon-cc-slider-icon-muted"
-    } else {
-        "neon-cc-slider-icon"
-    });
-    icon.widget().set_halign(Align::Center);
-    icon.widget().set_valign(Align::Center);
-    icon.widget().set_hexpand(true);
-    icon.widget().set_vexpand(true);
-    slot.append(icon.widget());
-    slot
 }
 
 /// Cleanly moves a shared widget (such as an inline dropdown `Revealer`) into a target `GtkBox`.
@@ -3841,5 +4817,54 @@ mod tests {
         assert!(css.contains(".neon-android-qs-split-tile"));
         assert!(css.contains(".neon-android-slider"));
         assert!(css.contains(".neon-android-dock-drawer-btn"));
+    }
+
+    #[test]
+    fn vertical_slider_math_and_media_subtitle_format_cleanly() {
+        assert!((vertical_slider_value_from_y(0.0, 148.0, 0.0, 150.0) - 150.0).abs() < 1e-6);
+        assert!((vertical_slider_value_from_y(148.0, 148.0, 0.0, 150.0) - 0.0).abs() < 1e-6);
+        assert!((vertical_slider_value_from_y(74.0, 148.0, 0.0, 150.0) - 75.0).abs() < 1e-6);
+        assert!((vertical_slider_value_from_y(-20.0, 148.0, 5.0, 100.0) - 100.0).abs() < 1e-6);
+        assert!((vertical_slider_value_from_y(200.0, 148.0, 5.0, 100.0) - 5.0).abs() < 1e-6);
+
+        assert_eq!(format_media_subtitle(None, None, false), "No active media");
+        assert_eq!(
+            format_media_subtitle(Some("Chris Brown"), Some("Rhythmbox"), true),
+            "Chris Brown · Rhythmbox"
+        );
+        assert_eq!(
+            format_media_subtitle(Some("Spotify"), Some("Spotify"), true),
+            "Spotify"
+        );
+        assert_eq!(
+            format_media_subtitle(None, Some("Brave"), true),
+            "Brave"
+        );
+    }
+
+    #[test]
+    fn vertical_slider_reentrant_callback_never_panics() {
+        let state = Rc::new(RefCell::new(VerticalSliderState {
+            min: 0.0,
+            max: 150.0,
+            value: 70.0,
+            light: true,
+            muted: false,
+            dragging: false,
+            icon_kind: QsIconKind::SpeakerHigh,
+            active_icon_rgb: (0.04, 0.52, 1.0),
+            on_changed: None,
+        }));
+        let st_cb = Rc::clone(&state);
+        state.borrow_mut().on_changed = Some(Rc::new(move |val| {
+            // Re-entrantly mutate slider state inside callback (exact pattern that previously panicked)
+            st_cb.borrow_mut().value = val.round().clamp(0.0, 150.0);
+            st_cb.borrow_mut().muted = false;
+        }));
+        let cb = state.borrow().on_changed.clone();
+        if let Some(cb) = cb {
+            cb(125.4);
+        }
+        assert!((state.borrow().value - 125.0).abs() < 1e-6);
     }
 }

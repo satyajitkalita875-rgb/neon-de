@@ -379,6 +379,14 @@ impl Spring1D {
     }
 }
 
+/// Keyboard lock key shown in Dynamic Island live indicator pills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyLockKind {
+    CapsLock,
+    NumLock,
+    ScrollLock,
+}
+
 /// Visual accent mode for the Dynamic Island backdrop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandAuraKind {
@@ -392,6 +400,7 @@ pub enum IslandAuraKind {
     Hud,
     Charging,
     Silent,
+    KeyLock { enabled: bool },
 }
 
 /// Draws the Dynamic Island body, shadow, and refined animated album-art neon rim.
@@ -551,7 +560,10 @@ pub fn draw_notch_backdrop(
         cr.set_source_rgba(1.0, 0.27, 0.23, 0.72);
         cr.set_line_width(1.2);
         let _ = cr.stroke();
-    } else if aura_kind == IslandAuraKind::Charging {
+    } else if matches!(
+        aura_kind,
+        IslandAuraKind::Charging | IslandAuraKind::KeyLock { enabled: true }
+    ) {
         cr.set_source_rgba(0.19, 0.82, 0.35, 0.30);
         cr.set_line_width(1.0);
         let _ = cr.stroke();
@@ -761,7 +773,10 @@ fn draw_liquid_glass_capsule(
     } else if paint.aura_kind == IslandAuraKind::Recording {
         cr.set_source_rgba(1.0, 0.27, 0.23, 0.76);
         cr.set_line_width(1.3);
-    } else if paint.aura_kind == IslandAuraKind::Charging {
+    } else if matches!(
+        paint.aura_kind,
+        IslandAuraKind::Charging | IslandAuraKind::KeyLock { enabled: true }
+    ) {
         cr.set_source_rgba(0.19, 0.82, 0.35, 0.42);
         cr.set_line_width(1.1);
     } else if paint.aura_kind == IslandAuraKind::Silent {
@@ -1063,6 +1078,86 @@ pub fn draw_apple_silent_pill(cr: &cairo::Context, w: f64, h: f64, silent: bool)
     }
 }
 
+/// Draws Apple Dynamic Island pill badge for Caps Lock, Num Lock, and Scroll Lock state changes.
+pub fn draw_apple_key_lock_pill(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    kind: KeyLockKind,
+    enabled: bool,
+) {
+    cr.set_antialias(cairo::Antialias::Best);
+    let r = h * 0.5;
+    rounded_rect_path(cr, 0.0, 0.0, w, h, r);
+    if enabled {
+        cr.set_source_rgba(0.188, 0.820, 0.345, 1.0); // Apple #30D158
+    } else {
+        cr.set_source_rgba(0.22, 0.22, 0.24, 1.0);
+    }
+    let _ = cr.fill();
+
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    if enabled {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
+    } else {
+        cr.set_source_rgba(0.76, 0.78, 0.82, 0.88);
+    }
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+
+    match kind {
+        KeyLockKind::CapsLock => {
+            // macOS ⇪ Caps Lock arrow + base bar
+            cr.set_line_width(1.65);
+            cr.new_sub_path();
+            cr.move_to(cx, cy - 6.0);
+            cr.line_to(cx + 5.1, cy - 0.9);
+            cr.line_to(cx + 2.2, cy - 0.9);
+            cr.line_to(cx + 2.2, cy + 2.4);
+            cr.line_to(cx - 2.2, cy + 2.4);
+            cr.line_to(cx - 2.2, cy - 0.9);
+            cr.line_to(cx - 5.1, cy - 0.9);
+            cr.close_path();
+            if enabled {
+                let _ = cr.fill_preserve();
+            }
+            let _ = cr.stroke();
+
+            cr.set_line_width(1.85);
+            cr.move_to(cx - 2.3, cy + 5.2);
+            cr.line_to(cx + 2.3, cy + 5.2);
+            let _ = cr.stroke();
+        }
+        KeyLockKind::NumLock => {
+            // Rounded keycap containing geometric vector "1"
+            cr.set_line_width(1.45);
+            rounded_rect_path(cr, cx - 7.0, cy - 7.0, 14.0, 14.0, 3.2);
+            let _ = cr.stroke();
+
+            cr.set_line_width(1.65);
+            cr.move_to(cx - 1.8, cy - 2.0);
+            cr.line_to(cx + 0.3, cy - 3.9);
+            cr.line_to(cx + 0.3, cy + 3.9);
+            cr.move_to(cx - 2.0, cy + 3.9);
+            cr.line_to(cx + 2.4, cy + 3.9);
+            let _ = cr.stroke();
+        }
+        KeyLockKind::ScrollLock => {
+            // Downward arrow + base bar (Scroll Lock)
+            cr.set_line_width(1.65);
+            cr.move_to(cx, cy - 5.6);
+            cr.line_to(cx, cy + 2.0);
+            cr.move_to(cx - 3.8, cy - 1.4);
+            cr.line_to(cx, cy + 2.2);
+            cr.line_to(cx + 3.8, cy - 1.4);
+            cr.move_to(cx - 3.8, cy + 5.2);
+            cr.line_to(cx + 3.8, cy + 5.2);
+            let _ = cr.stroke();
+        }
+    }
+}
+
 /// Closed top-flush MacBook notch path with G1-continuous concave top ears + rounded bottom.
 pub fn notch_ear_path(
     cr: &cairo::Context,
@@ -1280,10 +1375,9 @@ pub fn draw_timer_ruler(
 ) {
     cr.set_antialias(cairo::Antialias::Best);
     let mut fo = cairo::FontOptions::new().unwrap();
-    fo.set_antialias(cairo::Antialias::Subpixel);
-    fo.set_subpixel_order(cairo::SubpixelOrder::Rgb);
+    fo.set_antialias(cairo::Antialias::Gray);
     fo.set_hint_style(cairo::HintStyle::Slight);
-    fo.set_hint_metrics(cairo::HintMetrics::On);
+    fo.set_hint_metrics(cairo::HintMetrics::Off);
     cr.set_font_options(&fo);
     cr.select_font_face("Noto Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(11.0);
@@ -1451,10 +1545,9 @@ fn draw_spark_series(
 pub fn draw_battery_ring(cr: &cairo::Context, w: f64, h: f64, pct: f64, charging: bool) {
     cr.set_antialias(cairo::Antialias::Best);
     let mut fo = cairo::FontOptions::new().unwrap();
-    fo.set_antialias(cairo::Antialias::Subpixel);
-    fo.set_subpixel_order(cairo::SubpixelOrder::Rgb);
+    fo.set_antialias(cairo::Antialias::Gray);
     fo.set_hint_style(cairo::HintStyle::Slight);
-    fo.set_hint_metrics(cairo::HintMetrics::On);
+    fo.set_hint_metrics(cairo::HintMetrics::Off);
     cr.set_font_options(&fo);
 
     let cx = w * 0.5;
@@ -3026,6 +3119,10 @@ mod tests {
         draw_sf_airplay_icon(&cr, 24.0, 24.0);
         draw_apple_battery_glyph(&cr, 34.0, 17.0, 75.0, true);
         draw_apple_silent_pill(&cr, 56.0, 30.0, true);
+        for kind in [KeyLockKind::CapsLock, KeyLockKind::NumLock, KeyLockKind::ScrollLock] {
+            draw_apple_key_lock_pill(&cr, 44.0, 26.0, kind, true);
+            draw_apple_key_lock_pill(&cr, 44.0, 26.0, kind, false);
+        }
         draw_apple_fallback_art(&cr, 58.0, 58.0, NeonPalette::default());
         draw_dock_pill_backdrop(&cr, 236.0, 48.0, NotchAppearance::Black);
         for &m in NotchModule::ALL_MODULES {

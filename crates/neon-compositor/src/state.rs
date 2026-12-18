@@ -29,7 +29,7 @@ use smithay::{
     },
     input::{
         Seat, SeatState,
-        keyboard::XkbConfig,
+        keyboard::{LedState, XkbConfig},
         pointer::{CursorImageStatus, MotionEvent},
     },
     output::{Mode as OutputMode, Output, Scale as OutputScale},
@@ -162,6 +162,9 @@ pub struct PendingGeometryAnim {
 /// Callback invoked when the user presses `Ctrl+Alt+F1..F12` on a bare-metal TTY session.
 pub type VtSwitchHook = Box<dyn FnMut(i32)>;
 
+/// Callback invoked whenever keyboard lock LEDs (`Caps Lock`, `Num Lock`, `Scroll Lock`) change.
+pub type LedSyncHook = Box<dyn FnMut(LedState)>;
+
 /// Core NEON DE compositor state passed through `calloop` and `wayland-server` dispatch.
 pub struct NeonState {
     pub display_handle: DisplayHandle,
@@ -267,6 +270,12 @@ pub struct NeonState {
     pub last_frame_time_us: u64,
     /// Optional VT switching hook (wired to `LibSeatSession::change_vt` on DRM/KMS).
     pub vt_switch_hook: Option<VtSwitchHook>,
+    /// Optional libinput hardware LED sync hook (wired on DRM/KMS).
+    pub led_sync_hook: Option<LedSyncHook>,
+    /// Current seat XKB keyboard lock-indicator state (`Caps Lock`, `Num Lock`, `Scroll Lock`).
+    pub keyboard_locks: neon_ipc::KeyboardLockInfo,
+    /// Edge-triggered lock-state transitions awaiting IPC broadcast to `neon-shell`.
+    pub pending_keyboard_lock_events: Vec<neon_ipc::KeyboardLockInfo>,
     /// Queued native screenshot destination + optional `[x, y, w, h]` logical crop region.
     pub pending_screenshot: Option<(PathBuf, Option<[i32; 4]>)>,
     /// Queued `zwlr_screencopy_frame_v1` frames awaiting GPU frame capture (OBS / portals / grim).
@@ -421,6 +430,9 @@ impl NeonState {
             idle_frames_skipped: 0,
             last_frame_time_us: 0,
             vt_switch_hook: None,
+            led_sync_hook: None,
+            keyboard_locks: neon_ipc::KeyboardLockInfo::default(),
+            pending_keyboard_lock_events: Vec::new(),
             pending_screenshot: None,
             pending_screencopy_frames: Vec::new(),
             screencast_target: neon_ipc::ScreencastTarget::default(),
@@ -487,6 +499,26 @@ impl NeonState {
     /// Monotonic compositor timestamp as [`Duration`] for animation sampling.
     pub fn now_duration(&self) -> Duration {
         self.clock.now().into()
+    }
+
+    /// Synchronizes hardware keyboard LEDs and queues live lock-state IPC notifications
+    /// whenever XKB's `LedState` (`Caps Lock`, `Num Lock`, `Scroll Lock`) changes.
+    pub fn handle_led_state_changed(&mut self, led_state: LedState) {
+        if let Some(hook) = self.led_sync_hook.as_mut() {
+            hook(led_state);
+        }
+        let next = neon_ipc::KeyboardLockInfo {
+            caps_lock: led_state.caps.unwrap_or(false),
+            num_lock: led_state.num.unwrap_or(false),
+            scroll_lock: led_state.scroll.unwrap_or(false),
+        };
+        if next != self.keyboard_locks {
+            self.keyboard_locks = next;
+            if self.pending_keyboard_lock_events.len() < 16 {
+                self.pending_keyboard_lock_events.push(next);
+            }
+            self.needs_redraw = true;
+        }
     }
 
     /// Advertises `zwp_linux_dmabuf_v1` (version 4 with `DmabufFeedback` when a DRM render node
@@ -3549,23 +3581,116 @@ fn parse_hex_rgb(hex: &str) -> Option<[f32; 3]> {
     Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
 }
 
+fn x11_is_fixed_frameless(
+    is_csd_or_frameless: bool,
+    min_size: Option<(i32, i32)>,
+    max_size: Option<(i32, i32)>,
+) -> bool {
+    is_csd_or_frameless
+        && matches!(
+            (min_size, max_size),
+            (Some((mw, mh)), Some((xw, xh))) if mw > 0 && mh > 0 && mw == xw && mh == xh
+        )
+}
+
+fn x11_is_frameless_special(
+    is_popup: bool,
+    is_csd_or_frameless: bool,
+    has_alpha: bool,
+    min_size: Option<(i32, i32)>,
+    max_size: Option<(i32, i32)>,
+    window_type: Option<WmWindowType>,
+) -> bool {
+    is_popup
+        || (is_csd_or_frameless && has_alpha)
+        || x11_is_fixed_frameless(is_csd_or_frameless, min_size, max_size)
+        || matches!(
+            window_type,
+            Some(
+                WmWindowType::Splash
+                    | WmWindowType::Notification
+                    | WmWindowType::Tooltip
+                    | WmWindowType::PopupMenu
+                    | WmWindowType::DropdownMenu
+                    | WmWindowType::Menu
+                    | WmWindowType::Toolbar
+            )
+        )
+}
+
 fn is_window_frameless_special(window: &Window) -> bool {
     window
         .x11_surface()
         .map(|x11| {
-            x11.is_popup()
-                || matches!(
-                    x11.window_type(),
-                    Some(
-                        WmWindowType::Splash
-                            | WmWindowType::Notification
-                            | WmWindowType::Tooltip
-                            | WmWindowType::PopupMenu
-                            | WmWindowType::DropdownMenu
-                            | WmWindowType::Menu
-                            | WmWindowType::Toolbar
-                    )
-                )
+            x11_is_frameless_special(
+                x11.is_popup(),
+                x11.is_decorated(),
+                x11.has_alpha(),
+                x11.min_size().map(|s| (s.w, s.h)),
+                x11.max_size().map(|s| (s.w, s.h)),
+                x11.window_type(),
+            )
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod frameless_tests {
+    use super::{WmWindowType, x11_is_fixed_frameless, x11_is_frameless_special};
+
+    #[test]
+    fn fixed_size_frameless_x11_windows_are_detected() {
+        assert!(x11_is_fixed_frameless(true, Some((820, 420)), Some((820, 420))));
+        assert!(!x11_is_fixed_frameless(false, Some((820, 420)), Some((820, 420))));
+        assert!(!x11_is_fixed_frameless(true, Some((640, 480)), Some((1920, 1080))));
+        assert!(!x11_is_fixed_frameless(true, None, None));
+    }
+
+    #[test]
+    fn argb_frameless_x11_windows_skip_duplicate_compositor_chrome() {
+        // 32-bit ARGB frameless Dialog (e.g. DaVinci Resolve splash/dialogs) draws its own shadow margin.
+        assert!(x11_is_frameless_special(
+            false,
+            true,
+            true,
+            None,
+            None,
+            Some(WmWindowType::Dialog),
+        ));
+        // 24-bit opaque frameless Dialog without fixed size keeps compositor shadow/rounding.
+        assert!(!x11_is_frameless_special(
+            false,
+            true,
+            false,
+            None,
+            None,
+            Some(WmWindowType::Dialog),
+        ));
+        // 32-bit ARGB SSD window keeps compositor shadow/rounding.
+        assert!(!x11_is_frameless_special(
+            false,
+            false,
+            true,
+            None,
+            None,
+            Some(WmWindowType::Normal),
+        ));
+        assert!(!x11_is_frameless_special(
+            false,
+            false,
+            true,
+            None,
+            None,
+            Some(WmWindowType::Dialog),
+        ));
+        // Fixed-size frameless 24-bit window still skips duplicate chrome.
+        assert!(x11_is_frameless_special(
+            false,
+            true,
+            false,
+            Some((820, 420)),
+            Some((820, 420)),
+            Some(WmWindowType::Dialog),
+        ));
+    }
 }

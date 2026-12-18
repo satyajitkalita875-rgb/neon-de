@@ -178,18 +178,12 @@ impl WorkspacesPanel {
         blur_picture.set_hexpand(true);
         blur_picture.set_vexpand(true);
 
-        let initial_wp = resolve_wallpaper_path(None, false);
-        let initial_bg_sig = initial_wp.as_ref().map(|p| (p.clone(), false, 10u32));
-        if let Some(ref wp) = initial_wp {
-            if let Some(tex) = load_blurred_texture(wp, 320, 180, 10, 0.86, 1.32) {
-                blur_picture.set_paintable(Some(&tex));
-            } else {
-                blur_picture.set_file(Some(&gio::File::for_path(wp)));
-            }
-        }
-        let initial_thumb_tex = initial_wp
-            .as_deref()
-            .and_then(|p| load_scaled_texture(p, DESK_THUMB_W * 2, DESK_THUMB_H * 2));
+        // Defer decoding the blurred Mission Control backdrop & desk wallpaper thumbnails until
+        // Mission Control actually opens (where our cached base wallpaper scales in <5ms), keeping
+        // initial desktop startup free of unused offscreen wallpaper decodes.
+        let initial_bg_sig: Option<(PathBuf, bool, u32)> = None;
+        let initial_wp: Option<PathBuf> = None;
+        let initial_thumb_tex: Option<gdk::Texture> = None;
 
         let blur_holder = ScrolledWindow::builder()
             .hscrollbar_policy(PolicyType::External)
@@ -509,6 +503,7 @@ impl WorkspacesPanel {
 
         if let Some(ref snap) = *self.last_snapshot.borrow() {
             self.update_backdrop_texture(&snap.appearance);
+            let _ = self.refresh_thumb_wallpaper_cache(snap);
             *self.last_structure_sig.borrow_mut() = Some(compute_snapshot_sig(snap));
             self.last_active_ws_index
                 .set(Some(snap.active_workspace_index));
@@ -671,8 +666,12 @@ impl WorkspacesPanel {
         );
         self.speed_scale
             .set(snapshot.effects.speed_scale.clamp(0.5, 2.5));
-        self.update_backdrop_texture(&snapshot.appearance);
-        let wp_changed = self.refresh_thumb_wallpaper_cache(snapshot);
+        let wp_changed = if self.is_open.get() {
+            self.update_backdrop_texture(&snapshot.appearance);
+            self.refresh_thumb_wallpaper_cache(snapshot)
+        } else {
+            false
+        };
         let sig = compute_snapshot_sig(snapshot);
         let changed = self.last_structure_sig.borrow().as_deref() != Some(sig.as_str());
         let ws_switched = self.last_active_ws_index.get() != Some(snapshot.active_workspace_index);

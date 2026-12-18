@@ -628,8 +628,7 @@ fn build_arrangement_canvas(outputs: Vec<OutputInfo>) -> DrawingArea {
         // 2. Render razor-sharp subpixel-hinted centered labels directly on top.
         cr.set_antialias(cairo::Antialias::Best);
         if let Ok(mut fo) = cairo::FontOptions::new() {
-            fo.set_antialias(cairo::Antialias::Subpixel);
-            fo.set_subpixel_order(cairo::SubpixelOrder::Rgb);
+            fo.set_antialias(cairo::Antialias::Gray);
             fo.set_hint_style(cairo::HintStyle::Slight);
             fo.set_hint_metrics(cairo::HintMetrics::Off);
             cr.set_font_options(&fo);

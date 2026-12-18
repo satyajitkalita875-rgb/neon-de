@@ -21,7 +21,7 @@ use gtk4::{
     prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use neon_ipc::{DesktopSnapshot, IpcRequest};
+use neon_ipc::{DesktopSnapshot, IpcRequest, KeyboardLockInfo};
 use neon_system::{
     SystemSnapshot,
     bluetooth::BluetoothStatus,
@@ -103,6 +103,7 @@ pub struct TopPanel {
     rec_btn: Button,
     rec_label: Label,
     on_stop_recording: StopRecordingCallback,
+    keylock_pill: Label,
     tray_box: GtkBox,
     tray_sep: Separator,
     clock_btn: Button,
@@ -329,6 +330,11 @@ impl TopPanel {
             });
         }
 
+        let keylock_pill = Label::new(None);
+        keylock_pill.add_css_class("neon-panel-keylock-pill");
+        keylock_pill.set_valign(Align::Center);
+        keylock_pill.set_visible(false);
+
         let tray_box = GtkBox::new(Orientation::Horizontal, 2);
         tray_box.add_css_class("neon-tray-apps");
         tray_box.set_valign(Align::Center);
@@ -538,6 +544,7 @@ impl TopPanel {
         status_cluster.append(&cc_btn);
 
         right_box.append(&rec_btn);
+        right_box.append(&keylock_pill);
         right_box.append(&tray_box);
         right_box.append(&tray_sep);
         right_box.append(&status_cluster);
@@ -680,6 +687,7 @@ impl TopPanel {
             rec_btn,
             rec_label,
             on_stop_recording,
+            keylock_pill,
             tray_box,
             tray_sep,
             clock_btn,
@@ -1101,6 +1109,13 @@ impl TopPanel {
         self.tray_box.set_visible(show_tray_now);
         self.tray_sep.set_visible(show_tray_now);
 
+        if let Some(label) = format_panel_keylock_badge(snapshot.keyboard_locks) {
+            self.keylock_pill.set_text(&label);
+            self.keylock_pill.set_visible(true);
+        } else {
+            self.keylock_pill.set_visible(false);
+        }
+
         if snapshot.overview_open || self.hide_state.borrow().workspaces_open {
             self.activities_btn.add_css_class("active");
         } else {
@@ -1214,6 +1229,33 @@ impl TopPanel {
         if self.unread_notifications.replace(unread_notifications) != unread_notifications {
             self.sync_notification_indicators();
         }
+    }
+
+    pub fn update_keyboard_locks(&self, locks: KeyboardLockInfo) {
+        if let Some(label) = format_panel_keylock_badge(locks) {
+            self.keylock_pill.set_text(&label);
+            self.keylock_pill.set_visible(true);
+        } else {
+            self.keylock_pill.set_visible(false);
+        }
+    }
+}
+
+pub(crate) fn format_panel_keylock_badge(locks: KeyboardLockInfo) -> Option<String> {
+    let mut parts = Vec::with_capacity(3);
+    if locks.caps_lock {
+        parts.push("⇪ CAPS");
+    }
+    if locks.num_lock {
+        parts.push("NUM");
+    }
+    if locks.scroll_lock {
+        parts.push("SCR");
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
     }
 }
 
@@ -1886,6 +1928,10 @@ pub fn launch_sibling_binary_with_args(name: &str, args: &[&str]) {
     } else {
         std::process::Command::new(name)
     };
+    cmd.env_remove("GTK_USE_PORTAL")
+        .env_remove("GDK_DEBUG")
+        .env_remove("ADW_DISABLE_PORTAL")
+        .env_remove("GSK_RENDERER");
     if let Ok(mut child) = cmd.args(args).spawn() {
         std::thread::spawn(move || {
             let _ = child.wait();
@@ -1989,6 +2035,7 @@ mod tests {
                 ..Default::default()
             },
             power: neon_ipc::PowerInfo::default(),
+            keyboard_locks: neon_ipc::KeyboardLockInfo::default(),
             xwayland_display: None,
         };
 
@@ -2086,6 +2133,30 @@ mod tests {
         assert!(
             non_empty > 40,
             "Android QS status icon must draw crisp visible tiles (px={non_empty})"
+        );
+    }
+
+    #[test]
+    fn panel_keylock_badge_formats_active_locks_only() {
+        assert_eq!(
+            format_panel_keylock_badge(KeyboardLockInfo::default()),
+            None
+        );
+        assert_eq!(
+            format_panel_keylock_badge(KeyboardLockInfo {
+                caps_lock: true,
+                num_lock: false,
+                scroll_lock: false,
+            }),
+            Some("⇪ CAPS".into())
+        );
+        assert_eq!(
+            format_panel_keylock_badge(KeyboardLockInfo {
+                caps_lock: true,
+                num_lock: true,
+                scroll_lock: false,
+            }),
+            Some("⇪ CAPS · NUM".into())
         );
     }
 }

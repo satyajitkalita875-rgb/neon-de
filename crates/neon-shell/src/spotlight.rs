@@ -15,7 +15,6 @@
 use std::{
     cell::{Cell, RefCell},
     f64::consts::PI,
-    fs,
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -30,9 +29,9 @@ use std::{
 };
 
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, ContentFit, DrawingArea, Entry,
-    EventControllerKey, GestureClick, Image, Label, Orientation, Picture, PolicyType,
-    ScrolledWindow, Separator, cairo, gdk, gdk_pixbuf, glib, pango, prelude::*,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry,
+    EventControllerKey, GestureClick, Image, Label, Orientation, PolicyType, ScrolledWindow,
+    Separator, cairo, gdk, glib, pango, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use neon_ipc::{
@@ -51,8 +50,7 @@ use crate::{
     ipc_bridge::IpcCommandSender,
     spotlight_engine::{
         FileIndex, ResultKind, SpotlightCommand, SpotlightFilter, SpotlightResult,
-        is_previewable_image, read_file_quick_info, read_text_preview, run_spotlight_query,
-        shorten_home_path,
+        run_spotlight_query, shorten_home_path,
     },
 };
 
@@ -206,7 +204,7 @@ struct SpotlightCallbacks {
     on_open_screenshot: RecordCallback,
 }
 
-/// Live NEON DE macOS Tahoe Spotlight overlay controller.
+/// Live NEON DE minimal macOS Spotlight overlay controller.
 #[derive(Clone)]
 pub struct SpotlightOverlay {
     window: ApplicationWindow,
@@ -214,13 +212,17 @@ pub struct SpotlightOverlay {
     search_entry: Entry,
     search_glyph: DrawingArea,
     clear_btn: Button,
-    status_pill: Label,
+    top_sep: Separator,
+    filter_row: GtkBox,
     filter_buttons: Rc<RefCell<Vec<(SpotlightFilter, Button)>>>,
     results_box: GtkBox,
     results_scroll: ScrolledWindow,
-    preview_box: GtkBox,
+    bottom_sep: Separator,
+    footer: GtkBox,
+    hints_label: Label,
     footer_toast: Label,
     active_filter: Rc<Cell<SpotlightFilter>>,
+    browse_empty: Rc<Cell<bool>>,
     results: Rc<RefCell<Vec<SpotlightResult>>>,
     row_widgets: Rc<RefCell<Vec<Button>>>,
     selected_idx: Rc<Cell<usize>>,
@@ -275,6 +277,7 @@ impl SpotlightOverlay {
         let motion_enabled = Rc::new(Cell::new(true));
         let speed_scale = Rc::new(Cell::new(1.0));
         let active_filter = Rc::new(Cell::new(SpotlightFilter::All));
+        let browse_empty = Rc::new(Cell::new(false));
         let results: Rc<RefCell<Vec<SpotlightResult>>> = Rc::new(RefCell::new(Vec::new()));
         let row_widgets: Rc<RefCell<Vec<Button>>> = Rc::new(RefCell::new(Vec::new()));
         let selected_idx = Rc::new(Cell::new(0usize));
@@ -293,7 +296,6 @@ impl SpotlightOverlay {
             on_open_screenshot: Rc::new(RefCell::new(None)),
         });
 
-        // Fullscreen transparent/vignette click-outside backdrop
         let backdrop = GtkBox::new(Orientation::Vertical, 0);
         backdrop.add_css_class("neon-spotlight-backdrop");
         backdrop.set_hexpand(true);
@@ -301,23 +303,23 @@ impl SpotlightOverlay {
         backdrop.set_halign(Align::Fill);
         backdrop.set_valign(Align::Fill);
 
-        // Centered floating macOS Tahoe Spotlight Liquid Glass Card
+        // Minimal centered search surface: compact bar when empty, expands smoothly on query/browse
         let card = GtkBox::new(Orientation::Vertical, 0);
         card.add_css_class("neon-spotlight-card");
         card.add_css_class("sl-closed");
-        card.set_size_request(730, -1);
+        card.set_size_request(580, -1);
         card.set_halign(Align::Center);
         card.set_valign(Align::Start);
-        card.set_margin_top(112);
+        card.set_margin_top(156);
 
-        // 1. Search Input Header Row
+        // 1. Minimal Search Header Row
         let header_row = GtkBox::new(Orientation::Horizontal, 12);
         header_row.add_css_class("neon-spotlight-header");
         header_row.set_valign(Align::Center);
 
         let search_glyph = DrawingArea::new();
-        search_glyph.set_content_width(24);
-        search_glyph.set_content_height(24);
+        search_glyph.set_content_width(20);
+        search_glyph.set_content_height(20);
         search_glyph.set_valign(Align::Center);
         {
             let light_flag = Rc::clone(&is_light_theme);
@@ -328,31 +330,31 @@ impl SpotlightOverlay {
 
         let search_entry = Entry::new();
         search_entry.add_css_class("neon-spotlight-entry");
-        search_entry.set_placeholder_text(Some(
-            "Spotlight Search — Apps, files, windows, settings, math…",
-        ));
+        search_entry.set_placeholder_text(Some("Spotlight Search"));
         search_entry.set_hexpand(true);
         search_entry.set_has_frame(false);
 
-        let clear_btn = Button::from_icon_name("window-close-symbolic");
+        let clear_btn = Button::from_icon_name("edit-clear-symbolic");
         clear_btn.add_css_class("neon-spotlight-clear-btn");
         clear_btn.set_valign(Align::Center);
-        clear_btn.set_tooltip_text(Some("Clear query"));
+        clear_btn.set_focusable(false);
+        clear_btn.set_tooltip_text(Some("Clear"));
         clear_btn.set_visible(false);
-
-        let status_pill = Label::new(Some("ESC"));
-        status_pill.add_css_class("neon-spotlight-badge");
-        status_pill.set_valign(Align::Center);
 
         header_row.append(&search_glyph);
         header_row.append(&search_entry);
         header_row.append(&clear_btn);
-        header_row.append(&status_pill);
         card.append(&header_row);
 
-        // 2. Category Filter Chips Strip
-        let filter_row = GtkBox::new(Orientation::Horizontal, 5);
+        let top_sep = Separator::new(Orientation::Horizontal);
+        top_sep.add_css_class("neon-spotlight-sep");
+        top_sep.set_visible(false);
+        card.append(&top_sep);
+
+        // 2. Quiet Category Tabs (visible only when expanded)
+        let filter_row = GtkBox::new(Orientation::Horizontal, 4);
         filter_row.add_css_class("neon-spotlight-filters");
+        filter_row.set_visible(false);
         let filter_buttons: Rc<RefCell<Vec<(SpotlightFilter, Button)>>> =
             Rc::new(RefCell::new(Vec::new()));
         for &flt in &SpotlightFilter::ALL {
@@ -367,15 +369,7 @@ impl SpotlightOverlay {
         }
         card.append(&filter_row);
 
-        let top_sep = Separator::new(Orientation::Horizontal);
-        top_sep.add_css_class("neon-spotlight-sep");
-        card.append(&top_sep);
-
-        // 3. Two-Pane Split Body (Left: Grouped Results | Right: Live Quick Look Preview)
-        let split_body = GtkBox::new(Orientation::Horizontal, 0);
-        split_body.add_css_class("neon-spotlight-body");
-        split_body.set_size_request(730, 428);
-
+        // 3. Single-Column Results List (shrinks cleanly to fit content, max 384px)
         let results_box = GtkBox::new(Orientation::Vertical, 2);
         results_box.add_css_class("neon-spotlight-results");
         results_box.set_hexpand(true);
@@ -383,56 +377,36 @@ impl SpotlightOverlay {
         let results_scroll = ScrolledWindow::builder()
             .hscrollbar_policy(PolicyType::Never)
             .vscrollbar_policy(PolicyType::Automatic)
-            .vexpand(true)
-            .width_request(392)
+            .propagate_natural_height(true)
+            .max_content_height(384)
+            .hexpand(true)
             .child(&results_box)
             .build();
         results_scroll.add_css_class("neon-spotlight-scroll");
+        results_scroll.set_visible(false);
+        card.append(&results_scroll);
 
-        let v_sep = Separator::new(Orientation::Vertical);
-        v_sep.add_css_class("neon-spotlight-vsep");
-
-        let preview_box = GtkBox::new(Orientation::Vertical, 10);
-        preview_box.add_css_class("neon-spotlight-preview");
-        preview_box.set_hexpand(true);
-        preview_box.set_vexpand(true);
-        preview_box.set_size_request(336, -1);
-
-        let preview_scroll = ScrolledWindow::builder()
-            .hscrollbar_policy(PolicyType::Never)
-            .vscrollbar_policy(PolicyType::Automatic)
-            .vexpand(true)
-            .hexpand(true)
-            .child(&preview_box)
-            .build();
-        preview_scroll.add_css_class("neon-spotlight-preview-scroll");
-
-        split_body.append(&results_scroll);
-        split_body.append(&v_sep);
-        split_body.append(&preview_scroll);
-        card.append(&split_body);
-
-        // 4. Subtle Footer Keyboard Hints Bar
+        // 4. Minimal Footer Bar (visible only when expanded)
         let bottom_sep = Separator::new(Orientation::Horizontal);
         bottom_sep.add_css_class("neon-spotlight-sep");
+        bottom_sep.set_visible(false);
         card.append(&bottom_sep);
 
-        let footer = GtkBox::new(Orientation::Horizontal, 14);
+        let footer = GtkBox::new(Orientation::Horizontal, 12);
         footer.add_css_class("neon-spotlight-footer");
+        footer.set_visible(false);
 
-        let hints = Label::new(Some(
-            "↑↓ Navigate   •   ↵ Open   •   Ctrl+↵ Show in Files   •   Ctrl+C Copy   •   Tab Filter",
-        ));
-        hints.add_css_class("neon-spotlight-hints");
-        hints.set_halign(Align::Start);
-        hints.set_hexpand(true);
+        let hints_label = Label::new(Some("↵ Open   •   Tab Filter   •   Esc Close"));
+        hints_label.add_css_class("neon-spotlight-hints");
+        hints_label.set_halign(Align::Start);
+        hints_label.set_hexpand(true);
 
         let footer_toast = Label::new(None);
         footer_toast.add_css_class("neon-spotlight-toast");
         footer_toast.set_halign(Align::End);
         footer_toast.set_visible(false);
 
-        footer.append(&hints);
+        footer.append(&hints_label);
         footer.append(&footer_toast);
         card.append(&footer);
 
@@ -446,13 +420,17 @@ impl SpotlightOverlay {
             search_entry,
             search_glyph,
             clear_btn,
-            status_pill,
+            top_sep,
+            filter_row,
             filter_buttons,
             results_box,
             results_scroll,
-            preview_box,
+            bottom_sep,
+            footer,
+            hints_label,
             footer_toast,
             active_filter,
+            browse_empty,
             results,
             row_widgets,
             selected_idx,
@@ -504,7 +482,11 @@ impl SpotlightOverlay {
             let sl = self.clone();
             self.search_entry.connect_changed(move |entry| {
                 let text = entry.text();
+                let empty = text.trim().is_empty();
                 sl.clear_btn.set_visible(!text.is_empty());
+                if !empty {
+                    sl.browse_empty.set(false);
+                }
                 sl.refresh_results();
             });
         }
@@ -513,6 +495,7 @@ impl SpotlightOverlay {
         {
             let sl = self.clone();
             self.clear_btn.connect_clicked(move |_| {
+                sl.browse_empty.set(false);
                 sl.search_entry.set_text("");
                 sl.search_entry.grab_focus();
             });
@@ -546,19 +529,33 @@ impl SpotlightOverlay {
                         glib::Propagation::Stop
                     }
                     gdk::Key::Down => {
-                        sl.move_selection(1);
+                        if !sl.is_expanded() {
+                            sl.browse_empty.set(true);
+                            sl.refresh_results();
+                        } else {
+                            sl.move_selection(1);
+                        }
                         glib::Propagation::Stop
                     }
                     gdk::Key::Up => {
-                        sl.move_selection(-1);
+                        if sl.is_expanded() {
+                            sl.move_selection(-1);
+                        }
                         glib::Propagation::Stop
                     }
                     gdk::Key::n if ctrl => {
-                        sl.move_selection(1);
+                        if !sl.is_expanded() {
+                            sl.browse_empty.set(true);
+                            sl.refresh_results();
+                        } else {
+                            sl.move_selection(1);
+                        }
                         glib::Propagation::Stop
                     }
                     gdk::Key::p if ctrl => {
-                        sl.move_selection(-1);
+                        if sl.is_expanded() {
+                            sl.move_selection(-1);
+                        }
                         glib::Propagation::Stop
                     }
                     gdk::Key::Tab => {
@@ -572,7 +569,9 @@ impl SpotlightOverlay {
                         glib::Propagation::Stop
                     }
                     gdk::Key::Return | gdk::Key::KP_Enter => {
-                        sl.activate_selected(ctrl);
+                        if sl.is_expanded() {
+                            sl.activate_selected(ctrl);
+                        }
                         glib::Propagation::Stop
                     }
                     gdk::Key::c | gdk::Key::C if ctrl => {
@@ -632,14 +631,12 @@ impl SpotlightOverlay {
         if is_android {
             self.window.add_css_class("ui-android");
             self.card.add_css_class("ui-android");
-            self.search_entry
-                .set_placeholder_text(Some("Search apps, files, settings…"));
+            self.search_entry.set_placeholder_text(Some("Search"));
         } else {
             self.window.remove_css_class("ui-android");
             self.card.remove_css_class("ui-android");
-            self.search_entry.set_placeholder_text(Some(
-                "Spotlight Search — Apps, files, windows, settings, math…",
-            ));
+            self.search_entry
+                .set_placeholder_text(Some("Spotlight Search"));
         }
         self.search_glyph.queue_draw();
         self.card.queue_draw();
@@ -701,7 +698,15 @@ impl SpotlightOverlay {
         self.is_open.set(true);
         self.notify_state(true);
 
-        self.set_filter(SpotlightFilter::All);
+        self.browse_empty.set(false);
+        self.active_filter.set(SpotlightFilter::All);
+        for (f, btn) in self.filter_buttons.borrow().iter() {
+            if *f == SpotlightFilter::All {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
+        }
         if let Some(q) = initial_query {
             self.search_entry.set_text(q);
             self.search_entry.set_position(-1);
@@ -757,7 +762,7 @@ impl SpotlightOverlay {
 
         self.card.remove_css_class("sl-open");
         self.card.add_css_class("sl-closing");
-        let dur_ms = ((150.0 / self.speed_scale.get()).round() as u64).clamp(70, 220);
+        let dur_ms = ((90.0 / self.speed_scale.get()).round() as u64).clamp(50, 140);
         let win_c = self.window.clone();
         let card_c = self.card.clone();
         let anim_gen_c = Rc::clone(&self.anim_gen);
@@ -796,6 +801,20 @@ impl SpotlightOverlay {
         }
     }
 
+    fn is_expanded(&self) -> bool {
+        !self.search_entry.text().trim().is_empty()
+            || self.active_filter.get() != SpotlightFilter::All
+            || self.browse_empty.get()
+    }
+
+    fn sync_expanded_chrome(&self, expanded: bool) {
+        self.top_sep.set_visible(expanded);
+        self.filter_row.set_visible(expanded);
+        self.results_scroll.set_visible(expanded);
+        self.bottom_sep.set_visible(expanded);
+        self.footer.set_visible(expanded);
+    }
+
     fn set_filter(&self, filter: SpotlightFilter) {
         if self.active_filter.get() == filter {
             return;
@@ -812,6 +831,20 @@ impl SpotlightOverlay {
     }
 
     fn refresh_results(&self) {
+        while let Some(child) = self.results_box.first_child() {
+            self.results_box.remove(&child);
+        }
+        self.row_widgets.borrow_mut().clear();
+
+        if !self.is_expanded() {
+            self.results.borrow_mut().clear();
+            self.selected_idx.set(0);
+            self.sync_expanded_chrome(false);
+            return;
+        }
+
+        self.sync_expanded_chrome(true);
+
         let query = self.search_entry.text().to_string();
         let filter = self.active_filter.get();
         let apps = self.shared_apps.borrow();
@@ -829,61 +862,37 @@ impl SpotlightOverlay {
             &self.file_index,
         );
 
-        let count = hits.len();
-        if query.trim().is_empty() {
-            let indexed = self.file_index.entry_count();
-            if self.file_index.is_indexing() {
-                self.status_pill.set_text("Indexing…");
-            } else if indexed > 0 {
-                self.status_pill.set_text(&format!("{indexed} files"));
-            } else {
-                self.status_pill.set_text("ESC");
-            }
-        } else if count == 1 {
-            self.status_pill.set_text("1 hit");
-        } else {
-            self.status_pill.set_text(&format!("{count} hits"));
-        }
-
-        // Clear existing result rows
-        while let Some(child) = self.results_box.first_child() {
-            self.results_box.remove(&child);
-        }
-        self.row_widgets.borrow_mut().clear();
-
         if hits.is_empty() {
-            let empty_box = GtkBox::new(Orientation::Vertical, 6);
+            let empty_box = GtkBox::new(Orientation::Horizontal, 8);
+            empty_box.add_css_class("neon-spotlight-empty");
+            empty_box.set_halign(Align::Center);
             empty_box.set_valign(Align::Center);
-            empty_box.set_vexpand(true);
-            empty_box.set_margin_top(60);
 
             let empty_icon = Image::from_icon_name("system-search-symbolic");
-            empty_icon.set_pixel_size(32);
+            empty_icon.set_pixel_size(16);
             empty_icon.add_css_class("neon-spotlight-empty-icon");
 
-            let empty_lbl = Label::new(Some("No matching results"));
+            let empty_lbl = Label::new(Some("No results"));
             empty_lbl.add_css_class("neon-spotlight-empty-title");
-
-            let empty_sub = Label::new(Some("Try searching apps, files, settings, math, or >commands"));
-            empty_sub.add_css_class("neon-spotlight-empty-sub");
 
             empty_box.append(&empty_icon);
             empty_box.append(&empty_lbl);
-            empty_box.append(&empty_sub);
             self.results_box.append(&empty_box);
         } else {
             let mut last_section = "";
             for (idx, hit) in hits.iter().enumerate() {
                 if hit.section != last_section {
                     last_section = hit.section;
-                    let sec_lbl = Label::new(Some(hit.section));
-                    sec_lbl.add_css_class("neon-spotlight-section");
-                    if idx == 0 {
-                        sec_lbl.add_css_class("first");
+                    if !matches!(hit.kind, ResultKind::Calculator { .. }) {
+                        let sec_lbl = Label::new(Some(section_display_label(hit.section)));
+                        sec_lbl.add_css_class("neon-spotlight-section");
+                        if idx == 0 {
+                            sec_lbl.add_css_class("first");
+                        }
+                        sec_lbl.set_halign(Align::Start);
+                        sec_lbl.set_xalign(0.0);
+                        self.results_box.append(&sec_lbl);
                     }
-                    sec_lbl.set_halign(Align::Start);
-                    sec_lbl.set_xalign(0.0);
-                    self.results_box.append(&sec_lbl);
                 }
 
                 let row_btn = self.build_result_row(idx, hit, &apps);
@@ -898,93 +907,119 @@ impl SpotlightOverlay {
         *self.results.borrow_mut() = hits;
         self.selected_idx.set(0);
         self.results_scroll.vadjustment().set_value(0.0);
-        self.render_quick_look();
+        self.update_footer_hints();
     }
 
     fn build_result_row(&self, idx: usize, hit: &SpotlightResult, apps: &[DesktopApp]) -> Button {
-        let row_box = GtkBox::new(Orientation::Horizontal, 10);
-        row_box.set_valign(Align::Center);
-        row_box.set_hexpand(true);
-
-        let icon_widget: gtk4::Widget = match &hit.kind {
-            ResultKind::App { app } => {
-                let img = load_app_icon(app.icon.as_deref(), &app.id, 26);
-                img.add_css_class("neon-spotlight-row-icon");
-                img.upcast()
-            }
-            ResultKind::Window { app_id, title, .. } => {
-                let matched = resolve_window_desktop_app(Some(app_id), Some(title), apps);
-                let img = load_app_icon(
-                    matched.and_then(|a| a.icon.as_deref()),
-                    matched.map(|a| a.id.as_str()).unwrap_or(app_id),
-                    26,
-                );
-                img.add_css_class("neon-spotlight-row-icon");
-                img.upcast()
-            }
-            ResultKind::Setting {
-                icon_name,
-                badge_class,
-                ..
-            } => build_color_badge(icon_name, badge_class, 26, 14).upcast(),
-            ResultKind::Calculator { .. } => {
-                build_color_badge("accessories-calculator-symbolic", "sl-badge-orange", 26, 14)
-                    .upcast()
-            }
-            ResultKind::File { path, is_dir, .. } => {
-                let icon_name = file_icon_name(path, *is_dir);
-                let badge = if *is_dir {
-                    "sl-badge-sky"
-                } else if is_previewable_image(path) {
-                    "sl-badge-pink"
-                } else {
-                    "sl-badge-slate"
-                };
-                build_color_badge(icon_name, badge, 26, 14).upcast()
-            }
-            ResultKind::Command { icon_name, .. } => {
-                build_color_badge(icon_name, "sl-badge-violet", 26, 14).upcast()
-            }
-            ResultKind::Clipboard { .. } => {
-                build_color_badge("edit-paste-symbolic", "sl-badge-teal", 26, 14).upcast()
-            }
-            ResultKind::Web { .. } => {
-                build_color_badge("web-browser-symbolic", "sl-badge-blue", 26, 14).upcast()
-            }
-        };
-        row_box.append(&icon_widget);
-
-        let text_col = GtkBox::new(Orientation::Vertical, 1);
-        text_col.set_hexpand(true);
-        text_col.set_valign(Align::Center);
-
-        let title_lbl = Label::new(Some(&hit.title));
-        title_lbl.add_css_class("neon-spotlight-row-title");
-        title_lbl.set_halign(Align::Start);
-        title_lbl.set_xalign(0.0);
-        title_lbl.set_ellipsize(pango::EllipsizeMode::End);
-        title_lbl.set_max_width_chars(34);
-
-        let sub_lbl = Label::new(Some(&hit.subtitle));
-        sub_lbl.add_css_class("neon-spotlight-row-sub");
-        sub_lbl.set_halign(Align::Start);
-        sub_lbl.set_xalign(0.0);
-        sub_lbl.set_ellipsize(pango::EllipsizeMode::Middle);
-        sub_lbl.set_max_width_chars(38);
-
-        text_col.append(&title_lbl);
-        text_col.append(&sub_lbl);
-        row_box.append(&text_col);
-
-        let enter_hint = Label::new(Some("↵"));
-        enter_hint.add_css_class("neon-spotlight-row-enter");
-        enter_hint.set_valign(Align::Center);
-        row_box.append(&enter_hint);
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/home"));
 
         let btn = Button::new();
         btn.add_css_class("neon-spotlight-row");
         btn.set_focusable(false);
-        btn.set_child(Some(&row_box));
+
+        if let ResultKind::Calculator {
+            expression, value, ..
+        } = &hit.kind
+        {
+            btn.add_css_class("neon-spotlight-calc-row");
+            let calc_box = GtkBox::new(Orientation::Horizontal, 12);
+            calc_box.set_valign(Align::Center);
+            calc_box.set_hexpand(true);
+
+            let badge = build_minimal_glyph("accessories-calculator-symbolic", 26, 14);
+            let expr_col = GtkBox::new(Orientation::Vertical, 1);
+            expr_col.set_valign(Align::Center);
+            expr_col.set_hexpand(true);
+
+            let expr_lbl = Label::new(Some(expression));
+            expr_lbl.add_css_class("neon-spotlight-calc-expr");
+            expr_lbl.set_halign(Align::Start);
+            expr_lbl.set_ellipsize(pango::EllipsizeMode::End);
+
+            let copy_hint = Label::new(Some("Result • Enter to copy"));
+            copy_hint.add_css_class("neon-spotlight-row-meta");
+            copy_hint.set_halign(Align::Start);
+
+            expr_col.append(&expr_lbl);
+            expr_col.append(&copy_hint);
+
+            let val_lbl = Label::new(Some(value));
+            val_lbl.add_css_class("neon-spotlight-calc-value");
+            val_lbl.set_valign(Align::Center);
+            val_lbl.set_halign(Align::End);
+
+            calc_box.append(&badge);
+            calc_box.append(&expr_col);
+            calc_box.append(&val_lbl);
+            btn.set_child(Some(&calc_box));
+        } else {
+            let row_box = GtkBox::new(Orientation::Horizontal, 10);
+            row_box.set_valign(Align::Center);
+            row_box.set_hexpand(true);
+
+            let icon_widget: gtk4::Widget = match &hit.kind {
+                ResultKind::App { app } => {
+                    let img = load_app_icon(app.icon.as_deref(), &app.id, 22);
+                    img.add_css_class("neon-spotlight-row-icon");
+                    img.upcast()
+                }
+                ResultKind::Window { app_id, title, .. } => {
+                    let matched = resolve_window_desktop_app(Some(app_id), Some(title), apps);
+                    let img = load_app_icon(
+                        matched.and_then(|a| a.icon.as_deref()),
+                        matched.map(|a| a.id.as_str()).unwrap_or(app_id),
+                        22,
+                    );
+                    img.add_css_class("neon-spotlight-row-icon");
+                    img.upcast()
+                }
+                ResultKind::Setting { icon_name, .. } => {
+                    build_minimal_glyph(icon_name, 24, 14).upcast()
+                }
+                ResultKind::File { path, is_dir, .. } => {
+                    build_minimal_glyph(file_icon_name(path, *is_dir), 24, 14).upcast()
+                }
+                ResultKind::Command { icon_name, .. } => {
+                    build_minimal_glyph(icon_name, 24, 14).upcast()
+                }
+                ResultKind::Clipboard { .. } => {
+                    build_minimal_glyph("edit-paste-symbolic", 24, 14).upcast()
+                }
+                ResultKind::Web { .. } => {
+                    build_minimal_glyph("web-browser-symbolic", 24, 14).upcast()
+                }
+                ResultKind::Calculator { .. } => unreachable!(),
+            };
+            row_box.append(&icon_widget);
+
+            let title_lbl = Label::new(Some(&hit.title));
+            title_lbl.add_css_class("neon-spotlight-row-title");
+            title_lbl.set_halign(Align::Start);
+            title_lbl.set_xalign(0.0);
+            title_lbl.set_hexpand(true);
+            title_lbl.set_ellipsize(pango::EllipsizeMode::End);
+            row_box.append(&title_lbl);
+
+            let meta_text = compact_row_meta(hit, &home);
+            if !meta_text.is_empty() {
+                let meta_lbl = Label::new(Some(&meta_text));
+                meta_lbl.add_css_class("neon-spotlight-row-meta");
+                meta_lbl.set_halign(Align::End);
+                meta_lbl.set_valign(Align::Center);
+                meta_lbl.set_ellipsize(pango::EllipsizeMode::Middle);
+                meta_lbl.set_max_width_chars(24);
+                row_box.append(&meta_lbl);
+            }
+
+            let enter_hint = Label::new(Some("↵"));
+            enter_hint.add_css_class("neon-spotlight-row-enter");
+            enter_hint.set_valign(Align::Center);
+            row_box.append(&enter_hint);
+
+            btn.set_child(Some(&row_box));
+        }
 
         {
             let sl = self.clone();
@@ -1040,399 +1075,19 @@ impl SpotlightOverlay {
         }
         drop(rows);
         self.selected_idx.set(idx);
-        self.render_quick_look();
+        self.update_footer_hints();
     }
 
-    fn render_quick_look(&self) {
-        while let Some(child) = self.preview_box.first_child() {
-            self.preview_box.remove(&child);
-        }
-
+    fn update_footer_hints(&self) {
         let results = self.results.borrow();
-        let Some(hit) = results.get(self.selected_idx.get()).cloned() else {
-            let lbl = Label::new(Some("Type anything to search across your entire NEON desktop."));
-            lbl.add_css_class("neon-spotlight-preview-desc");
-            lbl.set_wrap(true);
-            lbl.set_justify(gtk4::Justification::Center);
-            lbl.set_valign(Align::Center);
-            lbl.set_vexpand(true);
-            self.preview_box.append(&lbl);
-            return;
+        let text = match results.get(self.selected_idx.get()).map(|r| &r.kind) {
+            Some(ResultKind::File { .. }) => "↵ Open   •   Ctrl+↵ Show in Files   •   Ctrl+C Copy Path",
+            Some(ResultKind::Calculator { .. } | ResultKind::Clipboard { .. }) => {
+                "↵ Copy   •   Tab Filter   •   Esc Close"
+            }
+            _ => "↵ Open   •   Tab Filter   •   Ctrl+C Copy",
         };
-        drop(results);
-
-        let apps = self.shared_apps.borrow();
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/home"));
-
-        match &hit.kind {
-            ResultKind::Calculator {
-                expression,
-                value,
-                detail,
-            } => {
-                let hero = GtkBox::new(Orientation::Vertical, 8);
-                hero.add_css_class("neon-spotlight-calc-hero");
-                hero.set_halign(Align::Fill);
-                hero.set_valign(Align::Center);
-
-                let expr_lbl = Label::new(Some(expression));
-                expr_lbl.add_css_class("neon-spotlight-calc-expr");
-                expr_lbl.set_wrap(true);
-                expr_lbl.set_halign(Align::Center);
-
-                let val_lbl = Label::new(Some(value));
-                val_lbl.add_css_class("neon-spotlight-calc-value");
-                val_lbl.set_wrap(true);
-                val_lbl.set_selectable(true);
-                val_lbl.set_halign(Align::Center);
-
-                let det_lbl = Label::new(Some(detail));
-                det_lbl.add_css_class("neon-spotlight-preview-sub");
-                det_lbl.set_halign(Align::Center);
-
-                hero.append(&expr_lbl);
-                hero.append(&val_lbl);
-                hero.append(&det_lbl);
-                self.preview_box.append(&hero);
-
-                let copy_btn = Button::with_label("Copy Result");
-                copy_btn.add_css_class("neon-spotlight-primary-btn");
-                let sl = self.clone();
-                copy_btn.connect_clicked(move |_| {
-                    sl.activate_selected(false);
-                });
-                self.preview_box.append(&copy_btn);
-            }
-
-            ResultKind::App { app } => {
-                let icon = load_app_icon(app.icon.as_deref(), &app.id, 64);
-                icon.set_halign(Align::Center);
-                icon.set_margin_top(12);
-                self.preview_box.append(&icon);
-
-                append_preview_header(
-                    &self.preview_box,
-                    &app.name,
-                    app.generic_name.as_deref().unwrap_or("Application"),
-                );
-
-                if let Some(ref c) = app.comment
-                    && !c.trim().is_empty()
-                {
-                    let desc = Label::new(Some(c));
-                    desc.add_css_class("neon-spotlight-preview-desc");
-                    desc.set_wrap(true);
-                    desc.set_xalign(0.0);
-                    desc.set_halign(Align::Fill);
-                    self.preview_box.append(&desc);
-                }
-
-                let meta_card = GtkBox::new(Orientation::Vertical, 4);
-                meta_card.add_css_class("neon-spotlight-meta-card");
-                append_meta_row(&meta_card, "App ID", &app.id);
-                if !app.categories.is_empty() {
-                    let cats: String = app
-                        .categories
-                        .iter()
-                        .take(3)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    append_meta_row(&meta_card, "Category", &cats);
-                }
-                append_meta_row(&meta_card, "Binary", &app.exec_program);
-                self.preview_box.append(&meta_card);
-
-                let actions_box = GtkBox::new(Orientation::Vertical, 6);
-                let open_btn = Button::with_label("Open Application");
-                open_btn.add_css_class("neon-spotlight-primary-btn");
-                {
-                    let sl = self.clone();
-                    open_btn.connect_clicked(move |_| sl.activate_selected(false));
-                }
-                actions_box.append(&open_btn);
-
-                for act in app.actions.iter().take(2) {
-                    let act_btn = Button::with_label(&act.name);
-                    act_btn.add_css_class("neon-spotlight-secondary-btn");
-                    let act_c = act.clone();
-                    let wd = app.working_dir.clone();
-                    let term = app.terminal;
-                    let sl = self.clone();
-                    act_btn.connect_clicked(move |_| {
-                        act_c.launch(wd.as_deref(), term);
-                        sl.close();
-                    });
-                    actions_box.append(&act_btn);
-                }
-                self.preview_box.append(&actions_box);
-            }
-
-            ResultKind::Window {
-                workspace_index,
-                app_id,
-                title,
-                minimized,
-                maximized,
-                focused,
-                width,
-                height,
-                ..
-            } => {
-                let matched = resolve_window_desktop_app(Some(app_id), Some(title), &apps);
-                let icon = load_app_icon(
-                    matched.and_then(|a| a.icon.as_deref()),
-                    matched.map(|a| a.id.as_str()).unwrap_or(app_id),
-                    56,
-                );
-                icon.set_halign(Align::Center);
-                icon.set_margin_top(12);
-                self.preview_box.append(&icon);
-
-                append_preview_header(
-                    &self.preview_box,
-                    title,
-                    &format!("Desktop {workspace_index}  •  Open Window"),
-                );
-
-                let state_str = if *focused {
-                    "Focused"
-                } else if *minimized {
-                    "Minimized"
-                } else if *maximized {
-                    "Maximized"
-                } else {
-                    "Floating"
-                };
-
-                let meta_card = GtkBox::new(Orientation::Vertical, 4);
-                meta_card.add_css_class("neon-spotlight-meta-card");
-                append_meta_row(&meta_card, "Workspace", &format!("Desktop {workspace_index}"));
-                append_meta_row(&meta_card, "State", state_str);
-                append_meta_row(&meta_card, "Size", &format!("{width} × {height}"));
-                if !app_id.is_empty() {
-                    append_meta_row(&meta_card, "Application", app_id);
-                }
-                self.preview_box.append(&meta_card);
-
-                let switch_btn = Button::with_label("Switch to Window");
-                switch_btn.add_css_class("neon-spotlight-primary-btn");
-                let sl = self.clone();
-                switch_btn.connect_clicked(move |_| sl.activate_selected(false));
-                self.preview_box.append(&switch_btn);
-            }
-
-            ResultKind::File { path, is_dir, .. } => {
-                // Live visual preview: image thumbnail, text/code snippet, or folder contents!
-                if !*is_dir && is_previewable_image(path) {
-                    if let Ok(pb) = gdk_pixbuf::Pixbuf::from_file_at_scale(path, 290, 148, true) {
-                        let tex = gdk::Texture::for_pixbuf(&pb);
-                        let pic = Picture::for_paintable(&tex);
-                        pic.set_content_fit(ContentFit::Contain);
-                        pic.set_size_request(280, 140);
-                        pic.add_css_class("neon-spotlight-img-preview");
-                        pic.set_halign(Align::Center);
-                        self.preview_box.append(&pic);
-                    }
-                } else if !*is_dir
-                    && let Some(snippet) = read_text_preview(path)
-                {
-                    let code_lbl = Label::new(Some(&snippet));
-                    code_lbl.add_css_class("neon-spotlight-code-preview");
-                    code_lbl.set_xalign(0.0);
-                    code_lbl.set_yalign(0.0);
-                    code_lbl.set_halign(Align::Fill);
-                    code_lbl.set_ellipsize(pango::EllipsizeMode::None);
-                    self.preview_box.append(&code_lbl);
-                } else if *is_dir {
-                    let badge = build_color_badge("folder-symbolic", "sl-badge-sky", 52, 28);
-                    badge.set_halign(Align::Center);
-                    badge.set_margin_top(6);
-                    self.preview_box.append(&badge);
-
-                    // Show top 5 entries inside this folder
-                    if let Ok(rd) = fs::read_dir(path) {
-                        let mut names: Vec<String> = rd
-                            .flatten()
-                            .filter_map(|e| {
-                                let n = e.file_name().to_string_lossy().into_owned();
-                                if n.starts_with('.') { None } else { Some(n) }
-                            })
-                            .take(6)
-                            .collect();
-                        names.sort();
-                        if !names.is_empty() {
-                            let list_card = GtkBox::new(Orientation::Vertical, 2);
-                            list_card.add_css_class("neon-spotlight-meta-card");
-                            for n in names.iter().take(5) {
-                                let item_lbl = Label::new(Some(&format!("•  {n}")));
-                                item_lbl.add_css_class("neon-spotlight-folder-item");
-                                item_lbl.set_halign(Align::Start);
-                                item_lbl.set_ellipsize(pango::EllipsizeMode::End);
-                                list_card.append(&item_lbl);
-                            }
-                            self.preview_box.append(&list_card);
-                        }
-                    }
-                } else {
-                    let badge = build_color_badge(file_icon_name(path, false), "sl-badge-slate", 52, 28);
-                    badge.set_halign(Align::Center);
-                    badge.set_margin_top(8);
-                    self.preview_box.append(&badge);
-                }
-
-                let (kind, size_str, mod_str) = read_file_quick_info(path);
-                append_preview_header(&self.preview_box, &hit.title, &kind);
-
-                let meta_card = GtkBox::new(Orientation::Vertical, 4);
-                meta_card.add_css_class("neon-spotlight-meta-card");
-                append_meta_row(&meta_card, "Size", &size_str);
-                append_meta_row(&meta_card, "Modified", &mod_str);
-                append_meta_row(
-                    &meta_card,
-                    "Where",
-                    &shorten_home_path(path.parent().unwrap_or(path), &home),
-                );
-                self.preview_box.append(&meta_card);
-
-                let btn_row = GtkBox::new(Orientation::Horizontal, 6);
-                let open_btn = Button::with_label(if *is_dir { "Open Folder" } else { "Open" });
-                open_btn.add_css_class("neon-spotlight-primary-btn");
-                open_btn.set_hexpand(true);
-                {
-                    let sl = self.clone();
-                    open_btn.connect_clicked(move |_| sl.activate_selected(false));
-                }
-
-                let reveal_btn = Button::with_label("Show in Files");
-                reveal_btn.add_css_class("neon-spotlight-secondary-btn");
-                {
-                    let sl = self.clone();
-                    reveal_btn.connect_clicked(move |_| sl.activate_selected(true));
-                }
-
-                btn_row.append(&open_btn);
-                btn_row.append(&reveal_btn);
-                self.preview_box.append(&btn_row);
-            }
-
-            ResultKind::Setting {
-                category_title,
-                description,
-                icon_name,
-                badge_class,
-                ..
-            } => {
-                let badge = build_color_badge(icon_name, badge_class, 56, 28);
-                badge.set_halign(Align::Center);
-                badge.set_margin_top(14);
-                self.preview_box.append(&badge);
-
-                append_preview_header(
-                    &self.preview_box,
-                    &hit.title,
-                    &format!("NEON Settings  •  {category_title}"),
-                );
-
-                let desc = Label::new(Some(description));
-                desc.add_css_class("neon-spotlight-preview-desc");
-                desc.set_wrap(true);
-                desc.set_xalign(0.0);
-                self.preview_box.append(&desc);
-
-                let open_btn = Button::with_label("Open in NEON Settings");
-                open_btn.add_css_class("neon-spotlight-primary-btn");
-                let sl = self.clone();
-                open_btn.connect_clicked(move |_| sl.activate_selected(false));
-                self.preview_box.append(&open_btn);
-            }
-
-            ResultKind::Command {
-                description,
-                icon_name,
-                ..
-            } => {
-                let badge = build_color_badge(icon_name, "sl-badge-violet", 56, 28);
-                badge.set_halign(Align::Center);
-                badge.set_margin_top(14);
-                self.preview_box.append(&badge);
-
-                append_preview_header(&self.preview_box, &hit.title, "Desktop Command");
-
-                let desc = Label::new(Some(description));
-                desc.add_css_class("neon-spotlight-preview-desc");
-                desc.set_wrap(true);
-                desc.set_xalign(0.0);
-                self.preview_box.append(&desc);
-
-                let run_btn = Button::with_label("Run Command");
-                run_btn.add_css_class("neon-spotlight-primary-btn");
-                let sl = self.clone();
-                run_btn.connect_clicked(move |_| sl.activate_selected(false));
-                self.preview_box.append(&run_btn);
-            }
-
-            ResultKind::Clipboard {
-                text,
-                age,
-                line_count,
-                char_count,
-                pinned,
-                ..
-            } => {
-                let snippet: String = text.chars().take(600).collect();
-                let clip_lbl = Label::new(Some(&snippet));
-                clip_lbl.add_css_class("neon-spotlight-code-preview");
-                clip_lbl.set_wrap(true);
-                clip_lbl.set_xalign(0.0);
-                clip_lbl.set_halign(Align::Fill);
-                self.preview_box.append(&clip_lbl);
-
-                let meta_card = GtkBox::new(Orientation::Vertical, 4);
-                meta_card.add_css_class("neon-spotlight-meta-card");
-                append_meta_row(&meta_card, "Copied", age);
-                append_meta_row(&meta_card, "Length", &format!("{char_count} chars · {line_count} lines"));
-                if *pinned {
-                    append_meta_row(&meta_card, "Status", "Pinned");
-                }
-                self.preview_box.append(&meta_card);
-
-                let copy_btn = Button::with_label("Copy to Clipboard");
-                copy_btn.add_css_class("neon-spotlight-primary-btn");
-                let sl = self.clone();
-                copy_btn.connect_clicked(move |_| sl.activate_selected(false));
-                self.preview_box.append(&copy_btn);
-            }
-
-            ResultKind::Web {
-                url, is_direct_url, ..
-            } => {
-                let badge = build_color_badge("web-browser-symbolic", "sl-badge-blue", 56, 28);
-                badge.set_halign(Align::Center);
-                badge.set_margin_top(14);
-                self.preview_box.append(&badge);
-
-                append_preview_header(
-                    &self.preview_box,
-                    &hit.title,
-                    if *is_direct_url { "Direct URL" } else { "Web Search" },
-                );
-
-                let url_lbl = Label::new(Some(url));
-                url_lbl.add_css_class("neon-spotlight-preview-desc");
-                url_lbl.set_wrap(true);
-                url_lbl.set_xalign(0.0);
-                self.preview_box.append(&url_lbl);
-
-                let open_btn = Button::with_label("Open in Default Browser");
-                open_btn.add_css_class("neon-spotlight-primary-btn");
-                let sl = self.clone();
-                open_btn.connect_clicked(move |_| sl.activate_selected(false));
-                self.preview_box.append(&open_btn);
-            }
-        }
+        self.hints_label.set_text(text);
     }
 
     fn show_toast(&self, msg: &str) {
@@ -1520,6 +1175,10 @@ impl SpotlightOverlay {
             ResultKind::Web { url, .. } => {
                 let _ = Command::new("xdg-open")
                     .arg(&url)
+                    .env_remove("GTK_USE_PORTAL")
+                    .env_remove("GDK_DEBUG")
+                    .env_remove("ADW_DISABLE_PORTAL")
+                    .env_remove("GSK_RENDERER")
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -1627,6 +1286,10 @@ impl SpotlightOverlay {
             SpotlightCommand::OpenTrash => {
                 let _ = Command::new("nautilus")
                     .arg("trash:///")
+                    .env_remove("GTK_USE_PORTAL")
+                    .env_remove("GDK_DEBUG")
+                    .env_remove("ADW_DISABLE_PORTAL")
+                    .env_remove("GSK_RENDERER")
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -1668,49 +1331,16 @@ impl SpotlightOverlay {
     }
 
     fn send_theme_update(&self, theme: &str) {
-        self.ipc.send(IpcRequest::UpdateAppearance {
+        self.ipc.send(IpcRequest::from(neon_ipc::AppearanceUpdate {
             theme: Some(theme.to_string()),
-            ui_style: None,
-            accent_color: None,
-            dock_transparency: None,
-            dock_auto_hide: None,
-            dock_smart_hide: None,
-            dock_position: None,
-            dock_icon_size: None,
-            dock_height: None,
-            dock_magnification: None,
-            dock_magnification_scale: None,
-            dock_pinned_apps: None,
-            panel_transparency: None,
-            panel_visible: None,
-            panel_smart_hide: None,
-            panel_mode: None,
-            dynamic_island_enabled: None,
-            show_clock: None,
-            clock_24h: None,
-            show_workspaces: None,
-            show_app_title: None,
-            show_system_tray: None,
-            show_battery: None,
-            show_quick_settings: None,
-            show_desktop_icons: None,
-            desktop_sort_by: None,
-            desktop_auto_arrange: None,
-            high_contrast: None,
-            wallpaper: None,
-            reduce_blur: None,
-            blur_strength: None,
-            icon_theme: None,
-            cursor_theme: None,
-            cursor_size: None,
-        });
+            ..Default::default()
+        }));
     }
 }
 
-fn build_color_badge(icon_name: &str, badge_class: &str, box_px: i32, icon_px: i32) -> GtkBox {
+fn build_minimal_glyph(icon_name: &str, box_px: i32, icon_px: i32) -> GtkBox {
     let badge = GtkBox::new(Orientation::Horizontal, 0);
-    badge.add_css_class("neon-spotlight-badge-box");
-    badge.add_css_class(badge_class);
+    badge.add_css_class("neon-spotlight-glyph-box");
     badge.set_size_request(box_px, box_px);
     badge.set_halign(Align::Center);
     badge.set_valign(Align::Center);
@@ -1727,40 +1357,37 @@ fn build_color_badge(icon_name: &str, badge_class: &str, box_px: i32, icon_px: i
     badge
 }
 
-fn append_preview_header(container: &GtkBox, title: &str, subtitle: &str) {
-    let t = Label::new(Some(title));
-    t.add_css_class("neon-spotlight-preview-title");
-    t.set_wrap(true);
-    t.set_justify(gtk4::Justification::Center);
-    t.set_halign(Align::Center);
-
-    let s = Label::new(Some(subtitle));
-    s.add_css_class("neon-spotlight-preview-sub");
-    s.set_wrap(true);
-    s.set_justify(gtk4::Justification::Center);
-    s.set_halign(Align::Center);
-
-    container.append(&t);
-    container.append(&s);
+fn section_display_label(section: &str) -> &'static str {
+    match section {
+        "TOP HIT" => "Top Hit",
+        "APPLICATIONS" => "Applications",
+        "OPEN WINDOWS" => "Windows",
+        "FILES & FOLDERS" => "Files",
+        "RECENT FILES" => "Recent",
+        "SYSTEM SETTINGS" => "Settings",
+        "COMMANDS" => "Commands",
+        "CLIPBOARD" => "Clipboard",
+        "WEB" => "Web",
+        "CALCULATOR" => "Calculator",
+        _ => "Results",
+    }
 }
 
-fn append_meta_row(card: &GtkBox, key: &str, value: &str) {
-    let row = GtkBox::new(Orientation::Horizontal, 8);
-    let k = Label::new(Some(key));
-    k.add_css_class("neon-spotlight-meta-key");
-    k.set_halign(Align::Start);
-    k.set_xalign(0.0);
-
-    let v = Label::new(Some(value));
-    v.add_css_class("neon-spotlight-meta-val");
-    v.set_halign(Align::End);
-    v.set_xalign(1.0);
-    v.set_hexpand(true);
-    v.set_ellipsize(pango::EllipsizeMode::Middle);
-
-    row.append(&k);
-    row.append(&v);
-    card.append(&row);
+fn compact_row_meta(hit: &SpotlightResult, home: &Path) -> String {
+    match &hit.kind {
+        ResultKind::App { .. } => "App".to_string(),
+        ResultKind::Window { workspace_index, .. } => format!("Desktop {workspace_index}"),
+        ResultKind::File { path, .. } => {
+            shorten_home_path(path.parent().unwrap_or(path), home)
+        }
+        ResultKind::Setting { category_title, .. } => (*category_title).to_string(),
+        ResultKind::Command { .. } => "Command".to_string(),
+        ResultKind::Clipboard { age, .. } => age.clone(),
+        ResultKind::Web { is_direct_url, .. } => {
+            if *is_direct_url { "Open URL" } else { "Search Web" }.to_string()
+        }
+        ResultKind::Calculator { .. } => String::new(),
+    }
 }
 
 fn file_icon_name(path: &Path, is_dir: bool) -> &'static str {
@@ -1812,6 +1439,10 @@ fn launch_neon_settings_page(page: Option<&str>) {
     if let Some(p) = page {
         cmd.arg("--page").arg(p);
     }
+    cmd.env_remove("GTK_USE_PORTAL")
+        .env_remove("GDK_DEBUG")
+        .env_remove("ADW_DISABLE_PORTAL")
+        .env_remove("GSK_RENDERER");
     if let Ok(mut child) = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())

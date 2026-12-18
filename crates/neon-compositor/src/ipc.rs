@@ -202,6 +202,7 @@ impl IpcServer {
     /// Broadcasts `IpcEvent::StateChanged` to subscribed clients whenever the desktop snapshot changes.
     pub fn broadcast_if_changed(&mut self, state: &mut NeonState) {
         if !self.clients.iter().any(|c| !c.subscriptions.is_empty()) {
+            state.pending_keyboard_lock_events.clear();
             return;
         }
         let screenshot_ui_frame = if state.pending_screenshot_ui {
@@ -255,6 +256,20 @@ impl IpcServer {
                 event: IpcEvent::DragStateChanged { active },
             })
         });
+        let keyboard_lock_frames: Vec<_> = state
+            .pending_keyboard_lock_events
+            .drain(..)
+            .map(|locks| {
+                encode_frame(&IpcServerMessage::Event {
+                    version: PROTOCOL_VERSION,
+                    event: IpcEvent::KeyboardLockChanged {
+                        caps_lock: locks.caps_lock,
+                        num_lock: locks.num_lock,
+                        scroll_lock: locks.scroll_lock,
+                    },
+                })
+            })
+            .collect();
         let context_menu_frame =
             state
                 .pending_context_menu
@@ -273,6 +288,7 @@ impl IpcServer {
             && spotlight_frame.is_none()
             && quick_look_frame.is_none()
             && drag_frame.is_none()
+            && keyboard_lock_frames.is_empty()
             && context_menu_frame.is_none()
             && self.last_broadcast_snapshot.as_ref() == Some(&snapshot)
         {
@@ -366,6 +382,17 @@ impl IpcServer {
                 && client.stream.write_all(bytes).is_err()
             {
                 failed = true;
+            }
+
+            if !failed && !client.subscriptions.is_empty() {
+                for frame in &keyboard_lock_frames {
+                    if let Ok(bytes) = frame
+                        && client.stream.write_all(bytes).is_err()
+                    {
+                        failed = true;
+                        break;
+                    }
+                }
             }
 
             if !failed
@@ -1195,6 +1222,9 @@ fn handle_ipc_request(
             icon_theme,
             cursor_theme,
             cursor_size,
+            font_family,
+            font_size,
+            font_scale,
         } => {
             if let Some(t) = theme {
                 state.config.appearance.theme = match t.as_str() {
@@ -1361,6 +1391,20 @@ fn handle_ipc_request(
                 state.cursor_status = smithay::input::pointer::CursorImageStatus::Named(
                     smithay::input::pointer::CursorIcon::Default,
                 );
+            }
+            if let Some(ff) = font_family {
+                let cleaned = ff.trim();
+                if !cleaned.is_empty() {
+                    state.config.appearance.font_family = cleaned.to_string();
+                }
+            }
+            if let Some(fs) = font_size {
+                state.config.appearance.font_size = fs.clamp(8, 24);
+            }
+            if let Some(sc) = font_scale
+                && sc.is_finite()
+            {
+                state.config.appearance.font_scale = sc.clamp(0.75, 2.0);
             }
             state.config.validate_and_clamp();
             if state.backend_name != "headless" {
@@ -1531,6 +1575,7 @@ pub fn build_snapshot(state: &NeonState) -> DesktopSnapshot {
         appearance: build_appearance(state),
         window_behavior: build_window_behavior(state),
         power: build_power(state),
+        keyboard_locks: state.keyboard_locks,
         xwayland_display: state.xwayland_display.map(|d| format!(":{d}")),
     }
 }
@@ -1687,6 +1732,9 @@ fn build_appearance(state: &NeonState) -> AppearanceInfo {
         icon_theme: Some(state.config.appearance.icon_theme.clone()),
         cursor_theme: Some(state.config.appearance.cursor_theme.clone()),
         cursor_size: Some(state.config.appearance.cursor_size),
+        font_family: Some(state.config.appearance.font_family.clone()),
+        font_size: Some(state.config.appearance.font_size),
+        font_scale: Some(state.config.appearance.font_scale),
     }
 }
 

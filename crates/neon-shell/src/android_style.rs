@@ -2066,10 +2066,10 @@ button.neon-android-status-pill-btn:active {{
 }}
 
 .ui-android .neon-spotlight-header {{
-    background-color: {surface_container_highest};
+    background-color: transparent;
     border-radius: 28px;
-    margin: 12px 14px 10px 14px;
-    padding: 10px 18px;
+    margin: 0;
+    padding: 13px 18px;
 }}
 
 .ui-android entry.neon-spotlight-entry {{
@@ -2092,24 +2092,17 @@ button.neon-android-status-pill-btn:active {{
     color: {on_secondary_container};
 }}
 
-.ui-android .neon-spotlight-badge {{
-    background-color: {surface_container_high};
-    color: {on_surface_variant};
-    border: 1px solid {outline_variant};
-    border-radius: 999px;
-}}
-
 .ui-android button.neon-spotlight-chip {{
-    background-color: {surface_container_high};
+    background-color: transparent;
     color: {on_surface_variant};
-    border: 1px solid {outline_variant};
+    border: 1px solid transparent;
     border-radius: 999px;
-    padding: 4px 13px;
-    min-height: 26px;
+    padding: 3px 11px;
+    min-height: 24px;
 }}
 
 .ui-android button.neon-spotlight-chip:hover:not(.active) {{
-    background-color: {surface_container_highest};
+    background-color: {surface_container_high};
     color: {on_surface};
 }}
 
@@ -2119,22 +2112,21 @@ button.neon-android-status-pill-btn:active {{
     border-color: transparent;
 }}
 
-.ui-android separator.neon-spotlight-sep,
-.ui-android separator.neon-spotlight-vsep {{
+.ui-android separator.neon-spotlight-sep {{
     background-color: {outline_variant};
 }}
 
 .ui-android .neon-spotlight-section {{
     color: {on_surface_variant};
-    font-weight: 700;
+    font-weight: 600;
 }}
 
 .ui-android button.neon-spotlight-row {{
     border-radius: 14px;
     padding: 7px 12px;
+    border: 1px solid transparent;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
-                border-radius {d_fast_fx}ms {m3_fast_fx},
-                transform {d_fast_fx}ms {m3_fast_fx};
+                border-radius {d_fast_fx}ms {m3_fast_fx};
 }}
 
 .ui-android button.neon-spotlight-row:hover:not(.selected) {{
@@ -2144,73 +2136,46 @@ button.neon-android-status-pill-btn:active {{
 
 .ui-android button.neon-spotlight-row.selected {{
     background-color: {primary_container};
-    border-radius: 22px;
-}}
-
-.ui-android .neon-spotlight-row-title {{
-    color: {on_surface};
-}}
-
-.ui-android .neon-spotlight-row-sub {{
-    color: {on_surface_variant};
-}}
-
-.ui-android button.neon-spotlight-row.selected .neon-spotlight-row-title {{
-    color: {on_primary_container};
-}}
-
-.ui-android button.neon-spotlight-row.selected .neon-spotlight-row-sub,
-.ui-android button.neon-spotlight-row.selected .neon-spotlight-row-enter {{
-    color: {on_primary_container};
-    opacity: 0.86;
-}}
-
-.ui-android .neon-spotlight-badge-box {{
-    border-radius: 12px;
-    box-shadow: none;
-}}
-
-.ui-android .neon-spotlight-preview-title,
-.ui-android .neon-spotlight-meta-val,
-.ui-android .neon-spotlight-folder-item,
-.ui-android .neon-spotlight-calc-value,
-.ui-android .neon-spotlight-empty-title {{
-    color: {on_surface};
-}}
-
-.ui-android .neon-spotlight-preview-sub,
-.ui-android .neon-spotlight-preview-desc,
-.ui-android .neon-spotlight-meta-key,
-.ui-android .neon-spotlight-calc-expr,
-.ui-android .neon-spotlight-hints,
-.ui-android .neon-spotlight-empty-sub {{
-    color: {on_surface_variant};
-}}
-
-.ui-android .neon-spotlight-meta-card,
-.ui-android .neon-spotlight-calc-hero,
-.ui-android .neon-spotlight-code-preview {{
-    background-color: {surface_container_high};
-    border: 1px solid {tile_border};
+    border-color: transparent;
     border-radius: 20px;
 }}
 
-.ui-android button.neon-spotlight-primary-btn {{
-    background-color: {primary};
-    color: {on_primary};
-    border-radius: 999px;
-    box-shadow: none;
+.ui-android .neon-spotlight-row-title,
+.ui-android .neon-spotlight-calc-value,
+.ui-android .neon-spotlight-calc-expr {{
+    color: {on_surface};
 }}
 
-.ui-android button.neon-spotlight-secondary-btn {{
-    background-color: {secondary_container};
-    color: {on_secondary_container};
-    border: none;
-    border-radius: 999px;
+.ui-android .neon-spotlight-row-meta,
+.ui-android .neon-spotlight-hints,
+.ui-android .neon-spotlight-empty-title {{
+    color: {on_surface_variant};
 }}
 
-.ui-android button.neon-spotlight-secondary-btn:hover {{
-    background-color: {secondary_container_hover};
+.ui-android .neon-spotlight-glyph-box {{
+    background-color: {surface_container_high};
+    color: {on_surface};
+    border-radius: 10px;
+}}
+
+.ui-android .neon-spotlight-glyph-box image {{
+    color: {on_surface};
+}}
+
+.ui-android button.neon-spotlight-row.selected .neon-spotlight-row-title,
+.ui-android button.neon-spotlight-row.selected .neon-spotlight-row-meta,
+.ui-android button.neon-spotlight-row.selected .neon-spotlight-row-enter {{
+    color: {on_primary_container};
+}}
+
+.ui-android button.neon-spotlight-calc-row {{
+    background-color: {surface_container_high};
+    border-color: {tile_border};
+    border-radius: 18px;
+}}
+
+.ui-android button.neon-spotlight-calc-row.selected {{
+    background-color: {primary_container};
 }}
 
 .ui-android .neon-spotlight-toast {{
@@ -2473,7 +2438,8 @@ button.neon-android-status-pill-btn:active {{
 .neon-island-canvas.ui-android .neon-island-muted-xs,
 .neon-island-canvas.ui-android .neon-island-media-artist,
 .neon-island-canvas.ui-android .neon-island-media-time,
-.neon-island-canvas.ui-android .neon-island-eyebrow {{
+.neon-island-canvas.ui-android .neon-island-eyebrow,
+.neon-island-canvas.ui-android .neon-ios-keylock-state.off {{
     color: #B8C4D8;
 }}
 
