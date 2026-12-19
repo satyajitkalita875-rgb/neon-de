@@ -1,8 +1,10 @@
 # NEON DE — Build Instructions
 
+For full system or user-only installation steps, see [INSTALL.md](INSTALL.md).
+
 ## 1. Prerequisites (Debian / Ubuntu)
 
-Install the Rust toolchain (1.80.1+; verified on 1.93.1) and required Wayland/graphics development libraries:
+Install the Rust toolchain (1.85+ required for Rust `edition = "2024"`; verified on 1.93.1) and required Wayland/graphics development libraries:
 
 ```bash
 sudo apt-get update
