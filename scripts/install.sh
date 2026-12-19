@@ -67,6 +67,7 @@ BINARIES=(
     neon-lockscreen
     neon-session
     neon-mcp
+    neon-screencast-picker
 )
 
 BIN_DIR="${PREFIX}/bin"
@@ -74,10 +75,11 @@ if [[ "${USER_ONLY}" == true ]]; then
     APP_DIR="${HOME}/.local/share/applications"
     SYSTEMD_DIR="${HOME}/.config/systemd/user"
     PORTAL_DIR="${HOME}/.config/xdg-desktop-portal"
+    WLR_PORTAL_DIR="${HOME}/.config/xdg-desktop-portal-wlr"
     USER_PORTAL_BACKENDS_DIR="${HOME}/.local/share/xdg-desktop-portal/portals"
     PORTAL_DROPIN_DIR="${SYSTEMD_DIR}/xdg-desktop-portal.service.d"
 
-    install -d "${BIN_DIR}" "${APP_DIR}" "${SYSTEMD_DIR}" "${PORTAL_DIR}" "${USER_PORTAL_BACKENDS_DIR}" "${PORTAL_DROPIN_DIR}"
+    install -d "${BIN_DIR}" "${APP_DIR}" "${SYSTEMD_DIR}" "${PORTAL_DIR}" "${WLR_PORTAL_DIR}" "${USER_PORTAL_BACKENDS_DIR}" "${PORTAL_DROPIN_DIR}"
     for bin in "${BINARIES[@]}"; do
         install -m 0755 "${TARGET_DIR}/${bin}" "${BIN_DIR}/${bin}"
     done
@@ -88,6 +90,13 @@ if [[ "${USER_ONLY}" == true ]]; then
         > "${APP_DIR}/neon-de-nested.desktop"
     install -m 0644 "${REPO_ROOT}/data/xdg-desktop-portal/neon-de-portals.conf" \
         "${PORTAL_DIR}/neon-de-portals.conf"
+    if [[ ! -e "${WLR_PORTAL_DIR}/config" ]] || grep -q "neon-screencast-picker" "${WLR_PORTAL_DIR}/config" 2>/dev/null; then
+        sed "s|/usr/local/bin|${BIN_DIR}|g" "${REPO_ROOT}/data/xdg-desktop-portal/xdg-desktop-portal-wlr.conf" \
+            > "${WLR_PORTAL_DIR}/config"
+        chmod 0644 "${WLR_PORTAL_DIR}/config"
+    else
+        echo "    Keeping existing ${WLR_PORTAL_DIR}/config (does not reference neon-screencast-picker)."
+    fi
     install -m 0644 "${REPO_ROOT}/data/xdg-desktop-portal/neon-files.portal" \
         "${USER_PORTAL_BACKENDS_DIR}/neon-files.portal"
     ln -sf "${PORTAL_DIR}/neon-de-portals.conf" "${USER_PORTAL_BACKENDS_DIR}/neon-de-portals.conf"
@@ -119,6 +128,7 @@ else
         "/usr/share/applications" \
         "/usr/share/xdg-desktop-portal" \
         "/usr/share/xdg-desktop-portal/portals" \
+        "/etc/xdg/xdg-desktop-portal-wlr" \
         "/usr/lib/systemd/user"
 
     for bin in "${BINARIES[@]}"; do
@@ -141,6 +151,13 @@ else
         "/usr/share/xdg-desktop-portal/neon-de-portals.conf"
     ${SUDO} install -m 0644 "${REPO_ROOT}/data/xdg-desktop-portal/neon-files.portal" \
         "/usr/share/xdg-desktop-portal/portals/neon-files.portal"
+    if [[ ! -e "/etc/xdg/xdg-desktop-portal-wlr/config" ]] || grep -q "neon-screencast-picker" "/etc/xdg/xdg-desktop-portal-wlr/config" 2>/dev/null; then
+        sed "s|/usr/local/bin|${BIN_DIR}|g" "${REPO_ROOT}/data/xdg-desktop-portal/xdg-desktop-portal-wlr.conf" \
+            | ${SUDO} tee "/etc/xdg/xdg-desktop-portal-wlr/config" >/dev/null
+        ${SUDO} chmod 0644 "/etc/xdg/xdg-desktop-portal-wlr/config"
+    else
+        echo "    Keeping existing /etc/xdg/xdg-desktop-portal-wlr/config (does not reference neon-screencast-picker)."
+    fi
     ${SUDO} install -m 0644 "${REPO_ROOT}/data/systemd/neon-session.target" \
         "/usr/lib/systemd/user/neon-session.target"
     sed "s|/usr/local/bin|${BIN_DIR}|g" "${REPO_ROOT}/data/systemd/neon-shell.service" \

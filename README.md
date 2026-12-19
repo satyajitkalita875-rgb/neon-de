@@ -29,14 +29,21 @@ See [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) for the complete 
 
 ## Installation
 
-See the full **[Installation Guide](docs/INSTALL.md)** for dependencies, user-only installs, optional screencast picker setup, updating, uninstalling, and troubleshooting.
+Run the automated installer (installs dependencies, ensures Rust 1.85+, clones/updates, builds, installs, and runs diagnostics):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash
+```
+
+Or from a local checkout:
 
 ```bash
 git clone https://github.com/satyajitkalita875-rgb/neon-de.git
 cd neon-de
-./scripts/install.sh
-neon-session --diagnostics
+./scripts/auto-install.sh
 ```
+
+See the full **[Installation Guide](docs/INSTALL.md)** for flags (`--user`, `--dry-run`, `--skip-deps`, `--no-optional`, `--debug`), manual setup, updating, uninstalling, and troubleshooting.
 
 ## Quick Start (Nested Development Session)
 

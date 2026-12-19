@@ -4,6 +4,26 @@ This guide covers installing, verifying, updating, and uninstalling **NEON DE** 
 
 ---
 
+## Quick Start (Automated Installer)
+
+Run the one-command automated installer on Debian/Ubuntu, Fedora, or Arch Linux. It installs build/runtime dependencies, ensures Rust 1.85+ via `rustup`, clones (or updates) this repository, builds and installs NEON DE, and runs diagnostics:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash
+```
+
+Or preview every action first without making changes:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash -s -- --dry-run
+```
+
+Run it as your regular user (not with `sudo`); it prompts for `sudo` only for package installation and system paths. Common flags: `--user`, `--prefix <dir>`, `--dir <path>`, `--debug`, `--skip-deps`, `--no-optional`, `--no-pull`, `-y/--yes`, `--dry-run`.
+
+If you prefer manual control step by step, follow the manual guide below.
+
+---
+
 ## Requirements
 
 - **OS**: Linux with Wayland and DRM/KMS (`/dev/dri/card*`) support for bare-metal login, or an existing X11/Wayland desktop for nested mode.
@@ -103,10 +123,10 @@ Adds **NEON DE** and **NEON DE (Safe Mode)** to GDM/SDDM alongside your existing
 
 By default, this builds the workspace in `--release` mode and installs:
 
-- **Binaries** (`/usr/local/bin/`): `neon-compositor`, `neon-shell`, `neon-settings`, `neon-lockscreen`, `neon-session`, `neon-mcp`
+- **Binaries** (`/usr/local/bin/`): `neon-compositor`, `neon-shell`, `neon-settings`, `neon-lockscreen`, `neon-session`, `neon-mcp`, `neon-screencast-picker`
 - **Wayland sessions** (`/usr/share/wayland-sessions/`): `neon-de.desktop`, `neon-de-safe.desktop`
 - **App launchers** (`/usr/share/applications/`): `org.neonde.settings.desktop`, `neon-de-nested.desktop`
-- **XDG portal config**: `/usr/share/xdg-desktop-portal/neon-de-portals.conf` and `/usr/share/xdg-desktop-portal/portals/neon-files.portal`
+- **XDG portal config**: `/usr/share/xdg-desktop-portal/neon-de-portals.conf`, `/usr/share/xdg-desktop-portal/portals/neon-files.portal`, and `/etc/xdg/xdg-desktop-portal-wlr/config` (written only if absent or already referencing `neon-screencast-picker`)
 - **systemd user units** (`/usr/lib/systemd/user/`): `neon-session.target`, `neon-shell.service`
 
 Custom prefix or debug build flags:
@@ -138,21 +158,7 @@ Run NEON DE safely inside a window on your current X11 or Wayland desktop:
 
 ---
 
-## 4. Optional: Install the Screencast Picker
-
-`scripts/install.sh` does not currently install `neon-screencast-picker` or `xdg-desktop-portal-wlr.conf`. If you want NEON DE's custom screen-sharing chooser with `xdg-desktop-portal-wlr`, install it after building:
-
-```bash
-sudo install -m 0755 target/release/neon-screencast-picker /usr/local/bin/neon-screencast-picker
-sudo install -d /etc/xdg/xdg-desktop-portal-wlr
-sudo install -m 0644 data/xdg-desktop-portal/xdg-desktop-portal-wlr.conf /etc/xdg/xdg-desktop-portal-wlr/config
-```
-
-*(Adjust the path in `data/xdg-desktop-portal/xdg-desktop-portal-wlr.conf` if you installed to a custom `--prefix`.)*
-
----
-
-## 5. Verify & Launch
+## 4. Verify & Launch
 
 1. Check installation health and system service detection:
 
@@ -172,7 +178,7 @@ Session logs are written to `~/.local/state/neon-de/session.log`. See [Keybindin
 
 ---
 
-## 6. Updating an Existing Install
+## 5. Updating an Existing Install
 
 ```bash
 cd neon-de
@@ -186,7 +192,7 @@ Log out and log back in so the running `neon-compositor` and `neon-shell` reload
 
 ---
 
-## 7. Uninstalling
+## 6. Uninstalling
 
 ```bash
 # System-wide install
@@ -196,16 +202,11 @@ Log out and log back in so the running `neon-compositor` and `neon-shell` reload
 ./scripts/uninstall.sh --user
 ```
 
-`uninstall.sh` preserves other desktop environments and your configuration in `~/.config/neon-de/`. It currently does not remove `neon-mcp`, `neon-screencast-picker`, `neon-files.portal`, or user portal symlinks under `~/.local/share/xdg-desktop-portal/portals/`—delete those manually if desired:
-
-```bash
-sudo rm -f /usr/local/bin/neon-mcp /usr/local/bin/neon-screencast-picker \
-  /usr/share/xdg-desktop-portal/portals/neon-files.portal
-```
+`uninstall.sh` removes all installed binaries (including `neon-mcp` and `neon-screencast-picker`), session entries, launchers, portal configs (removing `xdg-desktop-portal-wlr/config` only if it references `neon-screencast-picker`), and systemd user units, while preserving other desktop environments and your configuration in `~/.config/neon-de/`.
 
 ---
 
-## 8. Troubleshooting
+## 7. Troubleshooting
 
 - **`edition2024` / Rust version error**: Check `rustc --version` and update to **1.85+** via `rustup update stable`.
 - **X11 apps (e.g. DaVinci Resolve, older Electron/Qt apps) won't launch**: Ensure `xwayland` is installed and available on `PATH`.
