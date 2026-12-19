@@ -70,6 +70,12 @@ pub enum QsIconKind {
     SeekForward,
     AudioOutput,
     MusicNote,
+    Airplane,
+    Hotspot,
+    ScreenRecord,
+    Displays,
+    DarkModeHalf,
+    BatteryLowPower,
     #[allow(dead_code)]
     Search,
 }
@@ -478,10 +484,16 @@ pub fn render_supersampled_circle_badge(
                     }
                 }
                 let out_idx = y * dst_stride + x * 4;
-                dst_data[out_idx] = ((b + 8) >> 4) as u8;
-                dst_data[out_idx + 1] = ((g + 8) >> 4) as u8;
-                dst_data[out_idx + 2] = ((r + 8) >> 4) as u8;
-                dst_data[out_idx + 3] = ((a + 8) >> 4) as u8;
+                let (nb, ng, nr, na) = optical_crisp_pixel(
+                    (b + 8) >> 4,
+                    (g + 8) >> 4,
+                    (r + 8) >> 4,
+                    (a + 8) >> 4,
+                );
+                dst_data[out_idx] = nb;
+                dst_data[out_idx + 1] = ng;
+                dst_data[out_idx + 2] = nr;
+                dst_data[out_idx + 3] = na;
             }
         }
     }
@@ -495,6 +507,25 @@ fn pack_rgba(r: f64, g: f64, b: f64, a: f64) -> u32 {
     let bb = (b.clamp(0.0, 1.0) * 255.0).round() as u32;
     let ab = (a.clamp(0.0, 1.0) * 255.0).round() as u32;
     (rb << 24) | (gb << 16) | (bb << 8) | ab
+}
+
+/// Applies a gentle monotonic optical crisp-edge curve to premultiplied coverage so 1× vector
+/// glyphs read razor-sharp while preserving smooth multi-level anti-aliasing on diagonals/curves.
+fn optical_crisp_pixel(b: u32, g: u32, r: u32, a: u32) -> (u8, u8, u8, u8) {
+    if a == 0 {
+        return (0, 0, 0, 0);
+    }
+    if a >= 255 {
+        return (b.min(255) as u8, g.min(255) as u8, r.min(255) as u8, 255);
+    }
+    let af = f64::from(a) / 255.0;
+    let crisp_af = af.powf(0.84).clamp(0.0, 1.0);
+    let scale = crisp_af / af;
+    let na = (crisp_af * 255.0).round().clamp(0.0, 255.0) as u32;
+    let nb = (f64::from(b) * scale).round().clamp(0.0, f64::from(na)) as u8;
+    let ng = (f64::from(g) * scale).round().clamp(0.0, f64::from(na)) as u8;
+    let nr = (f64::from(r) * scale).round().clamp(0.0, f64::from(na)) as u8;
+    (nb, ng, nr, na as u8)
 }
 
 /// Renders any [`QsIconKind`] at 4× supersampling above the target physical resolution and
@@ -560,10 +591,16 @@ pub fn render_supersampled_icon(
                     }
                 }
                 let out_idx = y * dst_stride + x * 4;
-                dst_data[out_idx] = ((b + 8) >> 4) as u8;
-                dst_data[out_idx + 1] = ((g + 8) >> 4) as u8;
-                dst_data[out_idx + 2] = ((r + 8) >> 4) as u8;
-                dst_data[out_idx + 3] = ((a + 8) >> 4) as u8;
+                let (nb, ng, nr, na) = optical_crisp_pixel(
+                    (b + 8) >> 4,
+                    (g + 8) >> 4,
+                    (r + 8) >> 4,
+                    (a + 8) >> 4,
+                );
+                dst_data[out_idx] = nb;
+                dst_data[out_idx + 1] = ng;
+                dst_data[out_idx + 2] = nr;
+                dst_data[out_idx + 3] = na;
             }
         }
     }
@@ -1179,28 +1216,126 @@ fn draw_glyph(cr: &cairo::Context, kind: QsIconKind, (r, g, b, a): (f64, f64, f6
             let _ = cr.stroke();
         }
         QsIconKind::AudioOutput => {
-            // Clean cast/output-device icon matching media card output switcher
-            cr.set_line_width(2.0);
+            // Bold, well-spaced AirPlay concentric arcs + crisp bottom filled triangle
+            let (cx, cy) = (12.0_f64, 11.6_f64);
+            cr.set_line_width(2.15);
+            for r in [5.4_f64, 8.9] {
+                cr.new_path();
+                cr.arc(cx, cy, r, PI * 0.74, PI * 2.26);
+                let _ = cr.stroke();
+            }
             cr.new_path();
-            cr.move_to(4.0, 10.2);
-            cr.line_to(4.0, 6.6);
-            cr.arc(5.8, 6.6, 1.8, PI, 1.5 * PI);
-            cr.line_to(18.2, 4.8);
-            cr.arc(18.2, 6.6, 1.8, 1.5 * PI, 0.0);
-            cr.line_to(20.0, 16.4);
-            cr.arc(18.2, 16.4, 1.8, 0.0, 0.5 * PI);
-            cr.line_to(13.6, 18.2);
+            cr.move_to(cx, 12.2);
+            cr.line_to(cx + 4.9, 19.0);
+            cr.line_to(cx - 4.9, 19.0);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        QsIconKind::Airplane => {
+            // Fuller, crisp 45°-swept jet silhouette matching Apple SF clarity
+            cr.save().ok();
+            cr.translate(12.0, 12.0);
+            cr.rotate(-PI * 0.25);
+            cr.new_path();
+            cr.move_to(10.0, 0.0);
+            cr.curve_to(10.0, -1.5, 8.3, -1.9, 6.4, -1.9);
+            cr.line_to(2.4, -1.9);
+            cr.line_to(-2.2, -9.5);
+            cr.line_to(-4.7, -9.5);
+            cr.line_to(-2.0, -1.9);
+            cr.line_to(-6.0, -1.6);
+            cr.line_to(-8.4, -4.8);
+            cr.line_to(-10.0, -4.8);
+            cr.line_to(-8.6, 0.0);
+            cr.line_to(-10.0, 4.8);
+            cr.line_to(-8.4, 4.8);
+            cr.line_to(-6.0, 1.6);
+            cr.line_to(-2.0, 1.9);
+            cr.line_to(-4.7, 9.5);
+            cr.line_to(-2.2, 9.5);
+            cr.line_to(2.4, 1.9);
+            cr.line_to(6.4, 1.9);
+            cr.curve_to(8.3, 1.9, 10.0, 1.5, 10.0, 0.0);
+            cr.close_path();
+            let _ = cr.fill();
+            cr.restore().ok();
+        }
+        QsIconKind::Hotspot => {
+            // Interlocking chain links with clean knockout gap (grouped so badge backgrounds stay intact)
+            cr.push_group();
+            cr.save().ok();
+            cr.translate(12.0, 12.0);
+            cr.rotate(-PI * 0.25);
+            cr.set_source_rgba(r, g, b, a);
+            cr.set_line_width(2.25);
+            rounded_rect(cr, -8.8, -3.7, 10.4, 7.4, 3.7);
             let _ = cr.stroke();
-
-            cr.set_line_width(2.0);
+            // Punch crisp separation gap before painting the overlapping link
+            cr.set_operator(cairo::Operator::Clear);
+            cr.set_line_width(4.8);
+            rounded_rect(cr, -1.6, -3.7, 10.4, 7.4, 3.7);
+            let _ = cr.stroke();
+            cr.set_operator(cairo::Operator::Over);
+            cr.set_source_rgba(r, g, b, a);
+            cr.set_line_width(2.25);
+            rounded_rect(cr, -1.6, -3.7, 10.4, 7.4, 3.7);
+            let _ = cr.stroke();
+            cr.restore().ok();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+        }
+        QsIconKind::ScreenRecord => {
+            // Crisp concentric outer ring + balanced filled record dot
+            cr.set_line_width(2.05);
             cr.new_path();
-            cr.arc(4.2, 18.2, 4.4, 1.5 * PI, 2.0 * PI);
+            cr.arc(12.0, 12.0, 8.6, 0.0, 2.0 * PI);
             let _ = cr.stroke();
             cr.new_path();
-            cr.arc(4.2, 18.2, 7.6, 1.5 * PI, 2.0 * PI);
+            cr.arc(12.0, 12.0, 4.3, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        QsIconKind::Displays => {
+            // Overlapping display frames with clean knockout gap (Apple SF rectangle.on.rectangle)
+            cr.push_group();
+            cr.set_source_rgba(r, g, b, a);
+            cr.set_line_width(2.05);
+            rounded_rect(cr, 7.6, 4.5, 12.4, 9.2, 2.2);
+            let _ = cr.stroke();
+            cr.set_operator(cairo::Operator::Clear);
+            rounded_rect(cr, 2.6, 8.8, 15.0, 11.8, 2.6);
+            let _ = cr.fill();
+            cr.set_operator(cairo::Operator::Over);
+            cr.set_source_rgba(r, g, b, a);
+            cr.set_line_width(2.05);
+            rounded_rect(cr, 4.0, 10.2, 12.4, 9.2, 2.2);
+            let _ = cr.stroke();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+        }
+        QsIconKind::DarkModeHalf => {
+            // Half-filled contrast circle clipped cleanly to inner radius (zero seam bleed)
+            let (cx, cy, rad) = (12.0_f64, 12.0_f64, 8.5_f64);
+            cr.set_line_width(2.05);
+            cr.new_path();
+            cr.arc(cx, cy, rad, 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+            cr.save().ok();
+            cr.new_path();
+            cr.arc(cx, cy, rad - 0.1, 0.0, 2.0 * PI);
+            cr.clip();
+            cr.rectangle(cx, cy - rad, rad + 1.0, rad * 2.0);
+            let _ = cr.fill();
+            cr.restore().ok();
+        }
+        QsIconKind::BatteryLowPower => {
+            // Crisp horizontal battery outline + bold low-charge pill bar
+            cr.set_line_width(1.95);
+            rounded_rect(cr, 2.6, 6.6, 16.4, 10.8, 2.8);
             let _ = cr.stroke();
             cr.new_path();
-            cr.arc(4.8, 17.6, 1.5, 0.0, 2.0 * PI);
+            cr.arc(20.6, 12.0, 1.65, -0.5 * PI, 0.5 * PI);
+            let _ = cr.fill();
+            rounded_rect(cr, 5.1, 9.1, 4.8, 5.8, 1.2);
             let _ = cr.fill();
         }
         QsIconKind::MusicNote => {
@@ -1418,6 +1553,12 @@ mod tests {
             QsIconKind::SeekForward,
             QsIconKind::AudioOutput,
             QsIconKind::MusicNote,
+            QsIconKind::Airplane,
+            QsIconKind::Hotspot,
+            QsIconKind::ScreenRecord,
+            QsIconKind::Displays,
+            QsIconKind::DarkModeHalf,
+            QsIconKind::BatteryLowPower,
             QsIconKind::Search,
         ];
 

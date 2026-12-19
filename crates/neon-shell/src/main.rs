@@ -550,6 +550,7 @@ fn main() {
             Arc::clone(&notif_store),
             toast_overlay.clone(),
             power_menu.clone(),
+            Rc::clone(&latest_windows),
         );
         if open_qs_on_start || open_qs_dropdown.is_some() {
             let qs_open = quick_settings.clone();
@@ -1024,6 +1025,7 @@ fn main() {
             let cm = context_menu.clone();
             let dp = dock_preview.clone();
             let qs = quick_settings.clone();
+            let nc_h = notification_center.clone();
             let pm = power_menu.clone();
             let ws = workspaces_panel.clone();
             let shot = screenshot_overlay.clone();
@@ -1032,6 +1034,9 @@ fn main() {
             let sl = spotlight.clone();
             let ql = quick_look.clone();
             notification_center.set_on_before_open(move || {
+                if !qs.is_android_mode() {
+                    nc_h.set_matched_height(qs.preferred_macos_height());
+                }
                 cm.close_immediate();
                 dp.hide_immediate();
                 qs.close_immediate();
@@ -1044,6 +1049,14 @@ fn main() {
                 isl.clear_notifications();
                 isl.close_clipboard();
             });
+        }
+        {
+            let qs_t = quick_settings.clone();
+            let qs_o = quick_settings.clone();
+            notification_center.set_macos_delegate(
+                move || qs_t.toggle_notifications(),
+                move || qs_o.open_notifications(),
+            );
         }
         {
             let cm = context_menu.clone();
@@ -1481,6 +1494,7 @@ fn main() {
                     let unread = store_for_loop.active_count();
                     let dnd = store_for_loop.is_do_not_disturb();
                     notification_center.refresh_notifications();
+                    quick_settings.refresh_notifications();
                     top_panel.update_system(&last_sys, unread);
                     dock.update_system(&last_sys, unread);
                     if open_island_timer.is_none() {

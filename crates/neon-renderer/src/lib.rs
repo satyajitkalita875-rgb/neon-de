@@ -100,9 +100,6 @@ impl Default for BlurSettings {
 
 /// Returns whether a shell layer-surface namespace should receive a GPU backdrop blur pass.
 pub fn should_blur_layer_surface(namespace: &str, android_opaque_chrome: bool) -> bool {
-    if matches!(namespace, "neon-quick-settings" | "neon-notification-center") {
-        return false;
-    }
     if !android_opaque_chrome {
         return true;
     }
@@ -110,6 +107,8 @@ pub fn should_blur_layer_surface(namespace: &str, android_opaque_chrome: bool) -
         namespace,
         "neon-panel"
             | "neon-dock"
+            | "neon-quick-settings"
+            | "neon-notification-center"
             | "neon-overview"
             | "neon-spotlight"
     )
@@ -903,7 +902,10 @@ impl NeonRenderer {
                             );
                             blur_ov.insert(idx, (layer.clone(), geo, 10.0_f32, 22i32));
                         }
-                        "neon-quick-settings" | "neon-notification-center" | "neon-overview" => {
+                        "neon-quick-settings" | "neon-notification-center" => {
+                            blur_ov.push((layer.clone(), geo, 23.0_f32, 1i32));
+                        }
+                        "neon-overview" => {
                             blur_ov.push((layer.clone(), geo, 24.0_f32, 0i32));
                         }
                         "neon-dock-preview" => {
@@ -1739,9 +1741,12 @@ impl NeonRenderer {
             || has_island_glass)
             && let Some(shaders) = self.shaders.clone()
         {
-            let heavy = blur_overlays
-                .iter()
-                .any(|(l, _, _, _)| l.namespace() == "neon-power-menu");
+            let heavy = blur_overlays.iter().any(|(l, _, _, _)| {
+                matches!(
+                    l.namespace(),
+                    "neon-power-menu" | "neon-quick-settings" | "neon-notification-center"
+                )
+            });
             let strength = if has_blurred_overlay {
                 active_blur_strength
             } else {
@@ -2528,17 +2533,14 @@ mod tests {
 
     #[test]
     fn android_opaque_chrome_skips_chrome_blur_while_keeping_modals_and_macos() {
-        for ns in ["neon-quick-settings", "neon-notification-center"] {
-            assert!(
-                !should_blur_layer_surface(ns, false),
-                "solid Settings-style {ns} must skip backdrop blur in macOS mode"
-            );
-            assert!(
-                !should_blur_layer_surface(ns, true),
-                "solid Settings-style {ns} must skip backdrop blur in Android mode"
-            );
-        }
-        for ns in ["neon-panel", "neon-dock", "neon-overview", "neon-spotlight"] {
+        for ns in [
+            "neon-panel",
+            "neon-dock",
+            "neon-quick-settings",
+            "neon-notification-center",
+            "neon-overview",
+            "neon-spotlight",
+        ] {
             assert!(
                 should_blur_layer_surface(ns, false),
                 "macOS mode must keep blur enabled for {ns}"

@@ -395,10 +395,22 @@ impl CompositorHandler for NeonState {
                 }
             }
         }
+        if smithay::wayland::compositor::get_role(surface)
+            == Some(smithay::wayland::seat::CURSOR_IMAGE_ROLE)
+            && !self
+                .pending_cursor_frame_surfaces
+                .iter()
+                .any(|s| s.id() == surface.id())
+        {
+            self.pending_cursor_frame_surfaces.push(surface.clone());
+        }
         self.needs_redraw = true;
     }
 
-    fn destroyed(&mut self, _surface: &WlSurface) {
+    fn destroyed(&mut self, surface: &WlSurface) {
+        let destroyed_id = surface.id();
+        self.pending_cursor_frame_surfaces
+            .retain(|s| s.is_alive() && s.id() != destroyed_id);
         self.cleanup_dead_windows();
         self.needs_redraw = true;
     }

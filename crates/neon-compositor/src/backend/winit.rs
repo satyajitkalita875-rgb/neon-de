@@ -620,4 +620,5 @@ fn render_frame(
     } else {
         feedback.discarded();
     }
+    state.send_cursor_and_dnd_frames(output, now);
 }

@@ -735,9 +735,21 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
             "#FFFFFF",
         )
     };
-    // Solid opaque Settings-UI tokens shared by Quick Settings & Notification Center (zero blur/glass).
+    // Solid opaque Settings-UI tokens + frosted tint shared by Quick Settings & Notification Center.
+    let qs_frosted_panel_bg = if high_contrast || reduce_blur {
+        if is_light { "#F5F5F7" } else { "#222225" }
+    } else if is_light {
+        "rgba(245, 245, 247, 0.70)"
+    } else {
+        "rgba(34, 34, 37, 0.70)"
+    };
+    let qs_frosted_rim = if is_light {
+        "inset 0 1px 0 rgba(255, 255, 255, 0.72)"
+    } else {
+        "inset 0 1px 0 rgba(255, 255, 255, 0.18)"
+    };
     let (
-        set_panel_bg,
+        _set_panel_bg,
         set_panel_border,
         set_panel_shadow,
         set_card_bg,
@@ -3353,15 +3365,15 @@ button.neon-notif-action-btn:active {{
     transform: scale(0.96);
 }}
 
-/* ===================== SOLID SETTINGS-STYLE QUICK SETTINGS (NO BLUR / GLASS) ===================== */
+/* ===================== SUBTLE FROSTED QUICK SETTINGS ===================== */
 
 .neon-qs-panel-card {{
-    background-color: {set_panel_bg};
+    background-color: {qs_frosted_panel_bg};
     background-image: none;
     border: 1px solid {set_panel_border};
-    border-radius: 26px;
-    padding: 12px;
-    box-shadow: {set_panel_shadow};
+    border-radius: 24px;
+    padding: 10px;
+    box-shadow: {qs_frosted_rim};
     color: {set_fg};
     text-shadow: none;
 }}
@@ -3408,6 +3420,35 @@ button.neon-notif-action-btn:active {{
     font-weight: 600;
     color: {set_fg};
     font-feature-settings: "tnum";
+}}
+
+button.neon-qs-header-power-btn,
+button.neon-qs-header-power-btn:focus,
+button.neon-qs-header-power-btn:focus-visible {{
+    background-color: {set_well_bg};
+    background-image: none;
+    border: 1px solid {set_card_border};
+    border-radius: 999px;
+    box-shadow: none;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    margin: 0;
+    color: {set_fg};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-qs-header-power-btn:hover {{
+    background-color: {set_accent_red};
+    border-color: transparent;
+    color: #FFFFFF;
+}}
+
+button.neon-qs-header-power-btn:active {{
+    transform: scale(0.92);
 }}
 
 /* Large 2x1 Split Connectivity Pills (OriginOS/iOS solid white when active) */
@@ -3479,7 +3520,7 @@ button.neon-qs-split-main {{
     border: none;
     box-shadow: none;
     border-radius: 22px 0 0 22px;
-    padding: 6px 3px 6px 11px;
+    padding: 6px 2px 6px 9px;
     color: {set_fg};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 transform {d_fast_fx}ms {m3_fast_fx};
@@ -3505,8 +3546,8 @@ button.neon-qs-split-arrow {{
     border: none;
     box-shadow: none;
     border-radius: 0 22px 22px 0;
-    min-width: 24px;
-    padding: 0 7px 0 4px;
+    min-width: 22px;
+    padding: 0 5px 0 3px;
     color: {set_muted};
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 transform {d_fast_fx}ms {m3_fast_fx};
@@ -3552,8 +3593,8 @@ button.neon-qs-split-arrow:active {{
     background-color: {set_card_bg};
     background-image: none;
     border: 1px solid {set_card_border};
-    border-radius: 22px;
-    padding: 12px;
+    border-radius: 20px;
+    padding: 10px;
     box-shadow: {set_card_shadow};
     color: {set_fg};
 }}
@@ -3563,8 +3604,8 @@ button.neon-qs-media-output-btn {{
     background-color: {set_well_bg};
     border: 1px solid {set_card_border};
     border-radius: 999px;
-    min-width: 28px;
-    min-height: 28px;
+    min-width: 26px;
+    min-height: 26px;
     padding: 0;
     color: {set_muted};
     box-shadow: none;
@@ -3667,12 +3708,17 @@ button.neon-qs-media-ctrl-btn:disabled {{
 
 .neon-qs-popup-card.from-wifi {{
     opacity: 0;
-    transform: translate(-54px, -110px) scale(0.58);
+    transform: translate(-49px, -130px) scale(0.58);
 }}
 
 .neon-qs-popup-card.from-bt {{
     opacity: 0;
-    transform: translate(54px, -110px) scale(0.58);
+    transform: translate(49px, -130px) scale(0.58);
+}}
+
+.neon-qs-popup-card.from-audio {{
+    opacity: 0;
+    transform: translate(-20px, -88px) scale(0.58);
 }}
 
 .neon-qs-popup-card.popup-prep {{
@@ -3693,6 +3739,105 @@ button.neon-qs-media-ctrl-btn:disabled {{
     background-color: transparent;
     border: none;
     padding: 2px 0;
+}}
+
+.neon-qs-popup-card .neon-qs-dd-scroller scrollbar slider {{
+    background-color: alpha({set_muted}, 0.45);
+}}
+
+.neon-qs-popup-card button.neon-qs-dd-icon-btn {{
+    color: {set_fg};
+}}
+
+.neon-qs-popup-card button.neon-qs-dd-icon-btn .neon-qs-dd-icon-btn-bg .neon-qs-circle-fill {{
+    color: {set_well_bg};
+}}
+
+.neon-qs-popup-card button.neon-qs-dd-icon-btn .neon-qs-dd-icon-btn-bg .neon-qs-circle-border {{
+    color: {set_card_border};
+}}
+
+.neon-qs-popup-card button.neon-qs-dd-icon-btn:hover .neon-qs-dd-icon-btn-bg .neon-qs-circle-fill {{
+    color: {set_well_hover_bg};
+}}
+
+.neon-qs-popup-card button.neon-qs-dd-icon-btn.muted {{
+    color: #FFFFFF;
+}}
+
+.neon-qs-popup-card button.neon-qs-dd-icon-btn.muted .neon-qs-dd-icon-btn-bg .neon-qs-circle-fill {{
+    color: {set_accent_red};
+}}
+
+.neon-qs-popup-card button.neon-qs-dd-icon-btn.muted .neon-qs-dd-icon-btn-bg .neon-qs-circle-border {{
+    color: transparent;
+}}
+
+.neon-qs-popup-card button.neon-qs-dd-item:hover {{
+    background-color: {set_well_bg};
+    transition-delay: 0ms;
+}}
+
+.neon-qs-popup-card button.neon-qs-dd-item.connected:hover {{
+    background-color: {accent_hover};
+}}
+
+.neon-qs-popup-card .neon-qs-popup-seg {{
+    padding: 2px;
+    margin: 2px 0;
+}}
+
+.neon-qs-popup-card .neon-qs-popup-seg button.neon-qs-seg-btn,
+.neon-qs-popup-card .neon-qs-popup-seg button.neon-qs-seg-btn-flat {{
+    padding: 3px 6px;
+    min-height: 24px;
+    font-size: 11px;
+}}
+
+.neon-qs-popup-card .neon-cc-slider-divider {{
+    background-color: {set_card_border};
+}}
+
+.neon-qs-popup-card .neon-qs-popup-mic-label {{
+    font-size: 11px;
+    font-weight: 600;
+    color: {set_muted};
+}}
+
+.neon-qs-popup-card .neon-qs-popup-mic-val {{
+    font-size: 11px;
+    font-weight: 600;
+    color: {set_fg};
+}}
+
+.neon-qs-popup-card .neon-cc-sub {{
+    color: {set_muted};
+}}
+
+.neon-qs-popup-card button.neon-cc-inline-icon-btn {{
+    color: {set_fg};
+}}
+
+.neon-qs-popup-card button.neon-cc-inline-icon-btn:hover {{
+    background-color: {set_well_bg};
+}}
+
+.neon-qs-popup-card button.neon-cc-inline-icon-btn.muted {{
+    color: {set_accent_red};
+}}
+
+.neon-qs-popup-card scale.neon-cc-slider > trough {{
+    background-color: {set_well_bg};
+}}
+
+.neon-qs-popup-card scale.neon-cc-slider > trough > highlight {{
+    background-color: {accent_mid};
+}}
+
+.neon-qs-popup-card scale.neon-cc-slider > trough > slider,
+.neon-qs-popup-card scale.neon-cc-slider > trough > slider:hover,
+.neon-qs-popup-card scale.neon-cc-slider > trough > slider:active {{
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
 }}
 
 .neon-qs-empty-icon {{
@@ -4188,9 +4333,79 @@ button.neon-qs-device-item.active .neon-qs-device-icon-circle .neon-qs-circle-gl
     color: {fg_primary};
 }}
 
-/* Solid Settings-style Circular Quick-Toggle Grid (4×2 pure 58×58 circles) */
+/* Solid Settings-style Labeled Circular Quick-Toggle Grid (names stay visible, no hover tooltip) */
 .neon-qs-circles-grid {{
     padding: 2px 0;
+}}
+
+.neon-qs-tile-cell {{
+    padding: 0;
+}}
+
+.neon-qs-tile-name {{
+    font-size: 10px;
+    font-weight: 600;
+    color: {set_muted};
+    opacity: 1;
+}}
+
+button.neon-qs-focus-pill,
+button.neon-qs-focus-pill:focus,
+button.neon-qs-focus-pill:focus-visible {{
+    background-color: {set_well_bg};
+    background-image: none;
+    border: 1px solid {set_card_border};
+    border-radius: 24px;
+    min-height: 48px;
+    padding: 5px 10px 5px 7px;
+    box-shadow: none;
+    color: {set_fg};
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                border-color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-qs-focus-pill:hover {{
+    background-color: {set_well_hover_bg};
+}}
+
+button.neon-qs-focus-pill:active {{
+    transform: scale(0.96);
+}}
+
+button.neon-qs-focus-pill.active {{
+    background-color: #5E5CE6;
+    border-color: transparent;
+    box-shadow: 0 2px 8px rgba(94, 92, 230, 0.30);
+    color: #FFFFFF;
+}}
+
+button.neon-qs-focus-pill.active .neon-qs-pill-title {{
+    color: #FFFFFF;
+}}
+
+button.neon-qs-focus-pill.active .neon-qs-pill-sub {{
+    color: rgba(255, 255, 255, 0.88);
+}}
+
+.neon-qs-focus-badge .neon-qs-circle-fill {{
+    color: rgba(128, 128, 140, 0.16);
+}}
+
+.neon-qs-focus-badge .neon-qs-circle-border {{
+    color: transparent;
+}}
+
+.neon-qs-focus-badge .neon-qs-circle-glyph {{
+    color: {set_fg};
+}}
+
+button.neon-qs-focus-pill.active .neon-qs-focus-badge .neon-qs-circle-fill {{
+    color: rgba(255, 255, 255, 0.24);
+}}
+
+button.neon-qs-focus-pill.active .neon-qs-focus-badge .neon-qs-circle-glyph {{
+    color: #FFFFFF;
 }}
 
 button.neon-qs-circle-btn,
@@ -4202,8 +4417,8 @@ button.neon-qs-circle-btn:focus-visible {{
     box-shadow: none;
     outline: none;
     border-radius: 999px;
-    min-width: 58px;
-    min-height: 58px;
+    min-width: 48px;
+    min-height: 48px;
     padding: 0;
     margin: 0;
     color: {set_fg};
@@ -4240,6 +4455,18 @@ button.neon-qs-circle-btn.active.qs-accent-indigo {{
     color: {qs_active_fg};
 }}
 
+button.neon-qs-circle-btn.active.qs-accent-amber {{
+    background-color: #FF9F0A;
+    color: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(255, 159, 10, 0.28);
+}}
+
+button.neon-qs-circle-btn.active.qs-accent-green {{
+    background-color: #30D158;
+    color: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(48, 209, 88, 0.28);
+}}
+
 button.neon-qs-circle-btn.active.qs-accent-red {{
     background-color: {set_accent_red};
     color: #FFFFFF;
@@ -4261,10 +4488,10 @@ button.neon-qs-seg-btn {{
     border: 1px solid transparent;
     box-shadow: none;
     border-radius: 999px;
-    padding: 5px 4px;
-    min-height: 26px;
+    padding: 4px 2px;
+    min-height: 24px;
     color: {set_muted};
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 600;
     transition: background-color {d_fast_fx}ms {m3_fast_fx},
                 color {d_fast_fx}ms {m3_fast_fx},
@@ -4288,6 +4515,113 @@ button.neon-qs-seg-btn.active {{
     color: {qs_active_fg};
     font-weight: 700;
     border-radius: 999px;
+}}
+
+/* Compact Bottom Panel Switcher (Quick Settings <-> Notifications) */
+.neon-panel-switch-track {{
+    background-color: {set_well_bg};
+    border: 1px solid {set_card_border};
+    border-radius: 999px;
+    padding: 3px;
+    box-shadow: none;
+}}
+
+button.neon-panel-switch-btn {{
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: 999px;
+    padding: 4px 8px;
+    min-height: 24px;
+    color: {set_muted};
+    font-size: 10.5px;
+    font-weight: 600;
+    transition: background-color {d_fast_fx}ms {m3_fast_fx},
+                color {d_fast_fx}ms {m3_fast_fx},
+                transform {d_fast_fx}ms {m3_fast_fx};
+}}
+
+button.neon-panel-switch-btn:hover {{
+    color: {set_fg};
+    background-color: rgba(128, 128, 140, 0.12);
+}}
+
+button.neon-panel-switch-btn:active {{
+    transform: scale(0.96);
+}}
+
+button.neon-panel-switch-btn.active {{
+    background-color: {set_card_bg};
+    background-image: none;
+    border: 1px solid {set_card_border};
+    box-shadow: {set_card_shadow};
+    color: {set_fg};
+    font-weight: 700;
+    border-radius: 999px;
+}}
+
+/* Transparent button overlays rendered above Cairo M3 Expressive sliding pill indicators */
+button.neon-qs-seg-btn-flat,
+button.neon-qs-seg-btn-flat:hover,
+button.neon-qs-seg-btn-flat:active,
+button.neon-qs-seg-btn-flat:focus,
+button.neon-qs-seg-btn-flat:focus-visible {{
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    outline: none;
+    border-radius: 999px;
+    padding: 4px 2px;
+    min-height: 24px;
+    color: {set_muted};
+    font-size: 10px;
+    font-weight: 600;
+    transition: color 140ms ease;
+}}
+
+button.neon-qs-seg-btn-flat:hover {{
+    color: {set_fg};
+}}
+
+button.neon-qs-seg-btn-flat.active,
+button.neon-qs-seg-btn-flat.active:hover {{
+    color: {qs_active_fg};
+    font-weight: 700;
+}}
+
+button.neon-panel-switch-btn-flat,
+button.neon-panel-switch-btn-flat:hover,
+button.neon-panel-switch-btn-flat:active,
+button.neon-panel-switch-btn-flat:focus,
+button.neon-panel-switch-btn-flat:focus-visible {{
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    outline: none;
+    border-radius: 999px;
+    padding: 4px 8px;
+    min-height: 24px;
+    color: {set_muted};
+    font-size: 10.5px;
+    font-weight: 600;
+    transition: color 140ms ease;
+}}
+
+button.neon-panel-switch-btn-flat:hover {{
+    color: {set_fg};
+}}
+
+button.neon-panel-switch-btn-flat.active,
+button.neon-panel-switch-btn-flat.active:hover {{
+    color: {set_fg};
+    font-weight: 700;
+}}
+
+.neon-qs-swipe-clip {{
+    background-color: transparent;
 }}
 
 /* ===================== FULLSCREEN POWER MENU (COHESIVE LIQUID GLASS DIALOG) ===================== */
@@ -5336,12 +5670,12 @@ button.neon-polkit-btn.primary:disabled {{
 /* ===================== DEDICATED NOTIFICATION CENTER (SOLID SETTINGS UI, NO BLUR / GLASS) ===================== */
 
 .neon-nc-panel-card {{
-    background-color: {set_panel_bg};
+    background-color: {qs_frosted_panel_bg};
     background-image: none;
     border: 1px solid {set_panel_border};
-    border-radius: 26px;
-    padding: 14px;
-    box-shadow: {set_panel_shadow};
+    border-radius: 24px;
+    padding: 12px;
+    box-shadow: {qs_frosted_rim};
     color: {set_fg};
     text-shadow: none;
 }}
@@ -5479,7 +5813,7 @@ button.neon-nc-clear-btn:active {{
     background-image: none;
     border: 1px solid {set_card_border};
     border-radius: 18px;
-    padding: 10px 10px 9px 10px;
+    padding: 9px 8px 8px 8px;
     box-shadow: {set_card_shadow};
 }}
 
@@ -8782,11 +9116,12 @@ mod tests {
             "appdrawer must keep Dock/Top Bar specular rim highlight: {ad}"
         );
 
-        // Quick Settings & Notification Center use solid opaque Settings-UI surfaces (zero blur/glass)
+        // Quick Settings & Notification Center both use deep frosted translucency in macOS mode
+        // with inset rim highlights only (zero outer box-shadow spilling into rounded corners).
         for (name, block) in [("qs", &qs), ("nc", &nc)] {
             assert!(
-                block.contains("background-color: #222225;"),
-                "{name} must use solid dark Settings-UI background: {block}"
+                block.contains("background-color: rgba(34, 34, 37, 0.70);"),
+                "{name} must use frosted dark background: {block}"
             );
             assert!(
                 block.contains("background-image: none;"),
@@ -8796,9 +9131,13 @@ mod tests {
                 block.contains("text-shadow: none;"),
                 "{name} must disable glass text shadow: {block}"
             );
+            assert!(
+                block.contains("box-shadow: inset 0 1px 0"),
+                "{name} must use inset rim highlight without outer shadow corner wedges: {block}"
+            );
         }
 
-        // Light mode QS & NC match neon-settings light background (#F5F5F7)
+        // Light mode QS & NC both use subtle frosted white
         let mut light_app = glass_app.clone();
         light_app.theme = "neon_light".to_string();
         let css_light = build_shell_css(&light_app, &EffectsInfo::default());
@@ -8808,8 +9147,8 @@ mod tests {
         ] {
             let block = extract(&css_light, sel);
             assert!(
-                block.contains("background-color: #F5F5F7;"),
-                "{name} light mode must use solid Settings-UI #F5F5F7 background: {block}"
+                block.contains("background-color: rgba(245, 245, 247, 0.70);"),
+                "{name} light mode must use frosted background: {block}"
             );
             assert!(block.contains("background-image: none;"));
         }

@@ -64,6 +64,7 @@ pub struct NetworkStatus {
     pub available: bool,
     pub connectivity: NetworkConnectivity,
     pub wifi_enabled: bool,
+    pub hotspot_active: bool,
     pub primary_name: Option<String>,
     pub primary_kind: ConnectionKind,
     pub wifi_strength: Option<u8>,
@@ -76,6 +77,7 @@ impl Default for NetworkStatus {
             available: false,
             connectivity: NetworkConnectivity::Unavailable,
             wifi_enabled: false,
+            hotspot_active: false,
             primary_name: None,
             primary_kind: ConnectionKind::None,
             wifi_strength: None,
@@ -164,10 +166,15 @@ pub(crate) fn query_network_with_connection(conn: &Connection) -> NetworkStatus 
         }
     }
 
+    let hotspot_active = active_connections
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("hotspot"));
+
     NetworkStatus {
         available: true,
         connectivity,
         wifi_enabled,
+        hotspot_active,
         primary_name,
         primary_kind,
         wifi_strength,
@@ -218,6 +225,55 @@ pub fn set_wifi_enabled(enabled: bool) -> Result<(), String> {
         .map_err(|e| format!("failed to set WirelessEnabled={enabled}: {e}"))?;
     debug!(enabled, "Updated NetworkManager WirelessEnabled");
     Ok(())
+}
+
+/// Starts or stops a NetworkManager Wi-Fi Hotspot (`Hotspot` profile).
+pub fn set_hotspot_enabled(enabled: bool) -> Result<(), String> {
+    if !enabled {
+        let out = std::process::Command::new("nmcli")
+            .args(["connection", "down", "Hotspot"])
+            .output()
+            .map_err(|e| format!("failed to run nmcli: {e}"))?;
+        if out.status.success() {
+            debug!("Stopped Wi-Fi Hotspot");
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.to_ascii_lowercase().contains("not active")
+            || stderr.to_ascii_lowercase().contains("no such connection")
+        {
+            return Ok(());
+        }
+        return Err(stderr.trim().to_string());
+    }
+
+    let _ = set_wifi_enabled(true);
+    let profiles = std::process::Command::new("nmcli")
+        .args(["-t", "-f", "NAME", "connection", "show"])
+        .output()
+        .map_err(|e| format!("failed to run nmcli: {e}"))?;
+    let has_hotspot = String::from_utf8_lossy(&profiles.stdout)
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case("Hotspot"));
+
+    let out = if has_hotspot {
+        std::process::Command::new("nmcli")
+            .args(["connection", "up", "Hotspot"])
+            .output()
+            .map_err(|e| format!("failed to activate Hotspot: {e}"))?
+    } else {
+        std::process::Command::new("nmcli")
+            .args(["device", "wifi", "hotspot"])
+            .output()
+            .map_err(|e| format!("failed to create Hotspot: {e}"))?
+    };
+
+    if out.status.success() {
+        debug!("Started Wi-Fi Hotspot");
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
 /// A nearby Wi-Fi access point reported by NetworkManager.
@@ -463,6 +519,7 @@ mod tests {
             available: true,
             connectivity: NetworkConnectivity::ConnectedGlobal,
             wifi_enabled: true,
+            hotspot_active: false,
             primary_name: Some("Studio5G".to_string()),
             primary_kind: ConnectionKind::Wifi,
             wifi_strength: Some(84),

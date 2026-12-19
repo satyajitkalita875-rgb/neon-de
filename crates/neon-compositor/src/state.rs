@@ -25,7 +25,7 @@ use smithay::{
     backend::allocator::{Format, dmabuf::Dmabuf},
     desktop::{
         PopupManager, Space, Window, WindowSurfaceType, layer_map_for_output,
-        utils::OutputPresentationFeedback,
+        utils::{OutputPresentationFeedback, send_frames_surface_tree},
     },
     input::{
         Seat, SeatState,
@@ -40,7 +40,7 @@ use smithay::{
             xdg::shell::server::xdg_toplevel,
         },
         wayland_server::{
-            Display, DisplayHandle,
+            Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
         },
@@ -258,6 +258,9 @@ pub struct NeonState {
     pub seat: Seat<Self>,
     pub pointer_location: Point<f64, Logical>,
     pub cursor_status: CursorImageStatus,
+    /// Cursor surfaces (`wl_pointer.set_cursor`) committed with potential pending `wl_surface.frame`
+    /// callbacks, kept until the next rendered frame drains them even if pointer focus moved away.
+    pub pending_cursor_frame_surfaces: Vec<WlSurface>,
     pub primary_output: Option<Output>,
 
     // Runtime diagnostics & frame telemetry (Milestone 8)
@@ -421,6 +424,7 @@ impl NeonState {
             seat,
             pointer_location: (640.0, 400.0).into(),
             cursor_status: CursorImageStatus::default_named(),
+            pending_cursor_frame_surfaces: Vec::new(),
             primary_output: None,
             backend_name: "headless".to_string(),
             safe_mode: false,
@@ -3322,6 +3326,48 @@ impl NeonState {
             Err(err) => {
                 warn!(program, ?err, "Failed to spawn Wayland client");
             }
+        }
+    }
+
+    /// Delivers pending `wl_surface.frame` callbacks for active and recently-replaced client
+    /// cursor surfaces (`wl_pointer.set_cursor`) plus any active Drag-and-Drop icon surface.
+    ///
+    /// XWayland (and many Wayland toolkits) attach a `wl_surface.frame` callback on every cursor
+    /// image update and defer subsequent tool-cursor changes until `wl_callback.done` fires.
+    pub fn send_cursor_and_dnd_frames(
+        &mut self,
+        output: &Output,
+        now: smithay::utils::Time<Monotonic>,
+    ) {
+        let mut flushed_ids = Vec::new();
+        for surf in self.pending_cursor_frame_surfaces.drain(..) {
+            if !surf.is_alive() {
+                continue;
+            }
+            let id = surf.id();
+            if !flushed_ids.contains(&id) {
+                flushed_ids.push(id);
+                send_frames_surface_tree(&surf, output, now, Some(Duration::ZERO), |_, _| {
+                    Some(output.clone())
+                });
+            }
+        }
+        if let CursorImageStatus::Surface(ref surf) = self.cursor_status
+            && surf.is_alive()
+            && !flushed_ids.contains(&surf.id())
+        {
+            flushed_ids.push(surf.id());
+            send_frames_surface_tree(surf, output, now, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
+        if let Some(ref dnd) = self.dnd_icon
+            && dnd.is_alive()
+            && !flushed_ids.contains(&dnd.id())
+        {
+            send_frames_surface_tree(dnd, output, now, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
         }
     }
 

@@ -1167,6 +1167,7 @@ fn render_all_drm_outputs(rt: &mut DrmRuntime, state: &mut NeonState) {
                 });
             }
         }
+        state.send_cursor_and_dnd_frames(&active.output, now);
     }
 
     // Never drop pending client commits when an output was skipped mid-VBlank; preserve

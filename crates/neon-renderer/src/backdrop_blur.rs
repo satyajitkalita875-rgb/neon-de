@@ -128,9 +128,10 @@ impl BlurTargets {
 
         let full_size: Size<i32, BufferCoord> = (out_w, out_h).into();
         let (small_w, small_h, step1, step2_opt) = if heavy {
-            // Fullscreen Power Menu: quarter-res with 2 smooth H+V iterations scaled by `s`.
-            let s1 = 0.28 + 0.95 * s;
-            let s2 = (s > 0.20).then_some(0.24 + 1.05 * s);
+            // Deep frost for Power Menu, Quick Settings & Notification Center: quarter-res with
+            // 2 generous H+V Gaussian passes so background text dissolves into smooth bokeh.
+            let s1 = 0.72 + 1.55 * s;
+            let s2 = (s > 0.10).then_some(0.68 + 1.60 * s);
             ((out_w / 4).max(64), (out_h / 4).max(64), s1, s2)
         } else {
             // Top Bar, Dock, Quick Settings, Workspaces Sidebar: half-res crisp-to-lush Gaussian

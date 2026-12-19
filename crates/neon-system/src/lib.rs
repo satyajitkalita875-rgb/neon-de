@@ -59,6 +59,12 @@ pub struct SystemSnapshot {
 pub enum SystemAction {
     RefreshNow,
     SetWifiEnabled(bool),
+    SetHotspotEnabled(bool),
+    SetAirplaneMode {
+        enabled: bool,
+        restore_wifi: bool,
+        restore_bt: bool,
+    },
     SetBluetoothPowered(bool),
     SetBluetoothDeviceConnected { object_path: String, connect: bool },
     SetSinkVolume(f32),
@@ -124,6 +130,30 @@ pub fn execute_system_action(action: &SystemAction) -> Result<(), String> {
     match action {
         SystemAction::RefreshNow => Ok(()),
         SystemAction::SetWifiEnabled(enabled) => network::set_wifi_enabled(*enabled),
+        SystemAction::SetHotspotEnabled(enabled) => network::set_hotspot_enabled(*enabled),
+        SystemAction::SetAirplaneMode {
+            enabled,
+            restore_wifi,
+            restore_bt,
+        } => {
+            if *enabled {
+                let r1 = network::set_wifi_enabled(false);
+                let r2 = bluetooth::set_bluetooth_powered(false);
+                r1.and(r2)
+            } else {
+                let r1 = if *restore_wifi {
+                    network::set_wifi_enabled(true)
+                } else {
+                    Ok(())
+                };
+                let r2 = if *restore_bt {
+                    bluetooth::set_bluetooth_powered(true)
+                } else {
+                    Ok(())
+                };
+                r1.and(r2)
+            }
+        }
         SystemAction::SetBluetoothPowered(powered) => bluetooth::set_bluetooth_powered(*powered),
         SystemAction::SetBluetoothDeviceConnected {
             object_path,
