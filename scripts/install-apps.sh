@@ -8,8 +8,8 @@ set -euo pipefail
 #   - NEON Music (Rhythmbox fork with Apple Music-inspired Now Playing & Lyrics)
 #   - NEON Video (Haruna fork with minimal macOS/NEON Video UI & VectorCraft icon)
 #
-# Works standalone or when invoked by ./scripts/auto-install.sh --with-apps /
-# ./scripts/install.sh --with-apps.
+# Works standalone and is invoked by default from ./scripts/auto-install.sh and
+# ./scripts/install.sh (unless --no-apps is passed).
 
 NEON_FILES_REPO="${NEON_FILES_REPO:-https://github.com/satyajitkalita875-rgb/neon-files.git}"
 NEON_MUSIC_REPO="${NEON_MUSIC_REPO:-https://github.com/satyajitkalita875-rgb/rhythmbox.git}"

@@ -7,8 +7,9 @@ set -euo pipefail
 #   curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash
 #
 # Installs build/runtime dependencies, ensures Rust 1.85+ (edition 2024), clones or
-# updates the repository (when run outside a checkout), delegates build & install to
-# ./scripts/install.sh, and runs post-install diagnostics.
+# updates the repository (when run outside a checkout), delegates core build & install to
+# ./scripts/install.sh, installs NEON Files/Music/Video by default (unless --no-apps),
+# and runs post-install diagnostics.
 
 REPO_URL="${NEON_REPO_URL:-https://github.com/satyajitkalita875-rgb/neon-de.git}"
 DEFAULT_REPO_DIR="${HOME}/.local/src/neon-de"
@@ -26,7 +27,7 @@ DRY_RUN=false
 ASSUME_YES=false
 ALLOW_ROOT=false
 INSTALL_SDDM=false
-INSTALL_APPS=false
+INSTALL_APPS=true
 
 log()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[warn]\033[0m %s\n' "$*" >&2; }
@@ -44,7 +45,8 @@ Options:
   --dir <path>      Checkout directory when run standalone (default: ~/.local/src/neon-de)
   --debug           Build debug binaries instead of --release
   --with-sddm       Also install and activate the NEON macOS SDDM login theme
-  --with-apps       Also build and install NEON Files, NEON Music & NEON Video
+  --no-apps         Skip building and installing NEON Files, NEON Music & NEON Video
+  --with-apps       Install NEON Files, NEON Music & NEON Video (enabled by default)
   --skip-deps       Skip installing system build and runtime packages
   --no-optional     Skip optional Quick Look / media / OCR / recording tools
   --no-pull         Skip git pull when updating an existing standalone checkout
@@ -110,6 +112,10 @@ parse_args() {
                 ;;
             --with-apps)
                 INSTALL_APPS=true
+                shift
+                ;;
+            --no-apps)
+                INSTALL_APPS=false
                 shift
                 ;;
             --skip-deps)
@@ -378,6 +384,8 @@ run_installer() {
     if [[ "${INSTALL_SDDM}" == true ]]; then
         install_args+=(--with-sddm)
     fi
+    # auto-install.sh invokes install-apps.sh directly in run_apps_installer with full flag forwarding.
+    install_args+=(--no-apps)
 
     log "Building and installing NEON DE (${BUILD_PROFILE}, prefix: ${PREFIX})..."
     run bash "${REPO_DIR}/scripts/install.sh" "${install_args[@]}"

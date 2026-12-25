@@ -11,18 +11,19 @@ PREFIX="/usr/local"
 BUILD_PROFILE="release"
 USER_ONLY=false
 INSTALL_SDDM=false
-INSTALL_APPS=false
+INSTALL_APPS=true
 
 usage() {
     cat <<EOF
-Usage: $0 [--prefix <dir>] [--user] [--debug] [--with-sddm] [--with-apps]
+Usage: $0 [--prefix <dir>] [--user] [--debug] [--with-sddm] [--no-apps]
 
 Options:
   --prefix <dir>   Binary installation prefix (default: /usr/local)
   --user           Install strictly under ~/.local (no root/sudo required)
   --debug          Install debug binaries instead of building --release
   --with-sddm      Also install and activate the NEON macOS SDDM login theme
-  --with-apps      Also build and install NEON Files, NEON Music & NEON Video
+  --no-apps        Skip building and installing NEON Files, NEON Music & NEON Video
+  --with-apps      Install NEON Files, NEON Music & NEON Video (enabled by default)
 EOF
 }
 
@@ -47,6 +48,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --with-apps)
             INSTALL_APPS=true
+            shift
+            ;;
+        --no-apps)
+            INSTALL_APPS=false
             shift
             ;;
         -h|--help)

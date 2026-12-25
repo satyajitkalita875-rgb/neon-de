@@ -6,7 +6,7 @@ This guide covers installing, verifying, updating, and uninstalling **NEON DE** 
 
 ## Quick Start (Automated Installer)
 
-Run the one-command automated installer on Debian/Ubuntu, Fedora, or Arch Linux. It installs build/runtime dependencies, ensures Rust 1.85+ via `rustup`, clones (or updates) this repository, builds and installs NEON DE, and runs diagnostics:
+Run the one-command automated installer on Debian/Ubuntu, Fedora, or Arch Linux. It installs build/runtime dependencies, ensures Rust 1.85+ via `rustup`, clones (or updates) this repository, builds and installs **NEON DE** along with **NEON Files**, **NEON Music**, and **NEON Video**, and runs diagnostics:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash
@@ -18,12 +18,13 @@ Or preview every action first without making changes:
 curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash -s -- --dry-run
 ```
 
-Run it as your regular user (not with `sudo`); it prompts for `sudo` only for package installation and system paths. Common flags: `--user`, `--prefix <dir>`, `--dir <path>`, `--debug`, `--with-apps`, `--with-sddm`, `--skip-deps`, `--no-optional`, `--no-pull`, `-y/--yes`, `--dry-run`.
+Run it as your regular user (not with `sudo`); it prompts for `sudo` only for package installation and system paths. Common flags: `--user`, `--prefix <dir>`, `--dir <path>`, `--debug`, `--no-apps`, `--with-sddm`, `--skip-deps`, `--no-optional`, `--no-pull`, `-y/--yes`, `--dry-run`.
 
-Include the companion apps (**NEON Files**, **NEON Music**, **NEON Video**) and/or the macOS-style SDDM login theme in one command:
+Add the macOS-style SDDM login theme too (companion apps are already included by default), or pass `--no-apps` for the desktop shell/compositor only:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash -s -- --with-apps --with-sddm
+curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash -s -- --with-sddm
+curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash -s -- --no-apps
 ```
 
 If you prefer manual control step by step, follow the manual guide below.
@@ -164,15 +165,15 @@ Run NEON DE safely inside a window on your current X11 or Wayland desktop:
 
 `run-nested.sh` builds `neon-compositor`, `neon-shell`, `neon-lockscreen`, and `neon-settings` in debug mode and launches a nested session (auto-spawning `weston-terminal`, `alacritty`, `kitty`, or `foot` if installed; override with `NEON_TERMINAL=<cmd>`).
 
-### Optional: Companion NEON Apps (Files, Music, Video)
+### Companion NEON Apps (Files, Music, Video)
 
-NEON DE's three custom companion apps live in dedicated repositories on branch `neon-main`:
+NEON DE's three custom companion apps live in dedicated repositories on branch `neon-main` and are installed **by default** by `./scripts/auto-install.sh` and `./scripts/install.sh` (pass `--no-apps` to skip them; `--with-apps` is also accepted as an alias):
 
 - **[NEON Files](https://github.com/satyajitkalita875-rgb/neon-files)** — macOS/Finder-styled fork of GNOME Files (Nautilus 50) with Quick Look
 - **[NEON Music](https://github.com/satyajitkalita875-rgb/rhythmbox)** — Apple Music-inspired fork of Rhythmbox with synced lyrics and draggable Now Playing sheet
 - **[NEON Video](https://github.com/satyajitkalita875-rgb/haruna)** — minimal macOS/NEON-styled fork of Haruna with VectorCraft NEON Video icon
 
-Pass `--with-apps` to `./scripts/auto-install.sh` or `./scripts/install.sh`, or run `scripts/install-apps.sh` directly:
+You can also install or update them separately via `scripts/install-apps.sh`:
 
 ```bash
 # Install all three apps (system-wide under /usr/local)
