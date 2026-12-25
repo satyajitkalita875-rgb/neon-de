@@ -31,7 +31,10 @@ use neon_ipc::{
 
 use crate::{
     metadata::search_settings,
-    navigation::{ABOUT_CATEGORY, CategoryDef, NavigationHistory, SIDEBAR_CATEGORIES, find_category},
+    navigation::{
+        ABOUT_CATEGORY, CategoryDef, NavigationHistory, PROFILE_CATEGORY, SIDEBAR_CATEGORIES,
+        find_category,
+    },
     state::{
         SettingsController, apply_system_cursor, apply_window_button_layout,
         apply_window_ui_style_class,
@@ -549,6 +552,7 @@ fn main() {
         .init();
 
     let args = Args::parse();
+    let has_custom_config = args.config.is_some();
     let config_path = args.config.unwrap_or_else(default_config_path);
     let ipc_socket = args.ipc_socket.unwrap_or_else(|| {
         std::env::var_os("NEON_IPC_SOCKET")
@@ -560,9 +564,16 @@ fn main() {
     });
     let initial_page_arg = args.page;
     let ui_style_override = args.ui_style;
+    let is_preview = has_custom_config || ui_style_override.is_some();
 
+    let app_flags = if is_preview {
+        gtk4::gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        gtk4::gio::ApplicationFlags::FLAGS_NONE
+    };
     let app = Application::builder()
         .application_id("org.neonde.settings")
+        .flags(app_flags)
         .build();
 
     app.connect_activate(move |app| {
@@ -682,10 +693,74 @@ fn main() {
         search.set_placeholder_text(Some("Search"));
         sidebar.append(&search);
 
+        // Pinned Apple-Account / iCloud-style User Profile card at top of sidebar
+        let profile_card_btn = Button::new();
+        profile_card_btn.add_css_class("settings-profile-card");
+        profile_card_btn.set_hexpand(true);
+        profile_card_btn.set_vexpand(false);
+        let profile_row = GtkBox::new(Orientation::Horizontal, 10);
+        profile_row.set_valign(Align::Center);
+        profile_row.set_halign(Align::Fill);
+
+        let (sidebar_avatar_area, sidebar_avatar_state) =
+            pages::profile::build_circular_avatar(38);
+        let profile_text_col = GtkBox::new(Orientation::Vertical, 1);
+        profile_text_col.set_hexpand(true);
+        profile_text_col.set_valign(Align::Center);
+        let sidebar_profile_name = Label::new(None);
+        sidebar_profile_name.add_css_class("settings-profile-name");
+        sidebar_profile_name.set_halign(Align::Start);
+        sidebar_profile_name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let sidebar_profile_sub = Label::new(None);
+        sidebar_profile_sub.add_css_class("settings-profile-sub");
+        sidebar_profile_sub.set_halign(Align::Start);
+        sidebar_profile_sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        profile_text_col.append(&sidebar_profile_name);
+        profile_text_col.append(&sidebar_profile_sub);
+
+        profile_row.append(&sidebar_avatar_area);
+        profile_row.append(&profile_text_col);
+        profile_card_btn.set_child(Some(&profile_row));
+        sidebar.append(&profile_card_btn);
+
+        let refresh_sidebar_profile: Rc<dyn Fn()> = {
+            let ctrl_p = Rc::clone(&ctrl);
+            let av_state = Rc::clone(&sidebar_avatar_state);
+            let av_area = sidebar_avatar_area.clone();
+            let name_l = sidebar_profile_name.clone();
+            let sub_l = sidebar_profile_sub.clone();
+            Rc::new(move || {
+                let profile = ctrl_p.config.borrow().profile.clone();
+                let disp = pages::profile::resolve_display_name(&profile);
+                let av_path = pages::profile::resolve_avatar_path(&profile);
+                if profile.created {
+                    name_l.set_text(&disp);
+                    let handle = profile.handle.trim();
+                    if !handle.is_empty() {
+                        sub_l.set_text(handle);
+                    } else {
+                        sub_l.set_text("NEON Profile");
+                    }
+                } else {
+                    name_l.set_text("Set Up Profile");
+                    sub_l.set_text(&format!("{} • Name & Photo", pages::profile::current_username()));
+                }
+                *av_state.borrow_mut() = (av_path, disp);
+                av_area.queue_draw();
+            })
+        };
+        refresh_sidebar_profile();
+        *ctrl.profile_sync_cb.borrow_mut() = Some(Rc::clone(&refresh_sidebar_profile));
+
+        let profile_sep = Separator::new(Orientation::Horizontal);
+        profile_sep.add_css_class("settings-sidebar-sep");
+        sidebar.append(&profile_sep);
+
         // Scrollable Category List
         let nav_scroll = ScrolledWindow::builder()
-            .hscrollbar_policy(PolicyType::Never)
+            .hscrollbar_policy(PolicyType::External)
             .vscrollbar_policy(PolicyType::Automatic)
+            .propagate_natural_width(false)
             .vexpand(true)
             .build();
 
@@ -760,6 +835,7 @@ fn main() {
 
         // ── Right Content Pane (< > Title Header + Stack + Auto-Hiding Toast) ─
         let content_pane = GtkBox::new(Orientation::Vertical, 0);
+        content_pane.set_size_request(DEFAULT_SETTINGS_WIDTH - 222, -1);
         content_pane.set_hexpand(true);
         content_pane.set_vexpand(true);
 
@@ -782,6 +858,7 @@ fn main() {
         page_title_label.add_css_class("settings-header-title");
         page_title_label.set_halign(Align::Start);
         page_title_label.set_hexpand(true);
+        page_title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
         let right_controls = build_window_controls(&window, &zoom, true);
 
@@ -809,6 +886,7 @@ fn main() {
         let stack = Stack::new();
         stack.set_transition_type(StackTransitionType::Crossfade);
         stack.set_transition_duration(210);
+        stack.set_hhomogeneous(true);
         stack.set_hexpand(true);
         stack.set_vexpand(true);
 
@@ -820,8 +898,9 @@ fn main() {
         search_results_col.set_hexpand(true);
         search_results_outer.append(&search_results_col);
         let search_results_scroll = ScrolledWindow::builder()
-            .hscrollbar_policy(PolicyType::Never)
+            .hscrollbar_policy(PolicyType::External)
             .vscrollbar_policy(PolicyType::Automatic)
+            .propagate_natural_width(false)
             .hexpand(true)
             .vexpand(true)
             .child(&search_results_outer)
@@ -845,6 +924,7 @@ fn main() {
             let nav_list = nav_list.clone();
             let nav_rows = Rc::clone(&nav_rows_rc);
             let about_btn_c = about_footer_btn.clone();
+            let profile_btn_c = profile_card_btn.clone();
             let built_pages = Rc::clone(&built_pages);
             let history = Rc::clone(&history);
             let back_btn = back_btn.clone();
@@ -857,6 +937,14 @@ fn main() {
                     return;
                 };
                 let id = cat.id;
+                let was_same = active_id.borrow().as_str() == id;
+                // Leaving a category or re-clicking it resets any nested drill-down subpage cleanly.
+                let _ = ctrl.try_pop_subpage();
+                if was_same && highlight.is_none() {
+                    title_lbl.set_text(cat.title);
+                    back_btn.set_sensitive(history.borrow().can_go_back());
+                    return;
+                }
 
                 if !built_pages.borrow().contains_key(id) {
                     let widget = pages::build_page(id, Rc::clone(&ctrl));
@@ -875,10 +963,16 @@ fn main() {
                 fwd_btn.set_sensitive(history.borrow().can_go_forward());
 
                 *suppress.borrow_mut() = true;
-                if id == ABOUT_CATEGORY.id {
+                if id == PROFILE_CATEGORY.id {
                     nav_list.unselect_all();
+                    about_btn_c.remove_css_class("active");
+                    profile_btn_c.add_css_class("active");
+                } else if id == ABOUT_CATEGORY.id {
+                    nav_list.unselect_all();
+                    profile_btn_c.remove_css_class("active");
                     about_btn_c.add_css_class("active");
                 } else {
+                    profile_btn_c.remove_css_class("active");
                     about_btn_c.remove_css_class("active");
                     if let Some((row, _)) = nav_rows.iter().find(|(_, c)| c.id == id) {
                         nav_list.select_row(Some(row));
@@ -957,6 +1051,18 @@ fn main() {
             });
         }
 
+        // Profile card click (Apple Account / iCloud style top entry)
+        {
+            let nav_fn = Rc::clone(&navigate_core);
+            let search_c = search.clone();
+            profile_card_btn.connect_clicked(move |_| {
+                if !search_c.text().is_empty() {
+                    search_c.set_text("");
+                }
+                nav_fn(PROFILE_CATEGORY.id, true, None);
+            });
+        }
+
         // About footer click
         {
             let nav_fn = Rc::clone(&navigate_core);
@@ -969,6 +1075,25 @@ fn main() {
             });
         }
 
+        {
+            let title_lbl_c = page_title_label.clone();
+            let active_c = Rc::clone(&active_page_id);
+            let history_c = Rc::clone(&history);
+            let back_c = back_btn.clone();
+            *ctrl.subpage_header_cb.borrow_mut() = Some(Rc::new(move |sub_title| {
+                if let Some(st) = sub_title {
+                    title_lbl_c.set_text(st);
+                    back_c.set_sensitive(true);
+                } else {
+                    let active = active_c.borrow().clone();
+                    if let Some(cat) = find_category(&active) {
+                        title_lbl_c.set_text(cat.title);
+                    }
+                    back_c.set_sensitive(history_c.borrow().can_go_back());
+                }
+            }));
+        }
+
         // Back & Forward buttons
         {
             let history_c = Rc::clone(&history);
@@ -976,9 +1101,15 @@ fn main() {
             let back_c = back_btn.clone();
             let fwd_c = fwd_btn.clone();
             let search_c = search.clone();
+            let ctrl_c = Rc::clone(&ctrl);
             back_btn.connect_clicked(move |_| {
                 if !search_c.text().is_empty() {
                     search_c.set_text("");
+                    return;
+                }
+                if ctrl_c.try_pop_subpage() {
+                    back_c.set_sensitive(history_c.borrow().can_go_back());
+                    fwd_c.set_sensitive(history_c.borrow().can_go_forward());
                     return;
                 }
                 if let Some(prev) = history_c.borrow_mut().go_back() {
@@ -1015,6 +1146,7 @@ fn main() {
             let nav_fn = Rc::clone(&navigate_core);
             let back_c = back_btn.clone();
             let fwd_c = fwd_btn.clone();
+            let ctrl_c = Rc::clone(&ctrl);
             key_ctrl.connect_key_pressed(move |_, key, _, mods| {
                 if mods.contains(gdk::ModifierType::CONTROL_MASK)
                     && matches!(key, gdk::Key::f | gdk::Key::F)
@@ -1022,11 +1154,21 @@ fn main() {
                     entry.grab_focus();
                     return glib::Propagation::Stop;
                 }
-                if key == gdk::Key::Escape && !entry.text().is_empty() {
-                    entry.set_text("");
-                    return glib::Propagation::Stop;
+                if key == gdk::Key::Escape {
+                    if !entry.text().is_empty() {
+                        entry.set_text("");
+                        return glib::Propagation::Stop;
+                    }
+                    if ctrl_c.try_pop_subpage() {
+                        back_c.set_sensitive(history_c.borrow().can_go_back());
+                        return glib::Propagation::Stop;
+                    }
                 }
                 if mods.contains(gdk::ModifierType::ALT_MASK) && key == gdk::Key::Left {
+                    if ctrl_c.try_pop_subpage() {
+                        back_c.set_sensitive(history_c.borrow().can_go_back());
+                        return glib::Propagation::Stop;
+                    }
                     if let Some(prev) = history_c.borrow_mut().go_back() {
                         nav_fn(&prev, false, None);
                         back_c.set_sensitive(history_c.borrow().can_go_back());

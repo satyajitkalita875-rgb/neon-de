@@ -26,8 +26,8 @@ use crate::{
         build_appearance_request, build_effects_request,
     },
     ui::{
-        append_rows, boxed_card, dropdown_row, page_reset_footer, page_shell, row_separator,
-        run_async, section_heading, setting_row, slider_row,
+        append_rows, boxed_card, clamp_dropdown, dropdown_row, page_reset_footer, page_shell,
+        row_separator, run_async, section_heading, setting_row, slider_row,
         style::{M3TonalPalette, parse_hex_rgb},
         toggle_row,
     },
@@ -246,7 +246,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
     let wp_flow = FlowBox::new();
     wp_flow.set_selection_mode(SelectionMode::None);
     wp_flow.set_max_children_per_line(4);
-    wp_flow.set_min_children_per_line(3);
+    wp_flow.set_min_children_per_line(2);
     wp_flow.set_homogeneous(true);
     wp_flow.set_row_spacing(6);
     wp_flow.set_column_spacing(6);
@@ -298,7 +298,7 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
                         } else {
                             continue;
                         };
-                        pic.set_size_request(102, 62);
+                        pic.set_size_request(96, 58);
                         pic.set_content_fit(ContentFit::Cover);
                         pic.add_css_class("wp-thumb-pic");
 
@@ -379,6 +379,199 @@ pub fn build_page(ctrl: Rc<SettingsController>) -> ScrolledWindow {
 
     wp_card.append(&wp_flow);
     page.append(&wp_card);
+
+    // ── Lock Screen Wallpaper (SDDM) ─────────────────────────────────────────
+    let lock_wp_card = boxed_card();
+    lock_wp_card.set_margin_top(6);
+
+    let lock_preview_pic = Picture::new();
+    lock_preview_pic.set_size_request(112, 64);
+    lock_preview_pic.set_can_shrink(true);
+    lock_preview_pic.set_content_fit(ContentFit::Cover);
+    lock_preview_pic.add_css_class("wp-thumb-pic");
+    lock_preview_pic.add_css_class("settings-lock-preview");
+
+    let lock_status_lbl = Label::new(None);
+    lock_status_lbl.add_css_class("settings-row-desc");
+    lock_status_lbl.set_halign(Align::Start);
+    lock_status_lbl.set_wrap(true);
+
+    let refresh_lock_preview: Rc<dyn Fn()> = {
+        let ctrl_r = Rc::clone(&ctrl);
+        let pic_r = lock_preview_pic.clone();
+        let lbl_r = lock_status_lbl.clone();
+        Rc::new(move || {
+            let (lock_p, desk_p) = {
+                let c = ctrl_r.config.borrow();
+                (
+                    c.appearance.lock_screen_wallpaper_path.clone(),
+                    c.appearance.wallpaper_path.clone(),
+                )
+            };
+            let installed_wp = PathBuf::from(crate::pages::profile::SDDM_THEME_WALLPAPER);
+            let effective = lock_p
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .or_else(|| desk_p.as_deref().map(PathBuf::from).filter(|p| p.is_file()))
+                .or_else(|| installed_wp.is_file().then_some(installed_wp));
+            if let Some(ref p) = effective
+                && let Ok(tex) = gdk::Texture::from_filename(p)
+            {
+                pic_r.set_paintable(Some(&tex));
+            }
+            if lock_p.as_deref().is_some_and(|p| Path::new(p).is_file()) {
+                lbl_r.set_text("Custom image ready — click Apply to Login Screen to update SDDM");
+            } else {
+                lbl_r.set_text("Using current desktop / default SDDM lock screen background");
+            }
+        })
+    };
+    refresh_lock_preview();
+
+    let lock_choose_btn = Button::with_label("Choose Image…");
+    lock_choose_btn.add_css_class("settings-secondary-btn");
+    let lock_use_desk_btn = Button::with_label("Match Desktop");
+    lock_use_desk_btn.add_css_class("settings-secondary-btn");
+    let lock_apply_btn = Button::with_label("Apply to Login Screen");
+    lock_apply_btn.add_css_class("settings-primary-btn");
+
+    let lock_btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    lock_btn_row.set_halign(Align::End);
+    lock_btn_row.set_valign(Align::Center);
+    lock_btn_row.set_margin_top(8);
+    lock_btn_row.set_margin_bottom(10);
+    lock_btn_row.set_margin_start(12);
+    lock_btn_row.set_margin_end(12);
+    lock_btn_row.append(&lock_choose_btn);
+    lock_btn_row.append(&lock_use_desk_btn);
+    lock_btn_row.append(&lock_apply_btn);
+
+    let lock_row = GtkBox::new(Orientation::Horizontal, 12);
+    lock_row.add_css_class("settings-row");
+    lock_row.set_valign(Align::Center);
+    lock_row.append(&lock_preview_pic);
+
+    let lock_meta = GtkBox::new(Orientation::Vertical, 4);
+    lock_meta.set_hexpand(true);
+    lock_meta.set_valign(Align::Center);
+    let lock_title = Label::new(Some("Lock Screen Wallpaper"));
+    lock_title.add_css_class("settings-row-title");
+    lock_title.set_halign(Align::Start);
+    lock_meta.append(&lock_title);
+    lock_meta.append(&lock_status_lbl);
+    lock_row.append(&lock_meta);
+    lock_wp_card.append(&lock_row);
+    lock_wp_card.append(&row_separator());
+    lock_wp_card.append(&lock_btn_row);
+    page.append(&lock_wp_card);
+
+    {
+        let ctrl_c = Rc::clone(&ctrl);
+        let refresh_c = Rc::clone(&refresh_lock_preview);
+        lock_choose_btn.connect_clicked(move |_| {
+            let filters = gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&crate::pages::profile::image_file_filter());
+            let dialog = gtk4::FileDialog::builder()
+                .title("Select Lock Screen Wallpaper")
+                .modal(true)
+                .filters(&filters)
+                .build();
+            let ctrl_in = Rc::clone(&ctrl_c);
+            let refresh_in = Rc::clone(&refresh_c);
+            dialog.open(Some(&ctrl_c.window), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res
+                    && let Some(src_path) = file.path()
+                {
+                    let ctrl_done = Rc::clone(&ctrl_in);
+                    let refresh_done = Rc::clone(&refresh_in);
+                    run_async(
+                        move || crate::pages::profile::save_lock_screen_wallpaper(&src_path),
+                        move |result| match result {
+                            Ok(saved) => {
+                                ctrl_done.config.borrow_mut().appearance.lock_screen_wallpaper_path =
+                                    Some(saved.to_string_lossy().to_string());
+                                ctrl_done.persist_and_sync(None, "Lock screen wallpaper saved");
+                                refresh_done();
+                            }
+                            Err(err) => ctrl_done.set_status_err(&err),
+                        },
+                    );
+                }
+            });
+        });
+    }
+
+    {
+        let ctrl_c = Rc::clone(&ctrl);
+        let refresh_c = Rc::clone(&refresh_lock_preview);
+        lock_use_desk_btn.connect_clicked(move |_| {
+            let desk = ctrl_c
+                .config
+                .borrow()
+                .appearance
+                .wallpaper_path
+                .clone()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file());
+            let Some(src_path) = desk else {
+                ctrl_c.set_status_err("No custom desktop wallpaper is currently set");
+                return;
+            };
+            let ctrl_done = Rc::clone(&ctrl_c);
+            let refresh_done = Rc::clone(&refresh_c);
+            run_async(
+                move || crate::pages::profile::save_lock_screen_wallpaper(&src_path),
+                move |result| match result {
+                    Ok(saved) => {
+                        ctrl_done.config.borrow_mut().appearance.lock_screen_wallpaper_path =
+                            Some(saved.to_string_lossy().to_string());
+                        ctrl_done.persist_and_sync(None, "Matched lock screen to desktop wallpaper");
+                        refresh_done();
+                    }
+                    Err(err) => ctrl_done.set_status_err(&err),
+                },
+            );
+        });
+    }
+
+    {
+        let ctrl_c = Rc::clone(&ctrl);
+        let btn_c = lock_apply_btn.clone();
+        lock_apply_btn.connect_clicked(move |_| {
+            let (lock_wp, desk_wp) = {
+                let c = ctrl_c.config.borrow();
+                (
+                    c.appearance.lock_screen_wallpaper_path.clone(),
+                    c.appearance.wallpaper_path.clone(),
+                )
+            };
+            let wp_src = lock_wp
+                .or(desk_wp)
+                .map(PathBuf::from)
+                .filter(|p| p.is_file());
+            let Some(wp_path) = wp_src else {
+                ctrl_c.set_status_err("Choose a lock screen wallpaper first");
+                return;
+            };
+            btn_c.set_sensitive(false);
+            let btn_done = btn_c.clone();
+            let ctrl_done = Rc::clone(&ctrl_c);
+            run_async(
+                move || {
+                    let optimized = crate::pages::profile::save_lock_screen_wallpaper(&wp_path)?;
+                    crate::pages::profile::sync_to_sddm_via_pkexec(None, Some(&optimized), None)
+                },
+                move |res| {
+                    btn_done.set_sensitive(true);
+                    match res {
+                        Ok(msg) => ctrl_done.set_status_ok(&msg),
+                        Err(err) => ctrl_done.set_status_err(&err),
+                    }
+                },
+            );
+        });
+    }
 
     // ── Glass, Blur & Surfaces ───────────────────────────────────────────────
     page.append(&section_heading("Glass & Surface"));
@@ -519,6 +712,7 @@ fn populate_toolkit_card(
         .unwrap_or(0) as u32;
     let cursor_dd = DropDown::new(Some(StringList::new(&cursor_refs)), gtk4::Expression::NONE);
     cursor_dd.set_valign(Align::Center);
+    clamp_dropdown(&cursor_dd, 20);
     cursor_dd.set_selected(cursor_idx);
     {
         let ctrl_c = Rc::clone(&ctrl);
@@ -570,6 +764,7 @@ fn populate_toolkit_card(
     let icon_idx = icon_list.iter().position(|i| i == &cur_icon).unwrap_or(0) as u32;
     let icon_dd = DropDown::new(Some(StringList::new(&icon_refs)), gtk4::Expression::NONE);
     icon_dd.set_valign(Align::Center);
+    clamp_dropdown(&icon_dd, 20);
     icon_dd.set_selected(icon_idx);
     {
         let ctrl_c = Rc::clone(&ctrl);
@@ -595,6 +790,7 @@ fn populate_toolkit_card(
         let gtk_idx = gtk_list.iter().position(|g| g == &cur_gtk).unwrap_or(0) as u32;
         let gtk_dd = DropDown::new(Some(StringList::new(&gtk_refs)), gtk4::Expression::NONE);
         gtk_dd.set_valign(Align::Center);
+        clamp_dropdown(&gtk_dd, 20);
         gtk_dd.set_selected(gtk_idx);
         {
             let ctrl_c = Rc::clone(&ctrl);

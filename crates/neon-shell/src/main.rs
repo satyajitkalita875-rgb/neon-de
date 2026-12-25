@@ -1120,6 +1120,7 @@ fn main() {
         let mut last_sys = neon_system::SystemSnapshot::default();
         let mut last_rec_state: Option<u64> = None;
         quick_settings.set_ui_style(initial_is_android);
+        quick_settings.apply_control_center_config(&startup_cfg.control_center);
         dock.set_ui_style(initial_is_android);
         dock_preview.set_ui_style(initial_is_android);
         top_panel.set_ui_style(initial_is_android);
@@ -1147,17 +1148,56 @@ fn main() {
         }
 
         let mut legacy_cfg_stamp: Option<(Option<std::time::SystemTime>, u64, u64)> = None;
+        let mut cc_cfg_stamp: Option<(Option<std::time::SystemTime>, u64, u64)> = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&cfg_path)
+                .ok()
+                .map(|m| (m.modified().ok(), m.ino(), m.len()))
+        };
         let mut legacy_cfg: Option<neon_config::NeonConfig> = None;
         let mut last_raw_snapshot: Option<neon_ipc::DesktopSnapshot> = None;
         let mut legacy_poll_ticks: u32 = 0;
+        let clipboard_store_loop = Arc::clone(&clipboard_store_ui);
+        clipboard_store_loop
+            .set_recording_enabled(startup_cfg.privacy_accessibility.clipboard_history_enabled);
+        let clip_hist_path = neon_system::clipboard::default_clipboard_history_path();
+        let mut clip_file_stamp: Option<(Option<std::time::SystemTime>, u64, u64)> = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&clip_hist_path)
+                .ok()
+                .map(|m| (m.modified().ok(), m.ino(), m.len()))
+        };
         let sleep_timeout_secs = Rc::new(std::cell::Cell::new(u64::from(
             startup_cfg.power.suspend_timeout_seconds,
         )));
         let sleep_timeout_for_snap = Rc::clone(&sleep_timeout_secs);
+        let auto_lock_secs = Rc::new(std::cell::Cell::new(u64::from(
+            startup_cfg.privacy_accessibility.auto_lock_seconds,
+        )));
+        let lock_on_sleep = Rc::new(std::cell::Cell::new(
+            startup_cfg.privacy_accessibility.lock_on_sleep,
+        ));
+        let clear_clipboard_on_lock = Rc::new(std::cell::Cell::new(
+            startup_cfg.privacy_accessibility.clear_clipboard_on_lock,
+        ));
+        let notif_show_previews = Rc::new(std::cell::Cell::new(
+            startup_cfg.notifications.show_previews,
+        ));
+        let notif_on_lock_screen = Rc::new(std::cell::Cell::new(
+            startup_cfg.notifications.lock_screen_notifications,
+        ));
+        let notif_muted_apps = Rc::new(std::cell::RefCell::new(
+            startup_cfg.notifications.muted_apps.clone(),
+        ));
+        let session_locked = Rc::new(std::cell::Cell::new(false));
+        let session_locked_for_snap = Rc::clone(&session_locked);
+        let clear_clip_for_snap = Rc::clone(&clear_clipboard_on_lock);
+        let clipboard_for_snap = Arc::clone(&clipboard_store_loop);
         let mut has_power_snapshot = false;
         let mut latest_idle_secs: Option<u64> = None;
         let mut diag_poll_ticks: u32 = 0;
         let mut sleep_monitor = sleep_timer::IdleSleepMonitor::new();
+        let mut lock_monitor = sleep_timer::IdleLockMonitor::new();
         let ipc_for_sleep = ipc_sender.clone();
         let sys_for_sleep = sys_tx.clone();
 
@@ -1227,6 +1267,12 @@ fn main() {
                     }
                     if open_overview_on_start {
                         snapshot.overview_open = true;
+                    }
+                    let prev_locked = session_locked_for_snap.replace(snapshot.locked);
+                    if !prev_locked && snapshot.locked && clear_clip_for_snap.get() {
+                        let _ = clipboard_for_snap.clear_all();
+                        neon_system::clipboard::clear_wayland_clipboard();
+                        dynamic_island.on_clipboard_updated();
                     }
                     let is_android = snapshot.appearance.ui_style == "android";
                     *latest_windows.borrow_mut() = snapshot.windows.clone();
@@ -1416,10 +1462,37 @@ fn main() {
             // ~400ms so Settings / Context Menu edits (UI style, Dock size, Panel mode, Desktop
             // icons) apply live without cloning `last_raw_snapshot` unless the file actually changed!
             legacy_poll_ticks = legacy_poll_ticks.wrapping_add(1);
-            if legacy_poll_ticks.is_multiple_of(8)
-                && let Some(ref raw_snap) = last_raw_snapshot
-            {
-                apply_snapshot(std::borrow::Cow::Borrowed(raw_snap), true);
+            if legacy_poll_ticks.is_multiple_of(8) {
+                let cur_stamp = std::fs::metadata(&cfg_path)
+                    .ok()
+                    .map(|m| (m.modified().ok(), m.ino(), m.len()));
+                if cur_stamp != cc_cfg_stamp {
+                    cc_cfg_stamp = cur_stamp;
+                    let reloaded = neon_config::load_or_default(&cfg_path);
+                    quick_settings.apply_control_center_config(&reloaded.control_center);
+                    clipboard_store_loop
+                        .set_recording_enabled(reloaded.privacy_accessibility.clipboard_history_enabled);
+                    auto_lock_secs.set(u64::from(reloaded.privacy_accessibility.auto_lock_seconds));
+                    lock_on_sleep.set(reloaded.privacy_accessibility.lock_on_sleep);
+                    clear_clipboard_on_lock
+                        .set(reloaded.privacy_accessibility.clear_clipboard_on_lock);
+                    notif_show_previews.set(reloaded.notifications.show_previews);
+                    notif_on_lock_screen.set(reloaded.notifications.lock_screen_notifications);
+                    *notif_muted_apps.borrow_mut() = reloaded.notifications.muted_apps;
+                    store_for_loop.set_do_not_disturb(reloaded.notifications.do_not_disturb);
+                }
+                let cur_clip_stamp = std::fs::metadata(&clip_hist_path)
+                    .ok()
+                    .map(|m| (m.modified().ok(), m.ino(), m.len()));
+                if cur_clip_stamp != clip_file_stamp {
+                    clip_file_stamp = cur_clip_stamp;
+                    if clipboard_store_loop.reload_from_disk() {
+                        dynamic_island.on_clipboard_updated();
+                    }
+                }
+                if let Some(ref raw_snap) = last_raw_snapshot {
+                    apply_snapshot(std::borrow::Cow::Borrowed(raw_snap), true);
+                }
             }
 
             let cur_rec = screenshot_overlay.poll_recording_elapsed();
@@ -1469,11 +1542,30 @@ fn main() {
                 while let Ok(evt) = rx.try_recv() {
                     notif_changed = true;
                     match evt {
-                        NotificationEvent::Added(item) => {
-                            if open_island_timer.is_none() {
-                                dynamic_island.push_notification(item.clone());
+                        NotificationEvent::Added(mut item) => {
+                            let muted = {
+                                let muted_list = notif_muted_apps.borrow();
+                                muted_list.iter().any(|m| {
+                                    let ml = m.trim().to_ascii_lowercase();
+                                    !ml.is_empty()
+                                        && (item.app_name.to_ascii_lowercase().contains(&ml)
+                                            || item
+                                                .desktop_entry
+                                                .as_deref()
+                                                .is_some_and(|de| de.to_ascii_lowercase().contains(&ml)))
+                                })
+                            };
+                            let hidden_on_lock =
+                                session_locked.get() && !notif_on_lock_screen.get();
+                            if !muted && !hidden_on_lock {
+                                if !notif_show_previews.get() && !item.body.is_empty() {
+                                    item.body = "Notification content hidden".to_string();
+                                }
+                                if open_island_timer.is_none() {
+                                    dynamic_island.push_notification(item.clone());
+                                }
+                                toast_overlay.push_toast(item);
                             }
-                            toast_overlay.push_toast(item);
                         }
                         NotificationEvent::Closed { id, .. } => {
                             toast_overlay.remove_toast(id);
@@ -1577,27 +1669,58 @@ fn main() {
             if open_island_timer.is_none() {
                 diag_poll_ticks = diag_poll_ticks.wrapping_add(1);
                 let configured_sleep_secs = sleep_timeout_secs.get();
-                if configured_sleep_secs == 0 {
+                let configured_lock_secs = auto_lock_secs.get();
+                if configured_sleep_secs == 0 && configured_lock_secs == 0 {
                     latest_idle_secs = None;
                 } else if diag_poll_ticks.is_multiple_of(100) {
                     ipc_for_sleep.send(neon_ipc::IpcRequest::GetDiagnostics);
                 }
 
                 if let Some(idle_secs) = latest_idle_secs.take() {
+                    let now_mono = std::time::Instant::now();
+                    let now_real = std::time::SystemTime::now();
+                    let media_playing = last_sys.media.available && last_sys.media.playing;
+                    let recording_active = last_rec_state.is_some();
+                    let keep_awake_active = dynamic_island.is_keep_awake_active();
+
+                    let should_lock = lock_monitor.evaluate(
+                        sleep_timer::LockCheckInput {
+                            timeout_secs: configured_lock_secs,
+                            compositor_idle_secs: idle_secs,
+                            already_locked: session_locked.get(),
+                            media_playing,
+                            recording_active,
+                            keep_awake_active,
+                        },
+                        now_mono,
+                        now_real,
+                    );
+                    if should_lock {
+                        info!(
+                            idle_secs,
+                            timeout_secs = configured_lock_secs,
+                            "Auto-lock timer elapsed; locking session"
+                        );
+                        ipc_for_sleep.send(neon_ipc::IpcRequest::LockSession);
+                    }
+
                     let should_suspend = sleep_monitor.evaluate(
                         sleep_timer::SleepCheckInput {
                             timeout_secs: configured_sleep_secs,
                             compositor_idle_secs: idle_secs,
                             has_power_snapshot,
-                            media_playing: last_sys.media.available && last_sys.media.playing,
-                            recording_active: last_rec_state.is_some(),
-                            keep_awake_active: dynamic_island.is_keep_awake_active(),
+                            media_playing,
+                            recording_active,
+                            keep_awake_active,
                             can_suspend: last_sys.power.can_suspend,
                         },
-                        std::time::Instant::now(),
-                        std::time::SystemTime::now(),
+                        now_mono,
+                        now_real,
                     );
                     if should_suspend {
+                        if lock_on_sleep.get() && !session_locked.get() {
+                            ipc_for_sleep.send(neon_ipc::IpcRequest::LockSession);
+                        }
                         info!(
                             idle_secs,
                             timeout_secs = configured_sleep_secs,

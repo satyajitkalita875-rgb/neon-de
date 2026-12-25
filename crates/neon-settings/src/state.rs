@@ -3,6 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::PathBuf,
     process::Command,
     rc::Rc,
@@ -26,6 +27,9 @@ type NavCallback = Rc<dyn Fn(&str, Option<&str>)>;
 type RebuildCallback = Rc<dyn Fn(&str)>;
 type ButtonLayoutCallback = Rc<dyn Fn(WindowButtonLayout)>;
 type UiStyleCallback = Rc<dyn Fn(&str)>;
+type ProfileCallback = Rc<dyn Fn()>;
+type SubpageBackCallback = Rc<dyn Fn() -> bool>;
+type SubpageHeaderCallback = Rc<dyn Fn(Option<&str>)>;
 
 enum WorkerMsg {
     PersistAndSync {
@@ -57,6 +61,9 @@ pub struct SettingsController {
     pub rebuild_page_cb: RefCell<Option<RebuildCallback>>,
     pub button_layout_cb: RefCell<Option<ButtonLayoutCallback>>,
     pub ui_style_sync_cb: RefCell<Option<UiStyleCallback>>,
+    pub profile_sync_cb: RefCell<Option<ProfileCallback>>,
+    subpage_back_cbs: RefCell<HashMap<&'static str, SubpageBackCallback>>,
+    pub subpage_header_cb: RefCell<Option<SubpageHeaderCallback>>,
     toast_generation: Rc<Cell<u64>>,
     worker_tx: mpsc::Sender<WorkerMsg>,
 }
@@ -149,6 +156,9 @@ impl SettingsController {
             rebuild_page_cb: RefCell::new(None),
             button_layout_cb: RefCell::new(None),
             ui_style_sync_cb: RefCell::new(None),
+            profile_sync_cb: RefCell::new(None),
+            subpage_back_cbs: RefCell::new(HashMap::new()),
+            subpage_header_cb: RefCell::new(None),
             toast_generation: Rc::new(Cell::new(0)),
             worker_tx: tx,
         }
@@ -222,6 +232,39 @@ impl SettingsController {
         if let Some(cb) = cb {
             cb(style);
         }
+    }
+
+    /// Notifies the sidebar profile card to refresh avatar, name, and handle live.
+    pub fn notify_profile_changed(&self) {
+        let cb = self.profile_sync_cb.borrow().clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
+    /// Updates the top content header title & Back button when entering/leaving a drill-down subpage.
+    pub fn notify_subpage_header(&self, subpage_title: Option<&str>) {
+        let cb = self.subpage_header_cb.borrow().clone();
+        if let Some(cb) = cb {
+            cb(subpage_title);
+        }
+    }
+
+    /// Registers a drill-down subpage back handler for a Settings category.
+    pub fn register_subpage_back(&self, page_id: &'static str, cb: SubpageBackCallback) {
+        self.subpage_back_cbs.borrow_mut().insert(page_id, cb);
+    }
+
+    /// Pops an active drill-down subpage if one is open. Returns `true` if handled.
+    pub fn try_pop_subpage(&self) -> bool {
+        let cbs: Vec<SubpageBackCallback> =
+            self.subpage_back_cbs.borrow().values().cloned().collect();
+        for cb in cbs {
+            if cb() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Saves configuration quietly on the background worker (e.g. last opened page).

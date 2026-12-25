@@ -22,6 +22,15 @@ pub struct SearchHit {
 
 /// Master registry of real, working settings across all 12 NEON DE categories.
 pub const SETTINGS_REGISTRY: &[SettingMetadata] = &[
+    // User Profile
+    SettingMetadata {
+        id: "profile.account",
+        category_id: "profile",
+        category_title: "NEON Profile",
+        name: "User Profile & Lock Screen Picture",
+        description: "Create or edit your profile name, handle, and avatar synced to the lock screen.",
+        keywords: "profile account icloud apple id user avatar picture photo face lock screen sddm",
+    },
     // Network
     SettingMetadata {
         id: "network.wifi",
@@ -74,6 +83,14 @@ pub const SETTINGS_REGISTRY: &[SettingMetadata] = &[
         keywords: "wallpaper background image picture desktop",
     },
     SettingMetadata {
+        id: "appearance.lock_wallpaper",
+        category_id: "appearance",
+        category_title: "Appearance",
+        name: "Lock Screen Wallpaper",
+        description: "Change the SDDM lock and login screen wallpaper image.",
+        keywords: "lock screen lockscreen wallpaper background sddm login image picture",
+    },
+    SettingMetadata {
         id: "appearance.blur",
         category_id: "appearance",
         category_title: "Appearance",
@@ -114,6 +131,15 @@ pub const SETTINGS_REGISTRY: &[SettingMetadata] = &[
         name: "Dock, Taskbar & Dynamic Island",
         description: "Configure panel mode, Dynamic Island, dock position, icon size, height, magnification, and visibility.",
         keywords: "dock taskbar panel mode combined bottom dynamic island position icon size height magnification scale zoom animation auto hide smart hide opacity",
+    },
+    // Control Center / Quick Settings
+    SettingMetadata {
+        id: "control_center.controls",
+        category_id: "control_center",
+        category_title: "Control Center",
+        name: "Quick Settings Modules & Tiles",
+        description: "Add or remove connectivity, media, brightness, volume, mic, power modes, and quick-toggle tiles.",
+        keywords: "control center quick settings qs tile tiles customize add remove airplane hotspot focus dnd dark mode record screenshot displays low power mic mute tiling layout media brightness volume battery notifications essentials minimal",
     },
     // Motion & Effects
     SettingMetadata {
@@ -198,8 +224,65 @@ pub const SETTINGS_REGISTRY: &[SettingMetadata] = &[
         category_id: "storage",
         category_title: "Storage & Printers",
         name: "Mounted Volumes, USB Eject & Printers",
-        description: "Inspect disk usage, safely eject removable drives, and view CUPS printers.",
+        description: "Inspect disk usage, safely eject removable drives, and manage CUPS printers.",
         keywords: "storage disk drive partition usb eject printer cups",
+    },
+    SettingMetadata {
+        id: "storage.printing_preferences",
+        category_id: "storage",
+        category_title: "Storage & Printers",
+        name: "Printing Preferences (Paper Type, Photo Glossy & Quality)",
+        description: "Choose plain or glossy/matte photo paper, paper size, borderless printing, quality, color mode, and manage print jobs.",
+        keywords: "printing preferences printer settings photo paper glossy matte luster semi-gloss borderless paper type paper size 4x6 a4 print quality high draft color grayscale duplex two-sided orientation scaling test page queue",
+    },
+    // Privacy & Security
+    SettingMetadata {
+        id: "privacy.permissions",
+        category_id: "privacy",
+        category_title: "Privacy & Security",
+        name: "App Permissions (Camera, Mic, Files & Screen Recording)",
+        description: "Manage Portal & Flatpak access for Camera, Microphone, Screen Recording, Files & Folders, Location, and Notifications.",
+        keywords: "privacy permissions camera webcam microphone mic screen recording screencast obs files folders flatpak portal location geoclue notifications",
+    },
+    SettingMetadata {
+        id: "privacy.lock_screen",
+        category_id: "privacy",
+        category_title: "Privacy & Security",
+        name: "Auto-Lock Timer & Lock Screen Privacy",
+        description: "Configure idle auto-lock timeout, lock on sleep, and lock-screen notification visibility.",
+        keywords: "auto lock timer lock screen sleep suspend idle timeout notifications previews",
+    },
+    SettingMetadata {
+        id: "privacy.password",
+        category_id: "privacy",
+        category_title: "Privacy & Security",
+        name: "Change Login Password",
+        description: "Update your Linux desktop and lock-screen account password via PAM.",
+        keywords: "password change login account pam passwd security",
+    },
+    SettingMetadata {
+        id: "privacy.history",
+        category_id: "privacy",
+        category_title: "Privacy & Security",
+        name: "Clipboard History & Recent Files",
+        description: "Pause clipboard history, clear clipboard on lock, or clear recent files list.",
+        keywords: "clipboard history clear recent files xbel usage tracking privacy",
+    },
+    SettingMetadata {
+        id: "privacy.firewall",
+        category_id: "privacy",
+        category_title: "Privacy & Security",
+        name: "Firewall (UFW)",
+        description: "Enable or disable the system firewall, block incoming connections, and inspect active rules.",
+        keywords: "firewall ufw incoming connections network security rules block ports",
+    },
+    SettingMetadata {
+        id: "privacy.system_security",
+        category_id: "privacy",
+        category_title: "Privacy & Security",
+        name: "Disk Encryption, AppArmor & Secure Boot",
+        description: "Inspect LUKS volume encryption, AppArmor confinement, UEFI Secure Boot, and Login Keyring.",
+        keywords: "disk encryption filevault luks apparmor selinux secure boot uefi keyring secrets ssh",
     },
     // Applications
     SettingMetadata {
@@ -318,5 +401,13 @@ mod tests {
         let android_hits = search_settings("android");
         assert!(!android_hits.is_empty());
         assert_eq!(android_hits[0].setting.id, "appearance.ui_style");
+
+        let fw_hits = search_settings("firewall");
+        assert!(!fw_hits.is_empty());
+        assert_eq!(fw_hits[0].setting.category_id, "privacy");
+
+        let pw_hits = search_settings("change password");
+        assert!(!pw_hits.is_empty());
+        assert_eq!(pw_hits[0].setting.id, "privacy.password");
     }
 }

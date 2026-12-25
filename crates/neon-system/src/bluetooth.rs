@@ -22,6 +22,7 @@ const BLUEZ_DEST: &str = "org.bluez";
 const OBJ_MANAGER_IFACE: &str = "org.freedesktop.DBus.ObjectManager";
 const ADAPTER_IFACE: &str = "org.bluez.Adapter1";
 const DEVICE_IFACE: &str = "org.bluez.Device1";
+const BATTERY_IFACE: &str = "org.bluez.Battery1";
 const AGENT_MGR_IFACE: &str = "org.bluez.AgentManager1";
 
 /// Linux `<linux/rfkill.h>` constants for native `/dev/rfkill` radio control.
@@ -166,6 +167,10 @@ pub struct BluetoothDevice {
     pub paired: bool,
     pub connected: bool,
     pub icon: Option<String>,
+    #[serde(default)]
+    pub battery_percent: Option<u8>,
+    #[serde(default)]
+    pub trusted: bool,
 }
 
 /// Snapshot of system Bluetooth adapter & device status.
@@ -174,6 +179,8 @@ pub struct BluetoothStatus {
     pub available: bool,
     pub powered: bool,
     pub discovering: bool,
+    #[serde(default)]
+    pub discoverable: bool,
     pub adapter_path: Option<String>,
     pub adapter_alias: Option<String>,
     pub devices: Vec<BluetoothDevice>,
@@ -217,6 +224,10 @@ pub(crate) fn query_bluetooth_with_connection(conn: &Connection) -> BluetoothSta
                 .get("Discovering")
                 .and_then(|v| bool::try_from(v).ok())
                 .unwrap_or(false);
+            status.discoverable = adapter
+                .get("Discoverable")
+                .and_then(|v| bool::try_from(v).ok())
+                .unwrap_or(false);
             status.adapter_alias = adapter
                 .get("Alias")
                 .and_then(|v| String::try_from(v.clone()).ok());
@@ -246,6 +257,15 @@ pub(crate) fn query_bluetooth_with_connection(conn: &Connection) -> BluetoothSta
             let icon = dev
                 .get("Icon")
                 .and_then(|v| String::try_from(v.clone()).ok());
+            let trusted = dev
+                .get("Trusted")
+                .and_then(|v| bool::try_from(v).ok())
+                .unwrap_or(false);
+            let battery_percent = ifaces
+                .get(BATTERY_IFACE)
+                .and_then(|b| b.get("Percentage"))
+                .and_then(|v| u8::try_from(v).ok())
+                .map(|p| p.min(100));
 
             status.devices.push(BluetoothDevice {
                 object_path: path.as_str().to_string(),
@@ -254,6 +274,8 @@ pub(crate) fn query_bluetooth_with_connection(conn: &Connection) -> BluetoothSta
                 paired,
                 connected,
                 icon,
+                battery_percent,
+                trusted,
             });
         }
     }
@@ -378,6 +400,15 @@ pub fn list_all_bluetooth_devices() -> Vec<BluetoothDevice> {
         let icon = dev
             .get("Icon")
             .and_then(|v| String::try_from(v.clone()).ok());
+        let trusted = dev
+            .get("Trusted")
+            .and_then(|v| bool::try_from(v).ok())
+            .unwrap_or(false);
+        let battery_percent = ifaces
+            .get(BATTERY_IFACE)
+            .and_then(|b| b.get("Percentage"))
+            .and_then(|v| u8::try_from(v).ok())
+            .map(|p| p.min(100));
         devices.push(BluetoothDevice {
             object_path: path.as_str().to_string(),
             name,
@@ -385,6 +416,8 @@ pub fn list_all_bluetooth_devices() -> Vec<BluetoothDevice> {
             paired,
             connected,
             icon,
+            battery_percent,
+            trusted,
         });
     }
     devices.sort_by(|a, b| {
@@ -481,6 +514,40 @@ pub fn pair_device(object_path: &str) -> Result<(), String> {
     }
 
     pair_res
+}
+
+/// Enables or disables BlueZ adapter discoverability (`Adapter1.Discoverable`).
+pub fn set_bluetooth_discoverable(discoverable: bool) -> Result<(), String> {
+    if discoverable {
+        let status = query_bluetooth_status();
+        if status.available && !status.powered {
+            set_bluetooth_powered(true)?;
+        }
+    }
+    let conn = Connection::system().map_err(|e| format!("system D-Bus unavailable: {e}"))?;
+    let current = query_bluetooth_with_connection(&conn);
+    let adapter_path = current
+        .adapter_path
+        .ok_or_else(|| "no Bluetooth adapter detected".to_string())?;
+    let adapter = Proxy::new(&conn, BLUEZ_DEST, adapter_path.as_str(), ADAPTER_IFACE)
+        .map_err(|e| format!("BlueZ adapter proxy failed: {e}"))?;
+    adapter
+        .set_property("Discoverable", Value::Bool(discoverable))
+        .map_err(|e| format!("failed to set Bluetooth Discoverable={discoverable}: {e}"))?;
+    debug!(adapter_path, discoverable, "Updated BlueZ discoverability");
+    Ok(())
+}
+
+/// Updates BlueZ `Device1.Trusted` so a paired device can auto-connect cleanly.
+pub fn set_device_trusted(object_path: &str, trusted: bool) -> Result<(), String> {
+    let conn = Connection::system().map_err(|e| format!("system D-Bus unavailable: {e}"))?;
+    let device = Proxy::new(&conn, BLUEZ_DEST, object_path, DEVICE_IFACE)
+        .map_err(|e| format!("BlueZ device proxy failed: {e}"))?;
+    device
+        .set_property("Trusted", Value::Bool(trusted))
+        .map_err(|e| format!("failed to set Trusted={trusted}: {e}"))?;
+    debug!(object_path, trusted, "Updated BlueZ device trust");
+    Ok(())
 }
 
 /// Removes a paired Bluetooth device from the primary BlueZ adapter.

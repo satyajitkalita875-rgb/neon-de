@@ -29,8 +29,9 @@ pub fn page_shell() -> (ScrolledWindow, GtkBox) {
     outer.append(&column);
 
     let scroller = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Never)
+        .hscrollbar_policy(PolicyType::External)
         .vscrollbar_policy(PolicyType::Automatic)
+        .propagate_natural_width(false)
         .hexpand(true)
         .vexpand(true)
         .child(&outer)
@@ -139,6 +140,11 @@ pub fn info_row(title: &str, subtitle: &str, value: &str) -> GtkBox {
     let val = Label::new(Some(value));
     val.add_css_class("settings-row-desc");
     val.set_valign(Align::Center);
+    val.set_halign(Align::End);
+    val.set_justify(gtk4::Justification::Right);
+    val.set_wrap(true);
+    val.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    val.set_max_width_chars(30);
     val.set_selectable(true);
     setting_row(title, subtitle, &val)
 }
@@ -194,6 +200,49 @@ pub fn slider_row(
     setting_row(title, subtitle, &scale)
 }
 
+/// Ellipsizes the closed button label of a `StringList`-backed `DropDown` so long font, theme,
+/// or audio device names never widen the Settings window while keeping full names in the popup.
+pub fn clamp_dropdown(dd: &DropDown, max_chars: i32) {
+    let btn_factory = gtk4::SignalListItemFactory::new();
+    btn_factory.connect_setup(move |_, item| {
+        if let Some(list_item) = item.downcast_ref::<gtk4::ListItem>() {
+            let lbl = Label::new(None);
+            lbl.set_halign(Align::Start);
+            lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            lbl.set_max_width_chars(max_chars);
+            list_item.set_child(Some(&lbl));
+        }
+    });
+    btn_factory.connect_bind(|_, item| {
+        if let Some(list_item) = item.downcast_ref::<gtk4::ListItem>()
+            && let Some(lbl) = list_item.child().and_downcast::<Label>()
+            && let Some(obj) = list_item.item().and_downcast::<gtk4::StringObject>()
+        {
+            lbl.set_text(&obj.string());
+        }
+    });
+
+    let popup_factory = gtk4::SignalListItemFactory::new();
+    popup_factory.connect_setup(|_, item| {
+        if let Some(list_item) = item.downcast_ref::<gtk4::ListItem>() {
+            let lbl = Label::new(None);
+            lbl.set_halign(Align::Start);
+            list_item.set_child(Some(&lbl));
+        }
+    });
+    popup_factory.connect_bind(|_, item| {
+        if let Some(list_item) = item.downcast_ref::<gtk4::ListItem>()
+            && let Some(lbl) = list_item.child().and_downcast::<Label>()
+            && let Some(obj) = list_item.item().and_downcast::<gtk4::StringObject>()
+        {
+            lbl.set_text(&obj.string());
+        }
+    });
+
+    dd.set_factory(Some(&btn_factory));
+    dd.set_list_factory(Some(&popup_factory));
+}
+
 pub fn dropdown_row(
     title: &str,
     subtitle: &str,
@@ -203,6 +252,7 @@ pub fn dropdown_row(
 ) -> GtkBox {
     let dd = DropDown::new(Some(StringList::new(items)), gtk4::Expression::NONE);
     dd.set_valign(Align::Center);
+    clamp_dropdown(&dd, 20);
     dd.set_selected(initial_idx.min(items.len().saturating_sub(1) as u32));
     dd.connect_selected_notify(move |d| on_change(d.selected()));
     setting_row(title, subtitle, &dd)

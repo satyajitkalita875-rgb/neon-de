@@ -958,6 +958,10 @@ pub enum ScreencastTarget {
     Window { window_id: u64 },
     /// Capture a specific desktop/workspace by zero-based index (even while viewing another).
     Workspace { index: usize },
+    /// Capture every workspace EXCEPT the excluded zero-based index (private workspace).
+    /// When viewing or transitioning across the excluded workspace, screencopy holds the
+    /// last non-excluded workspace (or a blank privacy frame if none exists).
+    ExceptWorkspace { index: usize },
 }
 
 impl Default for ScreencastTarget {

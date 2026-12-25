@@ -12,7 +12,7 @@
 mod style;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     fs,
     io::{self, Write},
@@ -25,9 +25,10 @@ use std::{
 
 use clap::Parser;
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, ContentFit, Entry,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, ContentFit, DrawingArea, Entry,
     EventControllerKey, FlowBox, GestureClick, IconTheme, Image, Label, Orientation, Overlay,
-    Picture, ScrolledWindow, SelectionMode, Stack, StackTransitionType, gdk, gio, glib, prelude::*,
+    Picture, ScrolledWindow, SelectionMode, Stack, StackTransitionType, cairo, gdk, gio, glib,
+    prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use neon_ipc::{
@@ -278,13 +279,6 @@ fn main() -> ExitCode {
     drop(preview_guard);
 
     if let Some(sel) = choice {
-        if !cli.preview_only {
-            if let Ok(mut client) = IpcClient::connect(&ipc_socket) {
-                let _ = client.request(IpcRequest::SetScreencastTarget {
-                    target: sel.target.clone(),
-                });
-            }
-        }
         let line = format_portal_output(&cli.format, &sel.output_name);
         let mut stdout = io::stdout().lock();
         let _ = writeln!(stdout, "{line}");
@@ -305,22 +299,46 @@ fn build_ui(
     preview_dir: Option<PathBuf>,
     confirmed_out: Rc<RefCell<Option<SelectionChoice>>>,
 ) {
-    let (light_theme, accent_hex, blur_active, high_contrast) = snapshot
-        .as_ref()
-        .map(|s| {
-            let light = s.appearance.theme == "neon_light" || s.appearance.theme == "light";
-            let blur_on = s.effects.blur_enabled
-                && !s.appearance.reduce_blur
-                && s.effects.blur_strength > 0.01
-                && !s.appearance.high_contrast;
-            (
-                light,
-                s.appearance.accent_color.clone(),
-                blur_on,
-                s.appearance.high_contrast,
-            )
-        })
-        .unwrap_or((false, "#0A84FF".to_string(), true, false));
+    let (light_theme, accent_hex, blur_active, high_contrast, is_android, font_family, motion_enabled, speed_scale) =
+        snapshot
+            .as_ref()
+            .map(|s| {
+                let light = s.appearance.theme == "neon_light" || s.appearance.theme == "light";
+                let blur_on = s.effects.blur_enabled
+                    && !s.appearance.reduce_blur
+                    && s.effects.blur_strength > 0.01
+                    && !s.appearance.high_contrast;
+                let android = s.appearance.ui_style.eq_ignore_ascii_case("android")
+                    || s.appearance.ui_style.eq_ignore_ascii_case("material")
+                    || s.appearance.ui_style.eq_ignore_ascii_case("material_you");
+                let font = s
+                    .appearance
+                    .font_family
+                    .clone()
+                    .unwrap_or_else(|| "Inter".to_string());
+                let motion = s.effects.enabled && !s.effects.reduced_motion;
+                let speed = s.effects.speed_scale.clamp(0.5, 2.5);
+                (
+                    light,
+                    s.appearance.accent_color.clone(),
+                    blur_on,
+                    s.appearance.high_contrast,
+                    android,
+                    font,
+                    motion,
+                    speed,
+                )
+            })
+            .unwrap_or((
+                false,
+                "#0A84FF".to_string(),
+                true,
+                false,
+                false,
+                "Inter".to_string(),
+                true,
+                1.0,
+            ));
 
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(!light_theme);
@@ -351,7 +369,14 @@ fn build_ui(
         }
     }
 
-    style::apply_picker_css(light_theme, &accent_hex, blur_active, high_contrast);
+    style::apply_picker_css(
+        light_theme,
+        &accent_hex,
+        blur_active,
+        high_contrast,
+        is_android,
+        &font_family,
+    );
 
     let outputs: Vec<OutputInfo> = snapshot
         .as_ref()
@@ -441,13 +466,12 @@ fn build_ui(
     backdrop_box.set_vexpand(true);
     backdrop_window.set_child(Some(&backdrop_box));
 
-    // 2. Centered frosted-glass picker overlay (`neon-renderer` blurs its exact 22px rounded
-    //    frame using the unified System Blur slider and floats cleanly above fullscreen OBS).
+    // 2. Centered frosted card overlay matching Quick Settings & Notification Center (`24px` radius).
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Share Screen")
-        .default_width(820)
-        .default_height(590)
+        .default_width(860)
+        .default_height(560)
         .resizable(false)
         .decorated(false)
         .build();
@@ -461,10 +485,34 @@ fn build_ui(
         window.set_keyboard_mode(KeyboardMode::Exclusive);
     }
 
-    let app_for_close = app.clone();
-    let dismiss_picker: Rc<dyn Fn()> = Rc::new(move || {
-        app_for_close.quit();
-    });
+    let is_closing = Rc::new(Cell::new(false));
+    let dismiss_picker: Rc<dyn Fn()> = {
+        let app_for_close = app.clone();
+        let backdrop_c = backdrop_window.clone();
+        let sock_c = ipc_socket.clone();
+        let closing_c = Rc::clone(&is_closing);
+        Rc::new(move || {
+            if closing_c.replace(true) {
+                return;
+            }
+            if !motion_enabled {
+                app_for_close.quit();
+                return;
+            }
+            backdrop_c.set_visible(false);
+            if let Ok(mut client) = IpcClient::connect(&sock_c) {
+                let _ = client.request(IpcRequest::AnimateOverlay {
+                    namespace: "neon-screencast-picker".into(),
+                    opening: false,
+                });
+            }
+            let hide_ms = ((235.0 / f64::from(speed_scale)).round() as u64).clamp(90, 500);
+            let app_end = app_for_close.clone();
+            glib::timeout_add_local_once(Duration::from_millis(hide_ms), move || {
+                app_end.quit();
+            });
+        })
+    };
 
     {
         let click = GestureClick::new();
@@ -477,11 +525,13 @@ fn build_ui(
 
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("picker-shell");
-    root.set_size_request(820, 590);
+    root.set_size_request(860, 560);
 
     // ── Header ───────────────────────────────────────────────────────────────
-    let header = GtkBox::new(Orientation::Vertical, 12);
+    let header = GtkBox::new(Orientation::Vertical, 10);
     header.add_css_class("picker-header");
+    header.set_vexpand(false);
+    header.set_valign(Align::Start);
 
     let top_bar = GtkBox::new(Orientation::Horizontal, 12);
     let title_col = GtkBox::new(Orientation::Vertical, 2);
@@ -498,6 +548,9 @@ fn build_ui(
     let close_btn = Button::from_icon_name("window-close-symbolic");
     close_btn.add_css_class("picker-close-btn");
     close_btn.set_valign(Align::Start);
+    // Keep the close icon out of initial keyboard focus so pressing Enter never cancels.
+    close_btn.set_can_focus(false);
+    close_btn.set_focus_on_click(false);
     close_btn.set_tooltip_text(Some("Cancel (Esc)"));
     {
         let dismiss = Rc::clone(&dismiss_picker);
@@ -508,18 +561,24 @@ fn build_ui(
     top_bar.append(&close_btn);
     header.append(&top_bar);
 
-    // ── Segmented Tab Switcher (Displays | Windows | Workspaces) ─────────────
-    let tabs_bar = GtkBox::new(Orientation::Horizontal, 4);
-    tabs_bar.add_css_class("picker-tabs");
-    tabs_bar.set_halign(Align::Center);
-
+    // ── Segmented Tab Switcher (Displays | Windows | Workspaces | Except Workspace) ──
     let tab_displays = make_tab_button("video-display-symbolic", "Displays", outputs.len());
     let tab_windows = make_tab_button("window-new-symbolic", "Windows", windows.len());
     let tab_workspaces = make_tab_button("view-grid-symbolic", "Workspaces", workspaces.len());
-    tabs_bar.append(&tab_displays);
-    tabs_bar.append(&tab_windows);
-    tabs_bar.append(&tab_workspaces);
-    header.append(&tabs_bar);
+    let tab_except = make_tab_button("action-unavailable-symbolic", "Except Workspace", workspaces.len());
+    let tabs_indicator = PickerTabIndicator::new(
+        vec![
+            tab_displays.clone(),
+            tab_windows.clone(),
+            tab_workspaces.clone(),
+            tab_except.clone(),
+        ],
+        light_theme,
+        is_android,
+        motion_enabled,
+        f64::from(speed_scale),
+    );
+    header.append(tabs_indicator.widget());
     root.append(&header);
 
     // ── Shared selection & preview state ─────────────────────────────────────
@@ -539,6 +598,8 @@ fn build_ui(
     let share_btn = Button::with_label("Share");
     share_btn.add_css_class("picker-share-btn");
     share_btn.set_sensitive(false);
+    share_btn.set_receives_default(true);
+    window.set_default_widget(Some(&share_btn));
 
     let cancel_btn = Button::with_label("Cancel");
     cancel_btn.add_css_class("picker-cancel-btn");
@@ -550,11 +611,36 @@ fn build_ui(
     let confirm_action: Rc<dyn Fn()> = {
         let sel_c = Rc::clone(&selected);
         let conf_c = Rc::clone(&confirmed_out);
-        let dismiss = Rc::clone(&dismiss_picker);
+        let closing_c = Rc::clone(&is_closing);
+        let app_c = app.clone();
+        let backdrop_c = backdrop_window.clone();
+        let sock_c = ipc_socket.clone();
+        let preview_only = cli.preview_only;
         Rc::new(move || {
             if let Some(choice) = sel_c.borrow().clone() {
+                if closing_c.replace(true) {
+                    return;
+                }
+                if !preview_only {
+                    if let Ok(mut client) = IpcClient::connect(&sock_c) {
+                        let _ = client.request(IpcRequest::SetScreencastTarget {
+                            target: choice.target.clone(),
+                        });
+                    }
+                }
+                // Clear compositor overlay animation state and return immediately to
+                // xdg-desktop-portal-wlr so PipeWire setup never races a delayed exit.
+                backdrop_c.set_visible(false);
+                if motion_enabled
+                    && let Ok(mut client) = IpcClient::connect(&sock_c)
+                {
+                    let _ = client.request(IpcRequest::AnimateOverlay {
+                        namespace: "neon-screencast-picker".into(),
+                        opening: false,
+                    });
+                }
                 *conf_c.borrow_mut() = Some(choice);
-                dismiss();
+                app_c.quit();
             }
         })
     };
@@ -571,10 +657,14 @@ fn build_ui(
         let share_c = share_btn.clone();
         Rc::new(move |choice: SelectionChoice| {
             for (btn, tgt) in cards_c.borrow().iter() {
+                btn.remove_css_class("selected");
+                btn.remove_css_class("selected-danger");
                 if *tgt == choice.target {
-                    btn.add_css_class("selected");
-                } else {
-                    btn.remove_css_class("selected");
+                    if matches!(tgt, ScreencastTarget::ExceptWorkspace { .. }) {
+                        btn.add_css_class("selected-danger");
+                    } else {
+                        btn.add_css_class("selected");
+                    }
                 }
             }
             note_c.set_text(&format!("Ready to share: {}", choice.summary));
@@ -617,7 +707,7 @@ fn build_ui(
                 badge,
                 thumb_path.clone(),
                 316,
-                178,
+                158,
             );
             if let (Some(mut slot), Some(path)) = (slot, thumb_path) {
                 slot.cover = true;
@@ -655,10 +745,10 @@ fn build_ui(
     // 2. Windows Page (with live search filter!)
     {
         let win_page = GtkBox::new(Orientation::Vertical, 10);
-        win_page.set_margin_top(14);
-        win_page.set_margin_start(18);
-        win_page.set_margin_end(18);
-        win_page.set_margin_bottom(8);
+        win_page.set_margin_top(6);
+        win_page.set_margin_start(2);
+        win_page.set_margin_end(2);
+        win_page.set_margin_bottom(2);
 
         let search_entry = Entry::builder()
             .placeholder_text("Search open windows…")
@@ -720,7 +810,7 @@ fn build_ui(
                     badge,
                     thumb_path.clone(),
                     316,
-                    178,
+                    158,
                 );
                 if let (Some(slot), Some(path)) = (slot, thumb_path) {
                     preview_slots.borrow_mut().push(slot);
@@ -819,7 +909,7 @@ fn build_ui(
                 badge,
                 thumb_path.clone(),
                 316,
-                178,
+                158,
             );
             if let (Some(mut slot), Some(path)) = (slot, thumb_path) {
                 slot.cover = true;
@@ -852,6 +942,90 @@ fn build_ui(
         stack.add_named(&scroller, Some("workspaces"));
     }
 
+    // 4. Except Workspace Page (records every workspace except the selected private one)
+    let mut default_except_choice: Option<SelectionChoice> = None;
+    {
+        let except_page = GtkBox::new(Orientation::Vertical, 6);
+        except_page.set_margin_top(2);
+
+        let helper = Label::new(Some(
+            "Select a private desktop to never record — every other desktop is recorded.",
+        ));
+        helper.add_css_class("picker-except-note");
+        helper.set_halign(Align::Start);
+        helper.set_wrap(true);
+        except_page.append(&helper);
+
+        let flow = make_card_flowbox();
+        let ws_count = workspaces.len();
+        let win_by_id: HashMap<u64, &WindowInfo> = windows.iter().map(|w| (w.id, w)).collect();
+
+        for ws in &workspaces {
+            let target = ScreencastTarget::ExceptWorkspace { index: ws.index };
+            let title = format!("Except Desktop {}", ws.index + 1);
+            let apps_on_ws: Vec<String> = ws
+                .window_ids
+                .iter()
+                .filter_map(|wid| win_by_id.get(wid))
+                .map(|w| friendly_app_name(w.app_id.as_deref()))
+                .collect();
+            let subtitle = format_except_workspace_subtitle(ws_count, &apps_on_ws);
+            let badge = if ws.active {
+                Some(("Private · Active", false))
+            } else {
+                Some(("Exclude", false))
+            };
+
+            // Reuse the same preview file generated for the Workspaces tab (zero duplicate GPU work).
+            let thumb_path = preview_dir
+                .as_ref()
+                .map(|d| d.join(format!("ws-{}.png", ws.index)));
+            let (card, slot) = build_preview_card(
+                &title,
+                &subtitle,
+                Image::from_icon_name("action-unavailable-symbolic"),
+                "view-grid-symbolic",
+                badge,
+                thumb_path,
+                316,
+                158,
+            );
+            if let Some(mut slot) = slot {
+                slot.cover = true;
+                preview_slots.borrow_mut().push(slot);
+            }
+
+            let choice = SelectionChoice {
+                target: target.clone(),
+                output_name: primary_out.clone(),
+                summary: format!("All except Desktop {}", ws.index + 1),
+            };
+            if default_except_choice.is_none()
+                || (!ws.active
+                    && default_except_choice
+                        .as_ref()
+                        .is_some_and(|c| c.target == ScreencastTarget::ExceptWorkspace { index: workspaces.iter().find(|w| w.active).map(|w| w.index).unwrap_or(0) }))
+            {
+                default_except_choice = Some(choice.clone());
+            }
+            if current_target == target {
+                initial_choice = Some(choice.clone());
+            }
+
+            wire_card_interaction(
+                &card,
+                choice,
+                Rc::clone(&select_choice),
+                Rc::clone(&confirm_action),
+            );
+            all_cards.borrow_mut().push((card.clone(), target));
+            flow.insert(&card, -1);
+        }
+        let scroller = make_scroller(&flow);
+        except_page.append(&scroller);
+        stack.add_named(&except_page, Some("except_workspace"));
+    }
+
     root.append(&stack);
 
     // ── Footer ───────────────────────────────────────────────────────────────
@@ -867,15 +1041,18 @@ fn build_ui(
         ("displays", tab_displays.clone()),
         ("windows", tab_windows.clone()),
         ("workspaces", tab_workspaces.clone()),
+        ("except_workspace", tab_except.clone()),
     ];
     let switch_tab: Rc<dyn Fn(&str)> = {
         let stack_c = stack.clone();
         let btns = tab_buttons.clone();
+        let ind = tabs_indicator.clone();
         Rc::new(move |name: &str| {
             stack_c.set_visible_child_name(name);
-            for (k, b) in &btns {
+            for (idx, (k, b)) in btns.iter().enumerate() {
                 if *k == name {
                     b.add_css_class("active");
+                    ind.select(idx);
                 } else {
                     b.remove_css_class("active");
                 }
@@ -896,42 +1073,55 @@ fn build_ui(
             "display" | "displays" | "monitor" => Some("displays"),
             "window" | "windows" => Some("windows"),
             "workspace" | "workspaces" | "desktop" => Some("workspaces"),
+            "except" | "except_workspace" | "except-workspace" | "exclude" => {
+                Some("except_workspace")
+            }
             _ => None,
         })
         .unwrap_or(match current_target {
             ScreencastTarget::Output { .. } => "displays",
             ScreencastTarget::Window { .. } => "windows",
             ScreencastTarget::Workspace { .. } => "workspaces",
+            ScreencastTarget::ExceptWorkspace { .. } => "except_workspace",
         });
     switch_tab(initial_tab);
 
-    // Pre-select the active target (or active workspace/display for the open tab) so Enter works immediately.
-    let tab_fallback = if initial_tab == "workspaces" {
-        default_workspace_choice.or(default_display_choice)
-    } else {
-        default_display_choice.or(default_workspace_choice)
+    // Pre-select the active target (or default item for the requested tab) so Enter works immediately.
+    let tab_fallback = match initial_tab {
+        "workspaces" => default_workspace_choice.or(default_display_choice),
+        "except_workspace" => default_except_choice.or(default_workspace_choice),
+        _ => default_display_choice.or(default_workspace_choice),
     };
-    let effective_initial = if cli.tab.is_some() && initial_tab == "workspaces" {
-        tab_fallback
-    } else {
-        initial_choice.or(tab_fallback)
-    };
+    let effective_initial =
+        if cli.tab.is_some() && matches!(initial_tab, "workspaces" | "except_workspace") {
+            tab_fallback
+        } else {
+            initial_choice.or(tab_fallback)
+        };
     if let Some(choice) = effective_initial {
         select_choice(choice);
     }
 
     // ── Keyboard shortcuts (Esc = Cancel, Enter = Share) ─────────────────────
+    // Capture phase ensures Return confirms Share instead of activating whichever header/card
+    // button happens to hold initial GTK4 focus (unless Cancel itself is explicitly focused).
     for w in [&window, &backdrop_window] {
         let key_ctrl = EventControllerKey::new();
+        key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let dismiss = Rc::clone(&dismiss_picker);
         let act = Rc::clone(&confirm_action);
+        let cancel_c = cancel_btn.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| match key {
             gdk::Key::Escape => {
                 dismiss();
                 glib::Propagation::Stop
             }
             gdk::Key::Return | gdk::Key::KP_Enter => {
-                act();
+                if cancel_c.has_focus() {
+                    dismiss();
+                } else {
+                    act();
+                }
                 glib::Propagation::Stop
             }
             _ => glib::Propagation::Proceed,
@@ -1007,6 +1197,32 @@ fn build_ui(
         backdrop_window.queue_draw();
     }
     window.present();
+    // Place initial focus on Share (when ready) so Return confirms immediately instead of
+    // landing on Cancel; Shift+Tab moves focus to Cancel cleanly.
+    if share_btn.is_sensitive() {
+        share_btn.grab_focus();
+    }
+}
+
+fn format_except_workspace_subtitle(ws_count: usize, apps_on_ws: &[String]) -> String {
+    let base = if ws_count <= 1 {
+        "Hides this desktop (privacy frame)".to_string()
+    } else {
+        let recorded = ws_count - 1;
+        let noun = if recorded == 1 { "desktop" } else { "desktops" };
+        format!("Records {recorded} other {noun}")
+    };
+    if apps_on_ws.is_empty() {
+        format!("{base} · Empty")
+    } else {
+        let preview = apps_on_ws
+            .iter()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{base} · Hides {preview}")
+    }
 }
 
 fn make_tab_button(icon_name: &str, label: &str, count: usize) -> Button {
@@ -1031,12 +1247,12 @@ fn make_card_flowbox() -> FlowBox {
     flow.set_homogeneous(true);
     flow.set_min_children_per_line(2);
     flow.set_max_children_per_line(2);
-    flow.set_row_spacing(12);
-    flow.set_column_spacing(12);
-    flow.set_margin_top(16);
-    flow.set_margin_bottom(16);
-    flow.set_margin_start(18);
-    flow.set_margin_end(18);
+    flow.set_row_spacing(10);
+    flow.set_column_spacing(10);
+    flow.set_margin_top(6);
+    flow.set_margin_bottom(6);
+    flow.set_margin_start(2);
+    flow.set_margin_end(2);
     flow.set_valign(Align::Start);
     flow
 }
@@ -1149,6 +1365,260 @@ fn build_preview_card(
     (btn, slot)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PickerSpring1D {
+    value: f64,
+    velocity: f64,
+    target: f64,
+}
+
+impl PickerSpring1D {
+    const fn new(initial: f64) -> Self {
+        Self {
+            value: initial,
+            velocity: 0.0,
+            target: initial,
+        }
+    }
+
+    fn snap(&mut self, val: f64) {
+        self.value = val;
+        self.velocity = 0.0;
+        self.target = val;
+    }
+
+    fn step(&mut self, dt: f64, zeta: f64, omega0: f64, eps: f64) -> bool {
+        let disp = self.value - self.target;
+        if disp.abs() < eps && self.velocity.abs() < eps * 8.0 {
+            self.value = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
+        let accel = -omega0 * omega0 * disp - 2.0 * zeta * omega0 * self.velocity;
+        self.velocity += accel * dt;
+        self.value += self.velocity * dt;
+        true
+    }
+}
+
+/// Elastic M3 Expressive sliding pill tab indicator matching Quick Settings' `ExpressivePillBar`.
+#[derive(Clone)]
+struct PickerTabIndicator {
+    overlay: Overlay,
+    canvas: DrawingArea,
+    buttons: Rc<Vec<Button>>,
+    active_index: Rc<Cell<usize>>,
+    left: Rc<Cell<PickerSpring1D>>,
+    right: Rc<Cell<PickerSpring1D>>,
+    moving_right: Rc<Cell<bool>>,
+    initialized: Rc<Cell<bool>>,
+    running: Rc<Cell<bool>>,
+    last_us: Rc<Cell<Option<i64>>>,
+    motion_enabled: bool,
+    speed_scale: f64,
+}
+
+impl PickerTabIndicator {
+    fn new(
+        buttons: Vec<Button>,
+        light_theme: bool,
+        is_android: bool,
+        motion_enabled: bool,
+        speed_scale: f64,
+    ) -> Self {
+        let overlay = Overlay::new();
+        overlay.add_css_class("picker-tabs-track");
+        overlay.set_halign(Align::Center);
+        overlay.set_valign(Align::Center);
+        overlay.set_hexpand(false);
+        overlay.set_vexpand(false);
+
+        let canvas = DrawingArea::new();
+        canvas.set_can_target(false);
+        overlay.set_child(Some(&canvas));
+
+        let row = GtkBox::new(Orientation::Horizontal, 4);
+        row.set_valign(Align::Center);
+        row.set_vexpand(false);
+        for btn in &buttons {
+            row.append(btn);
+        }
+        overlay.add_overlay(&row);
+        overlay.set_measure_overlay(&row, true);
+
+        let buttons_rc = Rc::new(buttons);
+        let active_index = Rc::new(Cell::new(0usize));
+        let left = Rc::new(Cell::new(PickerSpring1D::new(0.0)));
+        let right = Rc::new(Cell::new(PickerSpring1D::new(0.0)));
+        let moving_right = Rc::new(Cell::new(true));
+        let initialized = Rc::new(Cell::new(false));
+        let running = Rc::new(Cell::new(false));
+        let last_us = Rc::new(Cell::new(None));
+
+        let (fill_rgba, border_rgba) = if is_android && !light_theme {
+            ((0.149, 0.149, 0.173, 1.0), (1.0, 1.0, 1.0, 0.08))
+        } else if light_theme {
+            ((1.0, 1.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.08))
+        } else {
+            ((0.169, 0.169, 0.184, 1.0), (1.0, 1.0, 1.0, 0.08))
+        };
+
+        {
+            let btns_d = Rc::clone(&buttons_rc);
+            let idx_d = Rc::clone(&active_index);
+            let left_d = Rc::clone(&left);
+            let right_d = Rc::clone(&right);
+            let init_d = Rc::clone(&initialized);
+            let run_d = Rc::clone(&running);
+            canvas.set_draw_func(move |area, cr, w, h| {
+                let wf = f64::from(w);
+                let hf = f64::from(h);
+                if wf <= 24.0 || hf < 8.0 {
+                    return;
+                }
+                if let Some(btn) = btns_d.get(idx_d.get())
+                    && let Some(bounds) = btn.compute_bounds(area)
+                    && f64::from(bounds.width()) > 16.0
+                {
+                    let bx = f64::from(bounds.x());
+                    let bw = f64::from(bounds.width());
+                    let mut l = left_d.get();
+                    let mut r = right_d.get();
+                    if !init_d.get()
+                        || (!run_d.get()
+                            && ((l.target - bx).abs() > 1.0 || (r.target - (bx + bw)).abs() > 1.0))
+                    {
+                        l.snap(bx);
+                        r.snap(bx + bw);
+                        left_d.set(l);
+                        right_d.set(r);
+                        init_d.set(true);
+                    }
+                }
+                if !init_d.get() {
+                    return;
+                }
+                let x0 = left_d.get().value.clamp(0.5, (wf - 8.0).max(0.5));
+                let x1 = right_d.get().value.clamp(x0 + 8.0, (wf - 0.5).max(x0 + 8.0));
+                let pw = (x1 - x0).max(8.0);
+                let ph = (hf - 1.0).max(8.0);
+                let r = ph * 0.5;
+                let y = 0.5;
+
+                cr.set_antialias(cairo::Antialias::Best);
+                cr.new_sub_path();
+                cr.arc(x0 + pw - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+                cr.arc(x0 + pw - r, y + ph - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+                cr.arc(x0 + r, y + ph - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+                cr.arc(
+                    x0 + r,
+                    y + r,
+                    r,
+                    std::f64::consts::PI,
+                    3.0 * std::f64::consts::FRAC_PI_2,
+                );
+                cr.close_path();
+                cr.set_source_rgba(fill_rgba.0, fill_rgba.1, fill_rgba.2, fill_rgba.3);
+                let _ = cr.fill_preserve();
+                cr.set_source_rgba(border_rgba.0, border_rgba.1, border_rgba.2, border_rgba.3);
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
+            });
+        }
+
+        Self {
+            overlay,
+            canvas,
+            buttons: buttons_rc,
+            active_index,
+            left,
+            right,
+            moving_right,
+            initialized,
+            running,
+            last_us,
+            motion_enabled,
+            speed_scale,
+        }
+    }
+
+    fn widget(&self) -> &Overlay {
+        &self.overlay
+    }
+
+    fn select(&self, idx: usize) {
+        let prev = self.active_index.get();
+        self.active_index.set(idx);
+        let Some(btn) = self.buttons.get(idx) else {
+            return;
+        };
+        if self.canvas.width() <= 24 || btn.width() <= 0 {
+            self.initialized.set(false);
+            self.canvas.queue_draw();
+            return;
+        }
+        let Some(bounds) = btn.compute_bounds(&self.canvas) else {
+            self.initialized.set(false);
+            self.canvas.queue_draw();
+            return;
+        };
+        let bx = f64::from(bounds.x());
+        let bw = f64::from(bounds.width());
+        let mut l = self.left.get();
+        let mut r = self.right.get();
+        if !self.initialized.get() || !self.motion_enabled || prev == idx {
+            l.snap(bx);
+            r.snap(bx + bw);
+            self.left.set(l);
+            self.right.set(r);
+            self.initialized.set(true);
+            self.canvas.queue_draw();
+            return;
+        }
+        let cur_c = (l.value + r.value) * 0.5;
+        let dst_c = bx + bw * 0.5;
+        self.moving_right.set(dst_c >= cur_c);
+        l.target = bx;
+        r.target = bx + bw;
+        self.left.set(l);
+        self.right.set(r);
+
+        if self.running.replace(true) {
+            return;
+        }
+        self.last_us.set(None);
+        let this = self.clone();
+        self.canvas.add_tick_callback(move |area, clock| {
+            let now = clock.frame_time();
+            let raw_dt = match this.last_us.get() {
+                Some(p) if now > p => (now - p) as f64 / 1_000_000.0,
+                _ => 1.0 / 60.0,
+            };
+            this.last_us.set(Some(now));
+            let dt = (raw_dt * this.speed_scale).min(0.05);
+            let (lz, lo, rz, ro) = if this.moving_right.get() {
+                (0.68, 21.5, 0.62, 26.5)
+            } else {
+                (0.62, 26.5, 0.68, 21.5)
+            };
+            let mut l = this.left.get();
+            let mut r = this.right.get();
+            let a = l.step(dt, lz, lo, 0.18);
+            let b = r.step(dt, rz, ro, 0.18);
+            this.left.set(l);
+            this.right.set(r);
+            area.queue_draw();
+            if a || b {
+                glib::ControlFlow::Continue
+            } else {
+                this.running.set(false);
+                this.last_us.set(None);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+}
+
 fn wire_card_interaction(
     card: &Button,
     choice: SelectionChoice,
@@ -1209,5 +1679,21 @@ mod tests {
             always_on_top: false,
         };
         assert!(is_self_window(&picker_win));
+    }
+
+    #[test]
+    fn formats_except_workspace_subtitles_for_any_workspace_count() {
+        assert_eq!(
+            format_except_workspace_subtitle(1, &[]),
+            "Hides this desktop (privacy frame) · Empty"
+        );
+        assert_eq!(
+            format_except_workspace_subtitle(2, &["Firefox".into()]),
+            "Records 1 other desktop · Hides Firefox"
+        );
+        assert_eq!(
+            format_except_workspace_subtitle(10, &["Alacritty".into(), "OBS Studio".into(), "Chrome".into()]),
+            "Records 9 other desktops · Hides Alacritty, OBS Studio"
+        );
     }
 }

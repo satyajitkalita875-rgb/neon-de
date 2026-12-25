@@ -249,6 +249,7 @@ pub fn capture_workspace_to_dmabuf(
     output: &Output,
     windows_front_to_back: &[(&Window, Point<i32, Logical>, bool)],
     extra_top_elements: Vec<NeonRenderElement>,
+    include_top_chrome: bool,
     dmabuf: &mut Dmabuf,
 ) -> Result<(), String> {
     let scale_f = output.current_scale().fractional_scale();
@@ -258,9 +259,18 @@ pub fn capture_workspace_to_dmabuf(
         output,
         windows_front_to_back,
         scale_f,
-        true,
+        include_top_chrome,
     ));
     render_elements_to_dmabuf(renderer, output, &elements, FALLBACK_CLEAR_COLOR, dmabuf)
+}
+
+/// Renders a solid privacy-shield frame directly into a client `Dmabuf` (zero leaked pixels).
+pub fn capture_privacy_frame_to_dmabuf(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    dmabuf: &mut Dmabuf,
+) -> Result<(), String> {
+    render_elements_to_dmabuf(renderer, output, &[], WINDOW_CAPTURE_BG_COLOR, dmabuf)
 }
 
 /// Renders a front-to-back list of preview elements into a compact offscreen GPU texture
@@ -381,7 +391,6 @@ where
     if width <= 0 || height <= 0 {
         return Err("Output dimensions are invalid".to_string());
     }
-    let buf_size: Size<i32, BufferCoord> = (width, height).into();
 
     let mut elements = extra_top_elements;
     let clear = if is_locked {
@@ -400,6 +409,80 @@ where
     };
 
     // Reuse cached offscreen GLES texture across frames so 30/60 FPS OBS capture has zero alloc churn.
+    render_elements_rgba(renderer, neon_renderer, output, &elements, clear, on_rgba)
+}
+
+/// Renders a specific workspace's elements into RGBA8 via the reusable offscreen capture buffer.
+pub fn capture_workspace_rgba<C>(
+    renderer: &mut GlesRenderer,
+    neon_renderer: &mut NeonRenderer,
+    output: &Output,
+    windows_front_to_back: &[(&Window, Point<i32, Logical>, bool)],
+    include_top_chrome: bool,
+    on_rgba: C,
+) -> Result<(), String>
+where
+    C: FnOnce(&[u8], u32, u32) -> Result<(), String>,
+{
+    let scale_f = output.current_scale().fractional_scale();
+    let elements = collect_workspace_capture_elements(
+        renderer,
+        output,
+        windows_front_to_back,
+        scale_f,
+        include_top_chrome,
+    );
+    render_elements_rgba(
+        renderer,
+        neon_renderer,
+        output,
+        &elements,
+        FALLBACK_CLEAR_COLOR,
+        on_rgba,
+    )
+}
+
+/// Renders a solid privacy-shield frame into RGBA8 (zero leaked pixels).
+pub fn capture_privacy_frame_rgba<C>(
+    renderer: &mut GlesRenderer,
+    neon_renderer: &mut NeonRenderer,
+    output: &Output,
+    on_rgba: C,
+) -> Result<(), String>
+where
+    C: FnOnce(&[u8], u32, u32) -> Result<(), String>,
+{
+    render_elements_rgba(
+        renderer,
+        neon_renderer,
+        output,
+        &[],
+        WINDOW_CAPTURE_BG_COLOR,
+        on_rgba,
+    )
+}
+
+fn render_elements_rgba<C>(
+    renderer: &mut GlesRenderer,
+    neon_renderer: &mut NeonRenderer,
+    output: &Output,
+    elements: &[NeonRenderElement],
+    clear: Color32F,
+    on_rgba: C,
+) -> Result<(), String>
+where
+    C: FnOnce(&[u8], u32, u32) -> Result<(), String>,
+{
+    let mode = output
+        .current_mode()
+        .ok_or_else(|| "Output has no active mode".to_string())?;
+    let width = mode.size.w;
+    let height = mode.size.h;
+    if width <= 0 || height <= 0 {
+        return Err("Output dimensions are invalid".to_string());
+    }
+    let buf_size: Size<i32, BufferCoord> = (width, height).into();
+
     let needs_alloc = neon_renderer
         .screencopy_offscreen
         .as_ref()
@@ -418,16 +501,12 @@ where
 
     // An offscreen DMA-BUF FBO uses a top-left origin; nested `winit` outputs carry
     // `Transform::Flipped180` solely to compensate for the window swapchain's Y-inversion.
-    let mode_size = output
-        .current_mode()
-        .map(|m| m.size)
-        .ok_or_else(|| "Output has no active mode".to_string())?;
     let capture_transform = match output.current_transform() {
         Transform::Flipped180 => Transform::Normal,
         other => other,
     };
     let mut tracker = OutputDamageTracker::new(
-        mode_size,
+        mode.size,
         Scale::from(output.current_scale().fractional_scale()),
         capture_transform,
     );
@@ -436,7 +515,7 @@ where
             .bind(offscreen)
             .map_err(|e| format!("Offscreen framebuffer bind failed: {e:?}"))?;
         tracker
-            .render_output(renderer, &mut target, 0, &elements, clear)
+            .render_output(renderer, &mut target, 0, elements, clear)
             .map_err(|e| format!("Offscreen capture render failed: {e:?}"))?;
         renderer
             .copy_framebuffer(&target, Rectangle::from_size(buf_size), Fourcc::Abgr8888)

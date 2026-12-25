@@ -1,0 +1,16 @@
+[SddmGreeterTheme]
+Name=NEON macOS
+Description=macOS-inspired frosted glass SDDM login screen matching NEON DE
+Author=satyajitkalita875-rgb
+Copyright=(c) 2026
+License=MIT
+Type=sddm-theme
+Version=1.0
+Website=https://github.com/satyajitkalita875-rgb/neon-de
+Screenshot=
+MainScript=Main.qml
+ConfigFile=theme.conf
+TranslationsDirectory=translations
+Theme-Id=neon-macos
+Theme-API=2.0
+QtVersion=6

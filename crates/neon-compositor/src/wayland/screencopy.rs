@@ -9,9 +9,11 @@ use neon_ipc::ScreencastTarget;
 use neon_renderer::{
     BlurSettings, FALLBACK_CLEAR_COLOR, NeonRenderElement, NeonRenderer,
     screenshot::{
-        WINDOW_CAPTURE_BG_COLOR, capture_output_to_dmabuf, capture_preview_png_async,
-        capture_window_to_dmabuf, capture_workspace_to_dmabuf, collect_window_capture_elements,
-        collect_workspace_capture_elements, copy_rgba_region_to_shm,
+        WINDOW_CAPTURE_BG_COLOR, capture_output_rgba, capture_output_to_dmabuf,
+        capture_preview_png_async, capture_privacy_frame_rgba, capture_privacy_frame_to_dmabuf,
+        capture_window_to_dmabuf, capture_workspace_rgba, capture_workspace_to_dmabuf,
+        collect_window_capture_elements, collect_workspace_capture_elements,
+        copy_rgba_region_to_shm,
     },
 };
 use neon_window_manager::WindowId;
@@ -419,8 +421,59 @@ pub fn complete_screencopy_shm_frame(
     }
 }
 
+/// Resolution policy for `ScreencastTarget::ExceptWorkspace` so excluded/private workspaces
+/// never leak even during dual-workspace slide animations or single-workspace setups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExceptWsAction {
+    CaptureLiveOutput,
+    CaptureWorkspace(usize),
+    CapturePrivacyFrame,
+}
+
+pub fn resolve_except_workspace_capture(
+    active_idx: usize,
+    excluded_idx: usize,
+    ws_has_windows: &[bool],
+    last_allowed: Option<usize>,
+    last_nonempty_allowed: Option<usize>,
+    sliding: bool,
+    outgoing_idx: Option<usize>,
+) -> ExceptWsAction {
+    // Allow full live slide transitions when neither the departing nor arriving workspace is
+    // excluded; only suppress the slide if the excluded workspace participates (or is unknown).
+    let slide_involves_excluded = sliding
+        && (active_idx == excluded_idx
+            || outgoing_idx.is_none_or(|out_i| out_i == excluded_idx));
+    if active_idx != excluded_idx && !slide_involves_excluded {
+        return ExceptWsAction::CaptureLiveOutput;
+    }
+    let ws_count = ws_has_windows.len();
+    let valid_nonempty = |ws: Option<usize>| {
+        ws.filter(|&i| i != excluded_idx && ws_has_windows.get(i).copied().unwrap_or(false))
+    };
+    if let Some(ws) = valid_nonempty(last_allowed) {
+        return ExceptWsAction::CaptureWorkspace(ws);
+    }
+    if let Some(ws) = valid_nonempty(last_nonempty_allowed) {
+        return ExceptWsAction::CaptureWorkspace(ws);
+    }
+    if let Some(ws) = (0..ws_count).find(|&i| i != excluded_idx && ws_has_windows[i]) {
+        return ExceptWsAction::CaptureWorkspace(ws);
+    }
+    if let Some(ws) = last_allowed
+        && ws != excluded_idx
+        && ws < ws_count
+    {
+        return ExceptWsAction::CaptureWorkspace(ws);
+    }
+    if let Some(ws) = (0..ws_count).find(|&i| i != excluded_idx) {
+        return ExceptWsAction::CaptureWorkspace(ws);
+    }
+    ExceptWsAction::CapturePrivacyFrame
+}
+
 /// Fulfills a zero-copy DMA-BUF screencopy frame honoring `state.screencast_target`
-/// (`Output`, isolated `Window`, or isolated `Workspace`).
+/// (`Output`, isolated `Window`, isolated `Workspace`, or `ExceptWorkspace`).
 #[allow(clippy::too_many_arguments)]
 pub fn fulfill_screencopy_dmabuf(
     renderer: &mut GlesRenderer,
@@ -508,8 +561,14 @@ pub fn fulfill_screencopy_dmabuf(
                 )
             } else {
                 let ws_wins = state.workspace_windows_front_to_back(*index);
-                let res =
-                    capture_workspace_to_dmabuf(renderer, output, &ws_wins, Vec::new(), dmabuf);
+                let res = capture_workspace_to_dmabuf(
+                    renderer,
+                    output,
+                    &ws_wins,
+                    Vec::new(),
+                    true,
+                    dmabuf,
+                );
                 for (w, _, _) in &ws_wins {
                     w.send_frame(output, now_dur, Some(Duration::ZERO), |_, _| {
                         Some(output.clone())
@@ -518,7 +577,133 @@ pub fn fulfill_screencopy_dmabuf(
                 res
             }
         }
+        ScreencastTarget::ExceptWorkspace { index: excluded } => {
+            let active_idx = state.wm.workspaces().active_index();
+            let ws_has_windows = state.workspace_window_presence();
+            let sliding = state.scene.workspace_slide().is_some()
+                || !state.outgoing_workspace_windows.is_empty();
+            match resolve_except_workspace_capture(
+                active_idx,
+                *excluded,
+                &ws_has_windows,
+                state.last_allowed_screencast_ws,
+                state.last_allowed_nonempty_screencast_ws,
+                sliding,
+                state.outgoing_workspace_idx,
+            ) {
+                ExceptWsAction::CaptureLiveOutput => capture_output_to_dmabuf(
+                    renderer,
+                    neon_renderer,
+                    output,
+                    &state.scene,
+                    blur,
+                    false,
+                    None,
+                    or_popups,
+                    extra_top,
+                    |id| state.managed_windows.get(&id),
+                    dmabuf,
+                ),
+                ExceptWsAction::CaptureWorkspace(safe_ws) => {
+                    let ws_wins = state.workspace_windows_front_to_back(safe_ws);
+                    // Exclude live Top layer chrome (dock workspace dots, private app icons,
+                    // Dynamic Island notifications, Quick Settings) so the excluded workspace
+                    // never leaks while holding the safe workspace's live windows.
+                    let res = capture_workspace_to_dmabuf(
+                        renderer,
+                        output,
+                        &ws_wins,
+                        Vec::new(),
+                        false,
+                        dmabuf,
+                    );
+                    for (w, _, _) in &ws_wins {
+                        w.send_frame(output, now_dur, Some(Duration::ZERO), |_, _| {
+                            Some(output.clone())
+                        });
+                    }
+                    res
+                }
+                ExceptWsAction::CapturePrivacyFrame => {
+                    capture_privacy_frame_to_dmabuf(renderer, output, dmabuf)
+                }
+            }
+        }
     }
+}
+
+/// Fulfills a `wl_shm` screencopy frame while enforcing `ExceptWorkspace` privacy guarantees
+/// so software capture fallbacks (`wf-recorder` SHM path, etc.) never leak the excluded workspace.
+#[allow(clippy::too_many_arguments)]
+pub fn fulfill_screencopy_shm(
+    renderer: &mut GlesRenderer,
+    neon_renderer: &mut NeonRenderer,
+    output: &Output,
+    state: &NeonState,
+    blur: BlurSettings,
+    is_locked: bool,
+    lock_surface: Option<&LockSurface>,
+    or_popups: &[(&Window, Point<i32, Logical>)],
+    extra_top: Vec<NeonRenderElement>,
+    pending: &PendingScreencopyFrame,
+    buffer: &WlBuffer,
+    now_dur: Duration,
+) -> Result<(), String> {
+    if !is_locked
+        && let ScreencastTarget::ExceptWorkspace { index: excluded } = state.screencast_target
+    {
+        let active_idx = state.wm.workspaces().active_index();
+        let ws_has_windows = state.workspace_window_presence();
+        let sliding = state.scene.workspace_slide().is_some()
+            || !state.outgoing_workspace_windows.is_empty();
+        match resolve_except_workspace_capture(
+            active_idx,
+            excluded,
+            &ws_has_windows,
+            state.last_allowed_screencast_ws,
+            state.last_allowed_nonempty_screencast_ws,
+            sliding,
+            state.outgoing_workspace_idx,
+        ) {
+            ExceptWsAction::CaptureLiveOutput => {}
+            ExceptWsAction::CaptureWorkspace(safe_ws) => {
+                let ws_wins = state.workspace_windows_front_to_back(safe_ws);
+                return capture_workspace_rgba(
+                    renderer,
+                    neon_renderer,
+                    output,
+                    &ws_wins,
+                    false,
+                    |rgba, w, h| {
+                        complete_screencopy_shm_frame(pending, buffer, rgba, w, h, now_dur);
+                        Ok(())
+                    },
+                );
+            }
+            ExceptWsAction::CapturePrivacyFrame => {
+                return capture_privacy_frame_rgba(renderer, neon_renderer, output, |rgba, w, h| {
+                    complete_screencopy_shm_frame(pending, buffer, rgba, w, h, now_dur);
+                    Ok(())
+                });
+            }
+        }
+    }
+    capture_output_rgba(
+        renderer,
+        neon_renderer,
+        output,
+        &state.scene,
+        blur,
+        is_locked,
+        lock_surface,
+        or_popups,
+        extra_top,
+        |id| state.managed_windows.get(&id),
+        |rgba, w, h| {
+            complete_screencopy_shm_frame(pending, buffer, rgba, w, h, now_dur);
+            Ok(())
+        },
+    )
 }
 
 /// Renders queued fast GPU preview thumbnails (Displays, Windows, Workspaces) for
@@ -607,7 +792,8 @@ pub fn fulfill_screencast_previews(
                     )
                 }
             }
-            ScreencastTarget::Workspace { index } => {
+            ScreencastTarget::Workspace { index }
+            | ScreencastTarget::ExceptWorkspace { index } => {
                 let s = (mw as f64 / out_w).min(mh as f64 / out_h).min(1.0);
                 let pw = ((out_w * s).round() as i32).max(16);
                 let ph = ((out_h * s).round() as i32).max(16);
@@ -639,5 +825,103 @@ pub fn fulfill_screencast_previews(
         if let Err(err) = result {
             warn!(%err, "Failed to render screencast preview thumbnail");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn except_workspace_never_leaks_excluded_or_sliding_workspace() {
+        // Viewing a normal workspace while settled streams live output.
+        assert_eq!(
+            resolve_except_workspace_capture(0, 1, &[true, true, false], Some(0), Some(0), false, None),
+            ExceptWsAction::CaptureLiveOutput
+        );
+        // Switching onto the excluded workspace holds the last allowed workspace (never leaks!).
+        assert_eq!(
+            resolve_except_workspace_capture(1, 1, &[true, true, false], Some(0), Some(0), false, None),
+            ExceptWsAction::CaptureWorkspace(0)
+        );
+        // Passing through empty workspaces (Desktop 3 & 4) before landing on excluded Desktop 2
+        // still holds Desktop 1's windows instead of blank wallpaper.
+        assert_eq!(
+            resolve_except_workspace_capture(
+                1,
+                1,
+                &[true, true, false, false, false],
+                Some(3),
+                Some(0),
+                false,
+                None,
+            ),
+            ExceptWsAction::CaptureWorkspace(0)
+        );
+        // If the most recently visited allowed workspace actually has windows, prefer it.
+        assert_eq!(
+            resolve_except_workspace_capture(
+                1,
+                1,
+                &[true, true, true],
+                Some(2),
+                Some(2),
+                false,
+                None,
+            ),
+            ExceptWsAction::CaptureWorkspace(2)
+        );
+        // Sliding between two allowed workspaces (0 -> 2 while 1 is excluded) preserves the
+        // real live workspace transition animation in OBS.
+        assert_eq!(
+            resolve_except_workspace_capture(2, 1, &[true, true, true], Some(0), Some(0), true, Some(0)),
+            ExceptWsAction::CaptureLiveOutput
+        );
+        // Mid-slide involving the excluded workspace (either departing or arriving, or unknown)
+        // holds the last allowed workspace so the excluded workspace never peeks in.
+        assert_eq!(
+            resolve_except_workspace_capture(0, 1, &[true, true, false], Some(0), Some(0), true, Some(1)),
+            ExceptWsAction::CaptureWorkspace(0)
+        );
+        assert_eq!(
+            resolve_except_workspace_capture(0, 1, &[true, true, false], Some(0), Some(0), true, None),
+            ExceptWsAction::CaptureWorkspace(0)
+        );
+        assert_eq!(
+            resolve_except_workspace_capture(1, 1, &[true, false, true], Some(2), Some(2), true, Some(2)),
+            ExceptWsAction::CaptureWorkspace(2)
+        );
+        // Works with 10 workspaces, no hard limit or minimum required.
+        assert_eq!(
+            resolve_except_workspace_capture(
+                7,
+                7,
+                &[false, false, false, false, false, false, false, true, false, true],
+                Some(9),
+                Some(9),
+                false,
+                None,
+            ),
+            ExceptWsAction::CaptureWorkspace(9)
+        );
+        // Starting capture on excluded workspace picks another populated workspace over an empty one.
+        assert_eq!(
+            resolve_except_workspace_capture(1, 1, &[false, true, true], None, None, false, None),
+            ExceptWsAction::CaptureWorkspace(2)
+        );
+        // If all non-excluded workspaces are empty, still fall back to a non-excluded workspace.
+        assert_eq!(
+            resolve_except_workspace_capture(0, 0, &[true, false], None, None, false, None),
+            ExceptWsAction::CaptureWorkspace(1)
+        );
+        // If only 1 workspace exists and it is excluded, render a solid privacy frame.
+        assert_eq!(
+            resolve_except_workspace_capture(0, 0, &[true], None, None, false, None),
+            ExceptWsAction::CapturePrivacyFrame
+        );
+        assert_eq!(
+            resolve_except_workspace_capture(0, 0, &[true], Some(0), Some(0), false, None),
+            ExceptWsAction::CapturePrivacyFrame
+        );
     }
 }

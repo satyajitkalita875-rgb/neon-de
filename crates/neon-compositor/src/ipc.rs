@@ -946,6 +946,24 @@ fn handle_ipc_request(
         },
         IpcRequest::SetScreencastTarget { target } => {
             info!(?target, "Updated active NEON DE screencast capture target");
+            if let neon_ipc::ScreencastTarget::ExceptWorkspace { index: excluded } = &target {
+                let active_idx = state.wm.workspaces().active_index();
+                state.last_allowed_screencast_ws = if active_idx != *excluded {
+                    Some(active_idx)
+                } else {
+                    (0..state.wm.workspaces().len()).find(|&i| i != *excluded)
+                };
+                state.last_allowed_nonempty_screencast_ws =
+                    if active_idx != *excluded && state.workspace_has_visible_windows(active_idx) {
+                        Some(active_idx)
+                    } else {
+                        (0..state.wm.workspaces().len())
+                            .find(|&i| i != *excluded && state.workspace_has_visible_windows(i))
+                    };
+            } else {
+                state.last_allowed_screencast_ws = None;
+                state.last_allowed_nonempty_screencast_ws = None;
+            }
             state.screencast_target = target.clone();
             state.needs_redraw = true;
             IpcResult::Ok {

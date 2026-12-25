@@ -11,7 +11,10 @@ use neon_system::audio::{self, AudioSink, AudioStatus};
 
 use crate::{
     state::SettingsController,
-    ui::{append_rows, boxed_card, page_shell, run_async, section_heading, setting_row, status_badge},
+    ui::{
+        append_rows, boxed_card, clamp_dropdown, page_shell, run_async, section_heading,
+        setting_row, status_badge,
+    },
 };
 
 struct SoundData {
@@ -74,6 +77,7 @@ fn render_sound(root: &GtkBox, ctrl: Rc<SettingsController>, data: SoundData) {
                 .unwrap_or(0) as u32;
             let dd = DropDown::new(Some(StringList::new(&sink_names)), gtk4::Expression::NONE);
             dd.set_valign(Align::Center);
+            clamp_dropdown(&dd, 22);
             dd.set_selected(def_idx);
             let ctrl_c = Rc::clone(&ctrl);
             dd.connect_selected_notify(move |d| {
@@ -160,6 +164,7 @@ fn render_sound(root: &GtkBox, ctrl: Rc<SettingsController>, data: SoundData) {
             .unwrap_or(0) as u32;
         let dd = DropDown::new(Some(StringList::new(&src_names)), gtk4::Expression::NONE);
         dd.set_valign(Align::Center);
+        clamp_dropdown(&dd, 22);
         dd.set_selected(def_idx);
         let ctrl_c = Rc::clone(&ctrl);
         dd.connect_selected_notify(move |d| {

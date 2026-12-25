@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use neon_ipc::default_socket_path;
 use neon_renderer::{
     BlurSettings, NeonRenderer,
-    screenshot::{capture_output_rgba, capture_output_to_png},
+    screenshot::capture_output_to_png,
 };
 use smithay::{
     reexports::wayland_server::Resource,
@@ -506,23 +506,19 @@ fn render_frame(
                                 }
                             }
                             crate::wayland::screencopy::ScreencopyTarget::Shm(buffer) => {
-                                if let Err(err) = capture_output_rgba(
+                                if let Err(err) = crate::wayland::screencopy::fulfill_screencopy_shm(
                                     renderer,
                                     neon_renderer,
                                     output,
-                                    &state.scene,
+                                    state,
                                     blur,
                                     is_locked,
                                     lock_surface,
                                     &or_popups,
                                     extra_top,
-                                    |id| state.managed_windows.get(&id),
-                                    |rgba, w, h| {
-                                        crate::wayland::screencopy::complete_screencopy_shm_frame(
-                                            &pending, buffer, rgba, w, h, now_dur,
-                                        );
-                                        Ok(())
-                                    },
+                                    &pending,
+                                    buffer,
+                                    now_dur,
                                 ) {
                                     warn!(%err, "Failed SHM zwlr_screencopy_frame_v1 on winit");
                                     pending.frame.failed();

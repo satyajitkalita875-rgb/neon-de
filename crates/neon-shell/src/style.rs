@@ -275,36 +275,14 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
 
     // Overview / Launchpad / Mission Control tokens
     let d_ov_in = scale_ms(overview_motion_on, 500);
-    let d_ov_out = scale_ms(overview_motion_on, 370);
-    let d_ov_fast = scale_ms(overview_motion_on, 350);
+    let _d_ov_out = scale_ms(overview_motion_on, 370);
+    let _d_ov_fast = scale_ms(overview_motion_on, 350);
     let d_ov_fx_in = scale_ms(overview_motion_on, 180);
-    let d_ov_fx_def = scale_ms(overview_motion_on, 200);
-    let d_ov_fx_out = scale_ms(overview_motion_on, 220);
-    let d_ov_bg_out = scale_ms(overview_motion_on, 280);
-    let d_ov_bg_del = scale_delay(overview_motion_on, 100);
-    let d_ov_fade_del = scale_delay(overview_motion_on, 70);
     let d_ov_lp_out = scale_ms(overview_motion_on, 240);
-    let d_desk_in = scale_ms(overview_motion_on, 360);
-    let d_desk_rm = scale_ms(overview_motion_on, 240);
-    let d_desk_rm_fx = scale_ms(overview_motion_on, 165);
-
-    let d_st_in_1 = scale_delay(overview_motion_on, 24);
-    let d_st_in_2 = scale_delay(overview_motion_on, 48);
-    let d_st_in_3 = scale_delay(overview_motion_on, 72);
-    let d_st_in_4 = scale_delay(overview_motion_on, 96);
-    let d_st_in_5 = scale_delay(overview_motion_on, 115);
-
-    let d_st_out_0_f = scale_delay(overview_motion_on, 65);
-    let d_st_out_1_t = scale_delay(overview_motion_on, 18);
-    let d_st_out_1_f = scale_delay(overview_motion_on, 80);
-    let d_st_out_2_t = scale_delay(overview_motion_on, 36);
-    let d_st_out_2_f = scale_delay(overview_motion_on, 95);
-    let d_st_out_3_t = scale_delay(overview_motion_on, 54);
-    let d_st_out_3_f = scale_delay(overview_motion_on, 110);
-    let d_st_out_4_t = scale_delay(overview_motion_on, 72);
-    let d_st_out_4_f = scale_delay(overview_motion_on, 125);
-    let d_st_out_5_t = scale_delay(overview_motion_on, 86);
-    let d_st_out_5_f = scale_delay(overview_motion_on, 138);
+    let d_ws_in = scale_ms(overview_motion_on, 220);
+    let d_ws_out = scale_ms(overview_motion_on, 160);
+    let _d_ws_fx_in = scale_ms(overview_motion_on, 160);
+    let _d_ws_hover = scale_ms(overview_motion_on, 90);
 
     // Power Menu staggered wave delays
     let d_pm_1 = scale_delay(motion_on, 28);
@@ -1000,7 +978,24 @@ pub fn build_shell_css(appearance: &AppearanceInfo, effects: &EffectsInfo) -> St
         )
     };
 
-    let _ = (tahoe_glass_bg, tahoe_blur_filter, launchpad_blur_filter, slider_fill);
+    let _ = (
+        tahoe_glass_bg,
+        tahoe_blur_filter,
+        launchpad_blur_filter,
+        slider_fill,
+        m3_exit_sp,
+        ws_tray_bg,
+        ws_tray_grad,
+        ws_tray_shadow,
+        ws_empty_bg,
+        ws_thumb_bg,
+        ws_thumb_border,
+        ws_win_border,
+        ws_win_shadow,
+        ws_hover_shadow,
+        ws_add_bg,
+        ws_add_hover,
+    );
 
     let font_fam = neon_system::portals::sanitize_font_family_name(
         appearance.font_family.as_deref().unwrap_or("Inter"),
@@ -2595,24 +2590,13 @@ button.neon-close-button:hover {{
  * - Slow Effects:    240ms cubic-bezier(0.34, 0.88, 0.34, 1.00)  (smooth zero-bounce OUT retreat)
  */
 
-.neon-ws-mc-overlay {{
-    transition: opacity {d_ov_fx_def}ms {m3_def_fx};
-}}
-
-.neon-ws-mc-overlay.ws-closed {{
-    opacity: 0;
-    transition: none;
-}}
-
-.neon-ws-mc-overlay.ws-open {{
-    opacity: 1;
-    transition: opacity {d_ov_fx_def}ms {m3_def_fx};
-}}
-
+/* Zero fullscreen opacity offscreen group or gradient in CPU Cairo: backdrop stays 1:1 and static */
+.neon-ws-mc-overlay,
+.neon-ws-mc-overlay.ws-closed,
+.neon-ws-mc-overlay.ws-open,
 .neon-ws-mc-overlay.ws-closing {{
-    opacity: 0;
-    /* Keep blurred backdrop vivid during the expressive glide-out, then dissolve smoothly */
-    transition: opacity {d_ov_bg_out}ms {m3_slow_fx} {d_ov_bg_del}ms;
+    opacity: 1;
+    transition: none;
 }}
 
 .neon-ws-mc-blur-bg {{
@@ -2622,45 +2606,39 @@ button.neon-close-button:hover {{
 
 .neon-ws-mc-content {{
     background-color: {ws_scrim_bg};
+    background-image: none;
     color: {fg_primary};
 }}
 
-/* Floating Liquid Glass Top Desk Capsule (visual twin of the floating Dock & Quick Settings) */
+/* Simple floating Spaces strip — translation-only slide (zero offscreen opacity / scale warp) */
 .neon-ws-desk-tray {{
-    background-color: {ws_tray_bg};
-    background-image: {ws_tray_grad};
-    border: 1px solid {border_glass};
-    border-radius: 22px;
-    padding: 8px 8px 7px 8px;
-    box-shadow: {ws_tray_shadow};
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 12px;
+    padding: 4px 4px 2px 4px;
+    box-shadow: none;
     color: {fg_primary};
-    transition: transform {d_ov_in}ms {m3_def_sp},
-                opacity {d_ov_fx_in}ms {m3_fast_fx},
-                border-color {d_fast_fx}ms {m3_fast_fx};
+    transition: transform {d_ws_in}ms cubic-bezier(0.22, 1.0, 0.36, 1.0);
 }}
 
 .neon-ws-mc-overlay.ws-closed .neon-ws-desk-tray {{
-    opacity: 0;
-    transform: translateY(-42px) scale(0.90);
+    transform: translateY(-44px);
     transition: none;
 }}
 
 .neon-ws-mc-overlay.ws-open .neon-ws-desk-tray {{
-    opacity: 1;
-    transform: translateY(0px) scale(1.0);
+    transform: translateY(0px);
+    transition: transform {d_ws_in}ms cubic-bezier(0.22, 1.0, 0.36, 1.0);
 }}
 
 .neon-ws-mc-overlay.ws-closing .neon-ws-desk-tray {{
-    opacity: 0;
-    transform: translateY(-46px) scale(0.90);
-    /* Mirror the IN Material 3 Expressive spatial glide cleanly upward */
-    transition: transform {d_ov_out}ms {m3_exit_sp},
-                opacity {d_ov_fx_out}ms {m3_def_fx} {d_ov_fade_del}ms;
+    transform: translateY(-36px);
+    transition: transform {d_ws_out}ms cubic-bezier(0.4, 0.0, 1.0, 1.0);
 }}
 
 .neon-ws-desk-tray.drag-active {{
-    border-color: alpha({accent}, 0.72);
-    box-shadow: 0 0 0 1px alpha({accent}, 0.32), {ws_tray_shadow};
+    background-color: rgba(255, 255, 255, 0.06);
 }}
 
 .neon-ws-desk-scroll,
@@ -2676,204 +2654,187 @@ button.neon-close-button:hover {{
 }}
 
 .neon-ws-desk-scroll scrollbar slider {{
-    background-color: {border_glass};
+    background-color: rgba(255, 255, 255, 0.28);
     border-radius: 999px;
     min-height: 4px;
 }}
 
 .neon-ws-desk-row {{
-    padding: 2px 2px 1px 2px;
+    padding: 2px;
 }}
 
 .neon-ws-tray-sep {{
-    background-color: {border_subtle};
-    min-width: 1px;
-    margin: 12px 2px 30px 2px;
+    background-color: transparent;
+    min-width: 0;
+    margin: 0;
 }}
 
 .neon-ws-desk-col {{
-    padding: 1px;
+    padding: 0;
     opacity: 1;
-    transform: translateY(0px) scale(1.0);
-    transition: transform {d_desk_in}ms {m3_fast_sp},
-                opacity {d_ov_fx_in}ms {m3_fast_fx};
+    transform: scale(1.0);
+    transition: transform 140ms cubic-bezier(0.22, 1.0, 0.36, 1.0),
+                opacity 120ms ease-out;
 }}
 
 .neon-ws-desk-col.ws-desk-enter {{
     opacity: 0;
-    transform: translateY(-12px) scale(0.76);
+    transform: scale(0.92);
     transition: none;
 }}
 
 .neon-ws-desk-col.ws-desk-removing {{
     opacity: 0;
-    transform: translateY(-10px) scale(0.74);
-    transition: transform {d_desk_rm}ms {m3_exit_sp},
-                opacity {d_desk_rm_fx}ms {m3_fast_fx};
+    transform: scale(0.90);
+    transition: transform 150ms cubic-bezier(0.4, 0.0, 1.0, 1.0),
+                opacity 120ms ease-out;
 }}
 
 .neon-ws-desk-col:hover {{
-    transform: translateY(-2px) scale(1.0);
+    transform: scale(1.0);
 }}
 
 .neon-ws-desk-col.ws-desk-removing:hover {{
-    transform: translateY(-10px) scale(0.74);
+    transform: scale(0.90);
 }}
 
 .neon-ws-desk-col.drop-target {{
-    transform: translateY(0px) scale(1.06);
+    transform: scale(1.05);
 }}
 
+/* Single crisp border directly around thumbnail — zero double ring, zero glow box-shadow */
 .neon-ws-desk-ring {{
-    padding: 3px;
-    border-radius: 13px;
+    padding: 0;
+    border-radius: 9px;
     border: 2px solid transparent;
     background-color: transparent;
-    transition: border-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
+    transition: border-color 110ms ease-out;
 }}
 
 .neon-ws-desk-col:hover .neon-ws-desk-ring {{
-    border-color: {cc_glass_border};
-    background-color: {qs_inner_bg};
+    border-color: rgba(255, 255, 255, 0.50);
 }}
 
 .neon-ws-desk-ring.active {{
-    border-color: {accent};
-    background-color: alpha({accent}, 0.20);
-    box-shadow: 0 0 0 1px alpha({accent}, 0.36), 0 6px 16px alpha({accent}, 0.24);
+    border-color: rgba(255, 255, 255, 0.92);
+    background-color: transparent;
+    box-shadow: none;
 }}
 
 .neon-ws-desk-col:hover .neon-ws-desk-ring.active {{
-    border-color: {accent};
-    background-color: alpha({accent}, 0.26);
+    border-color: #FFFFFF;
 }}
 
 .neon-ws-desk-col.drop-target .neon-ws-desk-ring {{
     border-color: {accent};
-    background-color: alpha({accent}, 0.32);
-    box-shadow: 0 0 0 2px alpha({accent}, 0.55), 0 10px 24px alpha({accent}, 0.36);
+    background-color: transparent;
+    box-shadow: none;
 }}
 
 .neon-ws-desk-thumb {{
-    background-color: {ws_thumb_bg};
-    border: 1px solid {ws_thumb_border};
-    border-radius: 10px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+    background-color: rgba(14, 16, 22, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 7px;
+    box-shadow: none;
 }}
 
 .neon-ws-desk-mini-win {{
-    background-color: {ws_win_frame_bg};
-    border: 1px solid rgba(255, 255, 255, 0.28);
-    border-radius: 3px;
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.40);
+    background-color: rgba(20, 22, 28, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 2px;
+    box-shadow: none;
 }}
 
 .neon-ws-desk-label {{
-    color: {fg_muted};
+    color: rgba(255, 255, 255, 0.72);
     font-size: 11.5px;
     font-weight: 500;
-    letter-spacing: 0.1px;
-    transition: color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    transition: color 110ms ease-out;
 }}
 
 .neon-ws-desk-col:hover .neon-ws-desk-label {{
-    color: {fg_primary};
+    color: rgba(255, 255, 255, 0.95);
 }}
 
 .neon-ws-desk-label.active {{
-    color: {fg_primary};
-    font-weight: 700;
+    color: #FFFFFF;
+    font-weight: 600;
 }}
 
 .neon-ws-add-label {{
-    opacity: 0.78;
+    color: rgba(255, 255, 255, 0.72);
 }}
 
 .neon-ws-add-col:hover .neon-ws-add-label {{
-    color: {fg_primary};
-    opacity: 1.0;
+    color: #FFFFFF;
 }}
 
-/* Dock-mirrored active accent indicator pill beneath each Desk label */
 .neon-ws-desk-indicator {{
+    min-width: 0;
+    min-height: 0;
     background-color: transparent;
-    border-radius: 999px;
-    min-width: 5px;
-    min-height: 3px;
-    margin-top: 1px;
-    transition: min-width 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90),
-                background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                opacity 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
 }}
 
 .neon-ws-desk-indicator.occupied {{
-    background-color: {fg_muted};
-    opacity: 0.65;
+    background-color: transparent;
 }}
 
 .neon-ws-desk-indicator.active {{
-    background-color: {accent};
-    min-width: 18px;
-    box-shadow: 0 0 8px alpha({accent}, 0.60);
+    background-color: transparent;
+    box-shadow: none;
 }}
 
 .neon-ws-add-col {{
-    padding: 1px;
-    transform: translateY(0px) scale(1.0);
-    transition: transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    padding: 0;
+    transform: scale(1.0);
+    transition: transform 140ms cubic-bezier(0.22, 1.0, 0.36, 1.0);
 }}
 
 .neon-ws-add-col:hover {{
-    transform: translateY(-2px) scale(1.0);
+    transform: scale(1.0);
 }}
 
 .neon-ws-add-col.drop-target {{
-    transform: translateY(0px) scale(1.06);
+    transform: scale(1.05);
 }}
 
 .neon-ws-add-ring {{
-    padding: 3px;
-    border-radius: 13px;
+    padding: 0;
+    border-radius: 9px;
     border: 2px solid transparent;
     background-color: transparent;
-    transition: border-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
+    transition: border-color 110ms ease-out;
 }}
 
 .neon-ws-add-col:hover .neon-ws-add-ring {{
-    border-color: {cc_glass_border};
-    background-color: {qs_inner_bg};
+    border-color: rgba(255, 255, 255, 0.42);
 }}
 
 .neon-ws-add-col.drop-target .neon-ws-add-ring {{
     border-color: {accent};
-    background-color: alpha({accent}, 0.28);
-    box-shadow: 0 0 0 2px alpha({accent}, 0.50), 0 10px 24px alpha({accent}, 0.34);
 }}
 
 button.neon-ws-desk-add-btn {{
-    background-image: {ws_tray_grad};
-    background-color: {ws_add_bg};
-    color: {fg_primary};
-    border: 1px solid {ws_thumb_border};
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16), {specular_inset};
-    border-radius: 10px;
+    background-image: none;
+    background-color: rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    box-shadow: none;
+    border-radius: 7px;
     padding: 0;
-    transition: background-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                border-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    transition: background-color 110ms ease-out,
+                border-color 110ms ease-out;
 }}
 
 button.neon-ws-desk-add-btn:hover {{
-    background-color: {ws_add_hover};
-    border-color: {border_glass};
+    background-color: rgba(255, 255, 255, 0.22);
+    border-color: rgba(255, 255, 255, 0.38);
 }}
 
 button.neon-ws-desk-add-btn:active,
 button.neon-ws-desk-add-btn.add-pulse {{
-    transform: scale(0.92);
+    background-color: rgba(255, 255, 255, 0.28);
 }}
 
 .neon-ws-add-col.drop-target button.neon-ws-desk-add-btn {{
@@ -2883,7 +2844,7 @@ button.neon-ws-desk-add-btn.add-pulse {{
     border-color: alpha({accent}, 0.80);
 }}
 
-/* Pure borderless container for anti-aliased Cairo vector circle buttons (zero GSK 4-dot border artifacts) */
+/* Pure borderless container for anti-aliased Cairo vector circle buttons */
 button.neon-ws-vec-circle-btn {{
     background-image: none;
     background-color: transparent;
@@ -2896,248 +2857,172 @@ button.neon-ws-vec-circle-btn {{
     padding: 0;
     margin: 0;
     opacity: 0;
-    transform: scale(0.80);
-    transition: opacity 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    transition: opacity 110ms ease-out;
 }}
 
 .neon-ws-desk-col:hover button.neon-ws-pin-btn,
 .neon-ws-desk-col:hover button.neon-ws-thumb-close,
 .neon-ws-expose-card:hover button.neon-ws-expose-close {{
     opacity: 1.0;
-    transform: scale(1.0);
 }}
 
 .neon-ws-desk-col:hover button.neon-ws-vec-circle-btn:hover,
 .neon-ws-expose-card:hover button.neon-ws-vec-circle-btn:hover {{
     opacity: 1.0;
-    transform: scale(1.12);
 }}
 
 .neon-ws-desk-col:hover button.neon-ws-vec-circle-btn:active,
 .neon-ws-expose-card:hover button.neon-ws-vec-circle-btn:active {{
-    transform: scale(0.92);
+    opacity: 0.85;
 }}
 
-/* ── Center Exposé Window Spread Stage & Cards (M3 Expressive Choreography) ── */
+/* ── Center Exposé Window Stage (translation-only blit — zero CPU Cairo opacity/scale/shadow lag!) ── */
 
 .neon-ws-expose-stage {{
     background-color: transparent;
-    transition: transform {d_ov_fast}ms {m3_fast_sp},
-                opacity {d_ov_fx_in}ms {m3_fast_fx};
+    transition: transform {d_ws_in}ms cubic-bezier(0.22, 1.0, 0.36, 1.0);
 }}
 
 .neon-ws-expose-stage.ws-stage-enter {{
-    opacity: 0;
-    transform: translateY(14px) scale(0.94);
+    transform: translateY(14px);
     transition: none;
 }}
 
 .neon-ws-mc-overlay.ws-closed .neon-ws-expose-stage {{
-    opacity: 0;
-    transform: translateY(22px) scale(0.92);
+    transform: translateY(28px);
     transition: none;
 }}
 
 .neon-ws-mc-overlay.ws-open .neon-ws-expose-stage {{
-    opacity: 1;
-    transform: translateY(0px) scale(1.0);
-    transition: transform {d_ov_in}ms {m3_def_sp},
-                opacity {d_ov_fx_in}ms {m3_fast_fx};
+    transform: translateY(0px);
+    transition: transform {d_ws_in}ms cubic-bezier(0.22, 1.0, 0.36, 1.0);
 }}
 
 .neon-ws-mc-overlay.ws-closing .neon-ws-expose-stage {{
-    opacity: 1;
-    transform: translateY(16px) scale(0.93);
-    transition: transform {d_ov_out}ms {m3_exit_sp};
+    transform: translateY(22px);
+    transition: transform {d_ws_out}ms cubic-bezier(0.4, 0.0, 1.0, 1.0);
 }}
 
 .neon-ws-expose-card {{
-    border-radius: 12px;
-    transition: transform {d_ov_fast}ms {m3_fast_sp},
-                opacity {d_fast_fx}ms {m3_fast_fx};
+    border-radius: 10px;
 }}
-
-.neon-ws-mc-overlay.ws-closed .neon-ws-expose-card {{
-    opacity: 0;
-    transform: translateY(18px) scale(0.88);
-    transition: none;
-}}
-
-.neon-ws-mc-overlay.ws-open .neon-ws-expose-card {{
-    opacity: 1;
-    transform: translateY(0px) scale(1.0);
-    transition: transform {d_ov_in}ms {m3_def_sp},
-                opacity {d_ov_fx_in}ms {m3_fast_fx};
-}}
-
-.neon-ws-mc-overlay.ws-open .neon-ws-expose-card.neon-ws-stagger-0 {{ transition-delay: 0ms; }}
-.neon-ws-mc-overlay.ws-open .neon-ws-expose-card.neon-ws-stagger-1 {{ transition-delay: {d_st_in_1}ms; }}
-.neon-ws-mc-overlay.ws-open .neon-ws-expose-card.neon-ws-stagger-2 {{ transition-delay: {d_st_in_2}ms; }}
-.neon-ws-mc-overlay.ws-open .neon-ws-expose-card.neon-ws-stagger-3 {{ transition-delay: {d_st_in_3}ms; }}
-.neon-ws-mc-overlay.ws-open .neon-ws-expose-card.neon-ws-stagger-4 {{ transition-delay: {d_st_in_4}ms; }}
-.neon-ws-mc-overlay.ws-open .neon-ws-expose-card.neon-ws-stagger-5 {{ transition-delay: {d_st_in_5}ms; }}
-
-.neon-ws-mc-overlay.ws-closing .neon-ws-expose-card {{
-    opacity: 0;
-    transform: translateY(22px) scale(0.86);
-    /* Mirror the expressive IN card wave cleanly without premature double-fade */
-    transition: transform {d_ov_out}ms {m3_exit_sp},
-                opacity {d_ov_fx_out}ms {m3_def_fx};
-}}
-
-.neon-ws-mc-overlay.ws-closing .neon-ws-expose-card.neon-ws-stagger-0 {{ transition-delay: 0ms, {d_st_out_0_f}ms; }}
-.neon-ws-mc-overlay.ws-closing .neon-ws-expose-card.neon-ws-stagger-1 {{ transition-delay: {d_st_out_1_t}ms, {d_st_out_1_f}ms; }}
-.neon-ws-mc-overlay.ws-closing .neon-ws-expose-card.neon-ws-stagger-2 {{ transition-delay: {d_st_out_2_t}ms, {d_st_out_2_f}ms; }}
-.neon-ws-mc-overlay.ws-closing .neon-ws-expose-card.neon-ws-stagger-3 {{ transition-delay: {d_st_out_3_t}ms, {d_st_out_3_f}ms; }}
-.neon-ws-mc-overlay.ws-closing .neon-ws-expose-card.neon-ws-stagger-4 {{ transition-delay: {d_st_out_4_t}ms, {d_st_out_4_f}ms; }}
-.neon-ws-mc-overlay.ws-closing .neon-ws-expose-card.neon-ws-stagger-5 {{ transition-delay: {d_st_out_5_t}ms, {d_st_out_5_f}ms; }}
 
 .neon-ws-mc-overlay.ws-open .neon-ws-expose-card:hover {{
-    transform: translateY(-3px) scale(1.024);
-    transition: transform {d_ov_fast}ms {m3_fast_sp},
-                opacity {d_fast_fx}ms {m3_fast_fx};
-    transition-delay: 0ms;
+    transform: none;
 }}
 
 .neon-ws-mc-overlay.ws-open .neon-ws-expose-card.minimized {{
-    opacity: 0.84;
+    opacity: 0.88;
 }}
 
 .neon-ws-mc-overlay.ws-open .neon-ws-expose-card.dragging-source {{
-    opacity: 0.20;
-    transform: translateY(0px) scale(0.95);
-    transition-delay: 0ms;
+    opacity: 0.25;
 }}
 
 .neon-ws-expose-frame {{
     background-color: {ws_win_frame_bg};
-    border: 1px solid {ws_win_border};
-    border-radius: 12px;
-    box-shadow: {ws_win_shadow};
-    transition: border-color 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 10px;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.22);
+    transition: border-color 100ms ease-out;
 }}
 
 .neon-ws-expose-card.focused .neon-ws-expose-frame {{
-    border-color: alpha({accent}, 0.72);
-    box-shadow: 0 0 0 1px alpha({accent}, 0.34), {ws_win_shadow};
+    border-color: rgba(255, 255, 255, 0.42);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.26);
 }}
 
 .neon-ws-expose-card:hover .neon-ws-expose-frame {{
-    border-color: {accent};
-    box-shadow: 0 0 0 2px alpha({accent}, 0.48), {ws_hover_shadow};
+    border: 2px solid rgba(255, 255, 255, 0.90);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.30);
 }}
 
 .neon-ws-expose-placeholder {{
-    background-color: {qs_panel_bg};
-    background-image: {cc_glass_grad};
+    background-color: rgba(20, 22, 28, 0.82);
+    background-image: none;
     padding: 16px;
 }}
 
 .neon-ws-expose-placeholder-title {{
-    color: {fg_primary};
+    color: rgba(255, 255, 255, 0.92);
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
 }}
 
-/* Frosted Liquid Glass hover title pill (Light & Dark native) */
+/* Clean minimal title pill — flat translucent smoked pill, zero gradient, zero glow */
 .neon-ws-expose-title-pill {{
-    background-color: {cc_glass_bg};
-    background-image: {cc_glass_grad};
-    border: 1px solid {cc_glass_border};
+    background-color: rgba(18, 20, 26, 0.78);
+    background-image: none;
+    border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 999px;
-    padding: 5px 12px 5px 9px;
-    box-shadow: {cc_glass_shadow};
+    padding: 4px 10px 4px 8px;
+    box-shadow: none;
     opacity: 0;
-    transform: translateY(4px) scale(0.94);
-    transition: opacity 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00),
-                transform 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90);
+    transition: opacity 110ms ease-out;
 }}
 
 .neon-ws-expose-card:hover .neon-ws-expose-title-pill,
 .neon-ws-expose-title-pill.always-visible {{
     opacity: 1.0;
-    transform: translateY(0px) scale(1.0);
 }}
 
 .neon-ws-expose-title-text {{
-    color: {fg_primary};
-    font-size: 12px;
-    font-weight: 600;
+    color: rgba(255, 255, 255, 0.94);
+    font-size: 11.5px;
+    font-weight: 500;
 }}
 
 .neon-ws-expose-min-tag {{
-    background-color: alpha({accent}, 0.24);
-    border: 1px solid alpha({accent}, 0.42);
-    color: {fg_primary};
+    background-color: rgba(255, 255, 255, 0.14);
+    border: none;
+    color: rgba(255, 255, 255, 0.80);
     border-radius: 999px;
-    padding: 1px 7px;
-    font-size: 10.5px;
-    font-weight: 600;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 500;
 }}
 
-/* ── Floating 60 FPS Dragged Window Ghost ── */
+/* ── Floating Dragged Window Ghost ── */
 
 .neon-ws-drag-ghost {{
     background-color: {ws_win_frame_bg};
-    border: 2px solid {accent};
-    border-radius: 12px;
-    box-shadow: 0 24px 58px rgba(0, 0, 0, 0.54), 0 0 0 2px alpha({accent}, 0.38);
-    opacity: 0.95;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    border-radius: 10px;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.32);
+    opacity: 0.94;
 }}
 
-/* ── Liquid Glass Empty Desk State Card ── */
+/* ── Minimal Empty Desk State ── */
 
 .neon-ws-empty-state {{
-    background-color: {ws_empty_bg};
-    background-image: {ws_tray_grad};
-    border: 1px solid {border_glass};
-    border-radius: 24px;
-    padding: 22px 28px;
-    box-shadow: {ws_tray_shadow};
-    color: {fg_primary};
-    transition: transform {d_ov_in}ms {m3_def_sp},
-                opacity {d_ov_fx_in}ms {m3_fast_fx};
-}}
-
-.neon-ws-mc-overlay.ws-closed .neon-ws-empty-state {{
-    opacity: 0;
-    transform: translateY(24px) scale(0.86);
-    transition: none;
-}}
-
-.neon-ws-mc-overlay.ws-open .neon-ws-empty-state {{
-    opacity: 1;
-    transform: translateY(0px) scale(1.0);
-}}
-
-.neon-ws-mc-overlay.ws-closing .neon-ws-empty-state {{
-    opacity: 0;
-    transform: translateY(24px) scale(0.86);
-    transition: transform {d_ov_out}ms {m3_exit_sp},
-                opacity {d_ov_fx_out}ms {m3_def_fx} {d_ov_fade_del}ms;
+    background-color: rgba(18, 20, 26, 0.56);
+    background-image: none;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 16px;
+    padding: 18px 24px;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.94);
 }}
 
 .neon-ws-empty-badge {{
-    background-color: alpha({accent}, 0.22);
-    border: 1px solid alpha({accent}, 0.44);
+    background-color: rgba(255, 255, 255, 0.14);
+    border: none;
     border-radius: 999px;
-    min-width: 44px;
-    min-height: 44px;
-    color: {accent};
+    min-width: 40px;
+    min-height: 40px;
+    color: #FFFFFF;
 }}
 
 .neon-ws-empty-title {{
-    color: {fg_primary};
-    font-size: 16px;
-    font-weight: 700;
-    letter-spacing: 0.1px;
+    color: rgba(255, 255, 255, 0.95);
+    font-size: 15px;
+    font-weight: 600;
 }}
 
 .neon-ws-empty-sub {{
-    color: {fg_muted};
+    color: rgba(255, 255, 255, 0.72);
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 400;
 }}
 
 /* ===================== NOTIFICATION TOASTS & SHARED CARDS (LIQUID GLASS × M3 EXPRESSIVE) ===================== */
@@ -4896,57 +4781,40 @@ button.neon-pm-confirm-btn:active {{
     transform: scale(0.96);
 }}
 
-/* ===================== REFINED SCREENSHOT & SCREEN RECORD UI ===================== */
+/* ===================== QUICK SETTINGS-MATCHED SCREENSHOT & SCREEN RECORD UI ===================== */
 
 .neon-shot-bar-surface {{
     background-color: transparent;
     background-image: none;
     border: none;
     box-shadow: none;
-    padding: 18px;
+    padding: 0;
 }}
 
 .neon-gnome-shot-bar {{
-    background-color: {qs_panel_bg};
-    background-image: {qs_panel_grad};
-    border: 1px solid {qs_glass_border_strong};
-    border-radius: 26px;
-    padding: 12px 16px 11px 16px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.20);
-    color: {fg_primary};
-    opacity: 1;
-    transform: translateY(0px) scale(1.0);
-    transition: transform {d_def_sp}ms {m3_def_sp}, opacity {d_def_fx}ms {m3_fast_fx};
-}}
-
-.neon-gnome-shot-bar.shot-closed {{
-    opacity: 0;
-    transform: translateY(32px) scale(0.92);
-    transition: none;
-}}
-
-.neon-gnome-shot-bar.shot-open {{
-    opacity: 1;
-    transform: translateY(0px) scale(1.0);
-}}
-
-.neon-gnome-shot-bar.shot-closing {{
-    opacity: 0;
-    transform: translateY(24px) scale(0.94);
-    transition: transform {d_slow_fx}ms {m3_slow_fx}, opacity {d_fast_fx}ms {m3_fast_fx};
+    background-color: {qs_frosted_panel_bg};
+    background-image: none;
+    border: 1px solid {set_panel_border};
+    border-radius: 24px;
+    padding: 12px 14px 11px 14px;
+    box-shadow: {qs_frosted_rim};
+    color: {set_fg};
+    text-shadow: none;
 }}
 
 .neon-shot-mode-track {{
-    background-color: {qs_inner_bg};
-    border: 1px solid {qs_glass_border};
+    background-color: {set_well_bg};
+    background-image: none;
+    border: 1px solid {set_card_border};
     border-radius: 999px;
     padding: 3px;
+    box-shadow: none;
 }}
 
 button.neon-shot-mode-btn {{
     background-image: none;
     background-color: transparent;
-    color: {fg_muted};
+    color: {set_muted};
     border: 1px solid transparent;
     box-shadow: none;
     border-radius: 999px;
@@ -4966,8 +4834,8 @@ button.neon-shot-kind-btn > box {{
 }}
 
 button.neon-shot-mode-btn:hover {{
-    background-color: {qs_pill_hover};
-    color: {fg_primary};
+    background-color: rgba(128, 128, 140, 0.12);
+    color: {set_fg};
 }}
 
 button.neon-shot-mode-btn:active > box {{
@@ -4991,38 +4859,40 @@ button.neon-shot-mode-btn.active:hover {{
 }}
 
 button.neon-shot-toggle-btn {{
-    background-color: {qs_pill_bg};
-    border: 1px solid {qs_glass_border};
-    color: {fg_primary};
+    background-color: {set_well_bg};
+    background-image: none;
+    border: 1px solid {set_card_border};
+    color: {set_fg};
+    box-shadow: none;
 }}
 
 button.neon-shot-toggle-btn:hover {{
-    background-color: {qs_pill_hover};
-    border-color: {qs_glass_border_strong};
+    background-color: {set_well_hover_bg};
+    border-color: {set_card_border};
 }}
 
 button.neon-shot-toggle-btn.active,
 button.neon-shot-toggle-btn.active:hover {{
     background-image: none;
-    background-color: #EF4444;
+    background-color: {set_accent_red};
     border-color: transparent;
     color: #FFFFFF;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+    box-shadow: 0 2px 6px rgba(255, 59, 48, 0.26);
 }}
 
 .neon-shot-sep {{
-    background-color: {qs_glass_border};
+    background-color: {set_sep};
     min-width: 1px;
     min-height: 18px;
     margin: 0 1px;
 }}
 
-/* True 1:1 30×30 Circular Close Button */
+/* True 1:1 30×30 Circular Close Button matching Quick Settings header action circle */
 button.neon-shot-close-btn {{
     background-image: none;
-    background-color: {qs_pill_bg};
-    color: {fg_primary};
-    border: 1px solid {qs_glass_border};
+    background-color: {set_well_bg};
+    color: {set_fg};
+    border: 1px solid {set_card_border};
     box-shadow: none;
     border-radius: 999px;
     min-width: 30px;
@@ -5036,8 +4906,8 @@ button.neon-shot-close-btn {{
 }}
 
 button.neon-shot-close-btn:hover {{
-    background-color: rgba(239, 68, 68, 0.88);
-    border-color: rgba(254, 202, 202, 0.42);
+    background-color: {set_accent_red};
+    border-color: transparent;
     color: #FFFFFF;
 }}
 
@@ -5046,16 +4916,18 @@ button.neon-shot-close-btn:active {{
 }}
 
 .neon-shot-kind-track {{
-    background-color: {qs_inner_bg};
-    border: 1px solid {qs_glass_border};
+    background-color: {set_well_bg};
+    background-image: none;
+    border: 1px solid {set_card_border};
     border-radius: 999px;
     padding: 3px;
+    box-shadow: none;
 }}
 
 button.neon-shot-kind-btn {{
     background-image: none;
     background-color: transparent;
-    color: {fg_muted};
+    color: {set_muted};
     border: 1px solid transparent;
     box-shadow: none;
     border-radius: 999px;
@@ -5069,7 +4941,7 @@ button.neon-shot-kind-btn {{
 }}
 
 button.neon-shot-kind-btn:hover {{
-    color: {fg_primary};
+    color: {set_fg};
 }}
 
 button.neon-shot-kind-btn:active > box {{
@@ -5080,7 +4952,7 @@ button.neon-shot-kind-btn.active,
 button.neon-shot-kind-btn.active:hover {{
     background-color: transparent;
     border-color: transparent;
-    color: {fg_primary};
+    color: {set_fg};
     box-shadow: none;
 }}
 
@@ -5088,20 +4960,20 @@ button.neon-shot-kind-btn.active.record,
 button.neon-shot-kind-btn.active.record:hover {{
     background-color: transparent;
     border-color: transparent;
-    color: #FCA5A5;
+    color: {set_accent_red};
 }}
 
 /* True 1:1 Concentric Circular Shutter / Record Button (52×52 outer ring + 42×42 inner disc) */
 button.neon-shot-shutter {{
     background-image: none;
     background-color: transparent;
-    border: 2px solid {shot_shutter_ring};
+    border: 2px solid {set_card_border};
     border-radius: 999px;
     min-width: 52px;
     min-height: 52px;
     padding: 0;
     margin: 0;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+    box-shadow: {set_card_shadow};
     transition: border-color 220ms {m3_fast_fx},
                 transform {d_fast_sp}ms {m3_fast_sp};
 }}
@@ -5112,7 +4984,7 @@ button.neon-shot-shutter.shutter-morph {{
 }}
 
 button.neon-shot-shutter:hover {{
-    border-color: {shot_shutter_ring_hover};
+    border-color: alpha({accent}, 0.55);
     transform: scale(1.04);
 }}
 
@@ -5121,21 +4993,24 @@ button.neon-shot-shutter:active {{
 }}
 
 .neon-shot-shutter-disc {{
-    background-image: linear-gradient(180deg, #FFFFFF 0%, #EDF2F8 100%);
-    background-color: #FFFFFF;
-    color: #0F172A;
-    border: none;
+    background-image: none;
+    background-color: {set_card_bg};
+    color: {set_fg};
+    border: 1px solid {set_card_border};
     border-radius: 999px;
     min-width: 42px;
     min-height: 42px;
     padding: 0;
     margin: 0;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90);
+    box-shadow: {set_card_shadow};
     transition: background-color 220ms {m3_fast_fx},
                 color 220ms {m3_fast_fx};
 }}
 
 .neon-shot-hint {{
+    color: {set_muted};
+    font-size: 11px;
+    font-weight: 500;
     opacity: 1;
     transform: translateY(0px);
     transition: opacity 220ms {m3_fast_fx},
@@ -5149,27 +5024,28 @@ button.neon-shot-shutter:active {{
 }}
 
 button.neon-shot-shutter.record {{
-    border-color: rgba(254, 202, 202, 0.78);
-    box-shadow: 0 2px 10px rgba(239, 68, 68, 0.28);
+    border-color: alpha({set_accent_red}, 0.52);
+    box-shadow: 0 2px 10px rgba(255, 59, 48, 0.26);
 }}
 
 button.neon-shot-shutter.record:hover {{
-    border-color: #FECACA;
+    border-color: {set_accent_red};
 }}
 
 button.neon-shot-shutter.record .neon-shot-shutter-disc {{
-    background-image: linear-gradient(135deg, #f87171 0%, #ef4444 55%, #dc2626 100%);
-    background-color: #EF4444;
+    background-image: none;
+    background-color: {set_accent_red};
+    border-color: transparent;
     color: #FFFFFF;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    box-shadow: none;
 }}
 
 button.neon-shot-stop-btn {{
-    background-image: linear-gradient(135deg, #f87171 0%, #dc2626 100%);
-    background-color: #DC2626;
+    background-image: none;
+    background-color: {set_accent_red};
     color: #FFFFFF;
-    border: 1px solid rgba(254, 202, 202, 0.36);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+    border: 1px solid transparent;
+    box-shadow: 0 2px 6px rgba(255, 59, 48, 0.26);
     border-radius: 999px;
     padding: 6px 14px;
     min-height: 30px;
@@ -5178,7 +5054,7 @@ button.neon-shot-stop-btn {{
 }}
 
 button.neon-shot-stop-btn:hover {{
-    background-color: #EF4444;
+    opacity: 0.90;
 }}
 
 /* ===================== MACOS RIGHT-CLICK CONTEXT MENU ===================== */

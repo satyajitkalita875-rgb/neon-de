@@ -262,31 +262,40 @@ impl M3TabIndicator {
                         let _ = cr.fill();
                     }
                     TabIndicatorStyle::KindMorph => {
+                        // Crisp Quick Settings elevated pill at rest, morphing to soft red tint in Record mode.
                         let (base_r, base_g, base_b, base_a) = if is_light {
-                            (0.059, 0.090, 0.165, 0.11)
+                            (1.0, 1.0, 1.0, 0.96)
                         } else {
-                            (1.0, 1.0, 1.0, 0.13)
+                            (0.169, 0.169, 0.184, 0.98)
                         };
-                        let (rec_r, rec_g, rec_b, rec_a) = (0.937, 0.267, 0.267, 0.23);
+                        let (rec_r, rec_g, rec_b, rec_a) = if is_light {
+                            (1.0, 0.231, 0.188, 0.14)
+                        } else {
+                            (1.0, 0.271, 0.227, 0.22)
+                        };
                         cr.set_source_rgba(
                             lerp(base_r, rec_r, color_t),
                             lerp(base_g, rec_g, color_t),
                             lerp(base_b, rec_b, color_t),
-                            (lerp(base_a, rec_a, color_t) + 0.05 * vel_glow).min(0.45),
+                            (lerp(base_a, rec_a, color_t) + 0.03 * vel_glow).min(1.0),
                         );
                         let _ = cr.fill_preserve();
 
                         let (br0, bg0, bb0, ba0) = if is_light {
-                            (0.059, 0.090, 0.165, 0.14)
+                            (0.0, 0.0, 0.0, 0.08)
                         } else {
-                            (1.0, 1.0, 1.0, 0.14)
+                            (1.0, 1.0, 1.0, 0.08)
                         };
-                        let (br1, bg1, bb1, ba1) = (0.973, 0.443, 0.443, 0.44);
+                        let (br1, bg1, bb1, ba1) = if is_light {
+                            (1.0, 0.231, 0.188, 0.34)
+                        } else {
+                            (1.0, 0.271, 0.227, 0.42)
+                        };
                         cr.set_source_rgba(
                             lerp(br0, br1, color_t),
                             lerp(bg0, bg1, color_t),
                             lerp(bb0, bb1, color_t),
-                            (lerp(ba0, ba1, color_t) + 0.10 * vel_glow).min(0.70),
+                            (lerp(ba0, ba1, color_t) + 0.08 * vel_glow).min(0.70),
                         );
                         cr.set_line_width(1.0);
                         let _ = cr.stroke();
@@ -1044,7 +1053,6 @@ impl ScreenshotOverlay {
 
         let toolbar = GtkBox::new(Orientation::Vertical, 11);
         toolbar.add_css_class("neon-gnome-shot-bar");
-        toolbar.add_css_class("shot-closed");
         toolbar.set_halign(Align::Center);
         toolbar.set_valign(Align::Center);
 
@@ -1305,13 +1313,15 @@ impl ScreenshotOverlay {
 
         let epoch = self.anim_gen.get().wrapping_add(1);
         self.anim_gen.set(epoch);
-        self.toolbar.remove_css_class("shot-open");
-        self.toolbar.remove_css_class("shot-closing");
-        self.toolbar.add_css_class("shot-closed");
 
         if gtk4_layer_shell::is_supported() {
             self.window.set_keyboard_mode(KeyboardMode::Exclusive);
         }
+        // Compositor-driven 60 FPS GPU spring entrance matching Quick Settings / Notification Center.
+        self.ipc.send(IpcRequest::AnimateOverlay {
+            namespace: "neon-screenshot-bar".into(),
+            opening: true,
+        });
         self.window.set_visible(true);
         self.window.present();
         self.bar_window.set_default_size(-1, -1);
@@ -1323,10 +1333,8 @@ impl ScreenshotOverlay {
         let gen_c = Rc::clone(&self.anim_gen);
         let mode_ind = self.mode_indicator.clone();
         let kind_ind = self.kind_indicator.clone();
-        self.toolbar.add_tick_callback(move |w, _| {
+        self.toolbar.add_tick_callback(move |_, _| {
             if gen_c.get() == epoch {
-                w.remove_css_class("shot-closed");
-                w.add_css_class("shot-open");
                 mode_ind.snap_to_active();
                 kind_ind.snap_to_active();
             }
@@ -1358,20 +1366,18 @@ impl ScreenshotOverlay {
         if gtk4_layer_shell::is_supported() {
             self.window.set_keyboard_mode(KeyboardMode::None);
         }
-        self.toolbar.remove_css_class("shot-open");
-        self.toolbar.add_css_class("shot-closing");
+        self.window.set_visible(false);
+        self.ipc.send(IpcRequest::AnimateOverlay {
+            namespace: "neon-screenshot-bar".into(),
+            opening: false,
+        });
 
-        let hide_ms = ((185.0 / speed).round() as u64).clamp(70, 400);
-        let win = self.window.clone();
+        let hide_ms = ((235.0 / speed).round() as u64).clamp(90, 500);
         let bar_win = self.bar_window.clone();
-        let tb = self.toolbar.clone();
         let gen_c = Rc::clone(&self.anim_gen);
         glib::timeout_add_local_once(Duration::from_millis(hide_ms), move || {
             if gen_c.get() == epoch {
-                tb.remove_css_class("shot-closing");
-                tb.add_css_class("shot-closed");
                 bar_win.set_visible(false);
-                win.set_visible(false);
             }
         });
     }
@@ -1382,9 +1388,6 @@ impl ScreenshotOverlay {
         if gtk4_layer_shell::is_supported() {
             self.window.set_keyboard_mode(KeyboardMode::None);
         }
-        self.toolbar.remove_css_class("shot-open");
-        self.toolbar.remove_css_class("shot-closing");
-        self.toolbar.add_css_class("shot-closed");
         self.bar_window.set_visible(false);
         self.window.set_visible(false);
     }

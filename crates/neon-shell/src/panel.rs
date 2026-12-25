@@ -2085,6 +2085,7 @@ mod tests {
             available: true,
             powered: true,
             discovering: false,
+            discoverable: false,
             adapter_path: Some("/org/bluez/hci0".into()),
             adapter_alias: Some("NEON".into()),
             devices: vec![BluetoothDevice {
@@ -2094,6 +2095,8 @@ mod tests {
                 paired: true,
                 connected: false,
                 icon: None,
+                battery_percent: None,
+                trusted: true,
             }],
         };
         assert!(bluetooth_status_icon_info(&bt).is_none());

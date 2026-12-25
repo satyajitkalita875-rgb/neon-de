@@ -187,6 +187,7 @@ pub struct AppearanceConfig {
     pub reduce_blur: bool,
     pub ui_density: UiDensity,
     pub wallpaper_path: Option<String>,
+    pub lock_screen_wallpaper_path: Option<String>,
     pub wallpaper_scale_mode: WallpaperScaleMode,
     pub wallpaper_slideshow: bool,
     pub wallpaper_slideshow_minutes: u32,
@@ -208,6 +209,7 @@ impl Default for AppearanceConfig {
             reduce_blur: false,
             ui_density: UiDensity::Comfortable,
             wallpaper_path: None,
+            lock_screen_wallpaper_path: None,
             wallpaper_scale_mode: WallpaperScaleMode::Cover,
             wallpaper_slideshow: false,
             wallpaper_slideshow_minutes: 30,
@@ -1009,7 +1011,10 @@ pub struct AccessibilityPrivacyConfig {
     pub high_contrast: bool,
     pub text_scale: f64,
     pub auto_lock_seconds: u32,
+    pub lock_on_sleep: bool,
     pub screen_timeout_seconds: u32,
+    pub clipboard_history_enabled: bool,
+    pub clear_clipboard_on_lock: bool,
     pub recent_files_enabled: bool,
     pub usage_history_enabled: bool,
     pub sticky_keys: bool,
@@ -1028,7 +1033,10 @@ impl Default for AccessibilityPrivacyConfig {
             high_contrast: false,
             text_scale: 1.0,
             auto_lock_seconds: 300,
+            lock_on_sleep: true,
             screen_timeout_seconds: 600,
+            clipboard_history_enabled: true,
+            clear_clipboard_on_lock: false,
             recent_files_enabled: true,
             usage_history_enabled: true,
             sticky_keys: false,
@@ -1079,11 +1087,134 @@ impl Default for SessionConfigData {
     }
 }
 
+/// Local Apple-Account-style user profile metadata shown at the top of Settings
+/// and synced to the SDDM lock screen (never stores passwords or credentials).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserProfileConfig {
+    pub created: bool,
+    pub display_name: String,
+    pub handle: String,
+    pub bio: String,
+    pub avatar_path: Option<String>,
+}
+
+/// Customizable module and quick-toggle visibility for the NEON DE Control Center / Quick Settings.
+///
+/// Defaults keep everyday essentials enabled and hide redundant or power-user controls
+/// (e.g. Mic Gain slider, Low Power duplicate, Mic Mute duplicate, Auto-Tiling, Tiling Layout)
+/// so the panel stays clean out of the box while remaining one click to customize.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControlCenterConfig {
+    // Header & navigation
+    pub show_battery: bool,
+    pub show_notifications_tab: bool,
+    // Primary modules & sliders
+    pub show_connectivity: bool,
+    pub show_media: bool,
+    pub show_brightness_slider: bool,
+    pub show_volume_slider: bool,
+    pub show_mic_slider: bool,
+    pub show_power_mode: bool,
+    // Quick toggle tiles
+    pub tile_airplane: bool,
+    pub tile_hotspot: bool,
+    pub tile_focus: bool,
+    pub tile_dark_mode: bool,
+    pub tile_record: bool,
+    pub tile_displays: bool,
+    pub tile_settings: bool,
+    pub tile_low_power: bool,
+    pub tile_mic_mute: bool,
+    pub tile_tiling: bool,
+    pub tile_tiling_layout: bool,
+}
+
+impl Default for ControlCenterConfig {
+    fn default() -> Self {
+        Self {
+            show_battery: true,
+            show_notifications_tab: true,
+            show_connectivity: true,
+            show_media: true,
+            show_brightness_slider: true,
+            show_volume_slider: true,
+            show_mic_slider: false,
+            show_power_mode: true,
+            tile_airplane: true,
+            tile_hotspot: true,
+            tile_focus: true,
+            tile_dark_mode: true,
+            tile_record: true,
+            tile_displays: true,
+            tile_settings: true,
+            tile_low_power: false,
+            tile_mic_mute: false,
+            tile_tiling: false,
+            tile_tiling_layout: false,
+        }
+    }
+}
+
+impl ControlCenterConfig {
+    /// Ultra-compact Control Center preset keeping only core daily controls.
+    pub fn minimal() -> Self {
+        Self {
+            show_battery: true,
+            show_notifications_tab: true,
+            show_connectivity: true,
+            show_media: false,
+            show_brightness_slider: true,
+            show_volume_slider: true,
+            show_mic_slider: false,
+            show_power_mode: false,
+            tile_airplane: false,
+            tile_hotspot: false,
+            tile_focus: true,
+            tile_dark_mode: true,
+            tile_record: false,
+            tile_displays: false,
+            tile_settings: true,
+            tile_low_power: false,
+            tile_mic_mute: false,
+            tile_tiling: false,
+            tile_tiling_layout: false,
+        }
+    }
+
+    /// Enables every Control Center module, slider, and quick-toggle tile.
+    pub fn all_enabled() -> Self {
+        Self {
+            show_battery: true,
+            show_notifications_tab: true,
+            show_connectivity: true,
+            show_media: true,
+            show_brightness_slider: true,
+            show_volume_slider: true,
+            show_mic_slider: true,
+            show_power_mode: true,
+            tile_airplane: true,
+            tile_hotspot: true,
+            tile_focus: true,
+            tile_dark_mode: true,
+            tile_record: true,
+            tile_displays: true,
+            tile_settings: true,
+            tile_low_power: true,
+            tile_mic_mute: true,
+            tile_tiling: true,
+            tile_tiling_layout: true,
+        }
+    }
+}
+
 /// Complete versioned NEON DE configuration document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NeonConfig {
     pub schema_version: u32,
+    pub profile: UserProfileConfig,
     pub appearance: AppearanceConfig,
     pub displays: DisplayPrefsConfig,
     pub desktop: DesktopWorkspaceConfig,
@@ -1091,6 +1222,7 @@ pub struct NeonConfig {
     pub windows: WindowConfigData,
     pub dock: DockConfigData,
     pub panel: PanelConfigData,
+    pub control_center: ControlCenterConfig,
     pub input: InputConfigData,
     pub notifications: NotificationsConfigData,
     pub power: PowerConfigData,
@@ -1103,6 +1235,7 @@ impl Default for NeonConfig {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
+            profile: UserProfileConfig::default(),
             appearance: AppearanceConfig::default(),
             displays: DisplayPrefsConfig::default(),
             desktop: DesktopWorkspaceConfig::default(),
@@ -1110,6 +1243,7 @@ impl Default for NeonConfig {
             windows: WindowConfigData::default(),
             dock: DockConfigData::default(),
             panel: PanelConfigData::default(),
+            control_center: ControlCenterConfig::default(),
             input: InputConfigData::default(),
             notifications: NotificationsConfigData::default(),
             power: PowerConfigData::default(),
@@ -1181,11 +1315,18 @@ impl NeonConfig {
 
         self.privacy_accessibility.text_scale =
             clamp_finite_f64(self.privacy_accessibility.text_scale, 0.75, 2.0, 1.0);
+        self.privacy_accessibility.auto_lock_seconds =
+            self.privacy_accessibility.auto_lock_seconds.clamp(0, 86_400);
+        self.privacy_accessibility.screen_timeout_seconds = self
+            .privacy_accessibility
+            .screen_timeout_seconds
+            .clamp(0, 86_400);
     }
 
     /// Resets a single named category back to its clean defaults without touching other categories.
     pub fn reset_category(&mut self, category_id: &str) -> bool {
         match category_id {
+            "profile" => self.profile = UserProfileConfig::default(),
             "appearance" => self.appearance = AppearanceConfig::default(),
             "displays" => self.displays = DisplayPrefsConfig::default(),
             "desktop" => self.desktop = DesktopWorkspaceConfig::default(),
@@ -1193,13 +1334,14 @@ impl NeonConfig {
                 self.dock = DockConfigData::default();
                 self.panel = PanelConfigData::default();
             }
+            "control_center" => self.control_center = ControlCenterConfig::default(),
             "windows" => self.windows = WindowConfigData::default(),
             "effects" => self.effects = EffectsConfigData::default(),
             "input" | "mouse" | "keyboard" => self.input = InputConfigData::default(),
             "shortcuts" => self.input.shortcuts = default_shortcuts(),
             "notifications" => self.notifications = NotificationsConfigData::default(),
             "power" => self.power = PowerConfigData::default(),
-            "privacy" | "accessibility" => {
+            "privacy" | "security" | "privacy_security" | "accessibility" => {
                 self.privacy_accessibility = AccessibilityPrivacyConfig::default()
             }
             "storage" => self.storage = StoragePrefsConfig::default(),
@@ -1609,5 +1751,80 @@ suspend_timeout_seconds = 999999
 "#;
         let huge_cfg = NeonConfig::from_toml_str(huge_toml).unwrap();
         assert_eq!(huge_cfg.power.suspend_timeout_seconds, 86_400);
+    }
+
+    #[test]
+    fn control_center_defaults_and_serde_roundtrip() {
+        let def = ControlCenterConfig::default();
+        // Essentials ON
+        assert!(def.show_connectivity && def.show_media && def.show_brightness_slider);
+        assert!(def.show_volume_slider && def.show_power_mode);
+        assert!(def.tile_airplane && def.tile_hotspot && def.tile_focus);
+        assert!(def.tile_dark_mode && def.tile_record && def.tile_displays && def.tile_settings);
+        // Redundant / power-user controls OFF by default
+        assert!(!def.show_mic_slider);
+        assert!(!def.tile_low_power && !def.tile_mic_mute);
+        assert!(!def.tile_tiling && !def.tile_tiling_layout);
+
+        // Minimal & Show All presets
+        let min = ControlCenterConfig::minimal();
+        assert!(min.show_connectivity && min.show_brightness_slider && min.show_volume_slider);
+        assert!(min.tile_focus && min.tile_dark_mode && min.tile_settings);
+        assert!(!min.show_media && !min.show_power_mode && !min.tile_airplane && !min.tile_hotspot);
+
+        let all = ControlCenterConfig::all_enabled();
+        assert!(all.show_mic_slider && all.tile_low_power && all.tile_mic_mute);
+        assert!(all.tile_tiling && all.tile_tiling_layout);
+
+        // Legacy TOML without [control_center] inherits defaults cleanly.
+        let legacy = NeonConfig::from_toml_str("schema_version = 4\n").unwrap();
+        assert_eq!(legacy.control_center, def);
+
+        // Partial table overrides only specified keys.
+        let partial_toml = r#"
+schema_version = 4
+[control_center]
+tile_tiling = true
+show_media = false
+"#;
+        let partial = NeonConfig::from_toml_str(partial_toml).unwrap();
+        assert!(partial.control_center.tile_tiling);
+        assert!(!partial.control_center.show_media);
+        assert!(partial.control_center.tile_focus);
+
+        // reset_category("control_center") restores defaults without affecting other sections.
+        let mut cfg = NeonConfig::default();
+        cfg.control_center = ControlCenterConfig::minimal();
+        cfg.appearance.font_size = 15;
+        assert!(cfg.reset_category("control_center"));
+        assert_eq!(cfg.control_center, def);
+        assert_eq!(cfg.appearance.font_size, 15);
+    }
+
+    #[test]
+    fn privacy_security_fields_default_clamp_and_reset() {
+        let def = AccessibilityPrivacyConfig::default();
+        assert_eq!(def.auto_lock_seconds, 300);
+        assert!(def.lock_on_sleep);
+        assert!(def.clipboard_history_enabled);
+        assert!(!def.clear_clipboard_on_lock);
+        assert!(def.recent_files_enabled);
+
+        let raw = r#"
+schema_version = 4
+[privacy_accessibility]
+auto_lock_seconds = 999999
+lock_on_sleep = false
+clipboard_history_enabled = false
+clear_clipboard_on_lock = true
+"#;
+        let mut cfg = NeonConfig::from_toml_str(raw).unwrap();
+        assert_eq!(cfg.privacy_accessibility.auto_lock_seconds, 86_400);
+        assert!(!cfg.privacy_accessibility.lock_on_sleep);
+        assert!(!cfg.privacy_accessibility.clipboard_history_enabled);
+        assert!(cfg.privacy_accessibility.clear_clipboard_on_lock);
+
+        assert!(cfg.reset_category("privacy"));
+        assert_eq!(cfg.privacy_accessibility, def);
     }
 }

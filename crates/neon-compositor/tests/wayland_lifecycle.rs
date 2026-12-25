@@ -1911,6 +1911,21 @@ fn ipc_screencast_target_and_preview_validation_roundtrip() {
             }
         );
 
+        // Switch to ExceptWorkspace target (excludes index 1, records every other workspace).
+        let except_target = ScreencastTarget::ExceptWorkspace { index: 1 };
+        assert_eq!(
+            client
+                .request(IpcRequest::SetScreencastTarget {
+                    target: except_target.clone(),
+                })
+                .unwrap(),
+            IpcResult::Ok {
+                payload: IpcPayload::ScreencastTarget {
+                    target: except_target
+                }
+            }
+        );
+
         // Valid preview request is accepted & queued; path traversal is rejected.
         assert_eq!(
             client
@@ -1947,7 +1962,7 @@ fn ipc_screencast_target_and_preview_validation_roundtrip() {
 
     assert_eq!(
         state.screencast_target,
-        ScreencastTarget::Workspace { index: 1 }
+        ScreencastTarget::ExceptWorkspace { index: 1 }
     );
     assert_eq!(state.pending_screencast_previews.len(), 1);
 }

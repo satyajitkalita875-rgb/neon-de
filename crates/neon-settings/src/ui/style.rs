@@ -282,6 +282,15 @@ pub fn build_css_with_font(
         trough_bg,
         switch_off,
         card_shadow,
+        ok_fg,
+        ok_bg,
+        ok_dot,
+        warn_fg,
+        warn_bg,
+        warn_dot,
+        danger_fg,
+        danger_bg,
+        danger_border,
     ) = if light {
         (
             "#F5F5F7",
@@ -304,6 +313,15 @@ pub fn build_css_with_font(
             "rgba(0, 0, 0, 0.14)",
             "rgba(0, 0, 0, 0.16)",
             "0 1px 2px rgba(0, 0, 0, 0.04)",
+            "#167936",
+            "alpha(#28CD41, 0.14)",
+            "#248A3D",
+            "#9C5500",
+            "alpha(#FF9F0A, 0.15)",
+            "#C76B00",
+            "#C4221B",
+            "alpha(#FF3B30, 0.10)",
+            "alpha(#FF3B30, 0.24)",
         )
     } else {
         (
@@ -327,6 +345,15 @@ pub fn build_css_with_font(
             "rgba(255, 255, 255, 0.16)",
             "rgba(255, 255, 255, 0.18)",
             "0 1px 3px rgba(0, 0, 0, 0.18)",
+            "#4ADE80",
+            "alpha(#30D158, 0.16)",
+            "#30D158",
+            "#FBBF24",
+            "alpha(#FF9F0A, 0.16)",
+            "#FF9F0A",
+            "#FF7B73",
+            "alpha(#FF453A, 0.15)",
+            "alpha(#FF453A, 0.30)",
         )
     };
 
@@ -510,6 +537,113 @@ button.settings-about-footer-btn.active label {{
     color: #FFFFFF;
 }}
 
+/* ===================== TOP USER PROFILE CARD (Apple Account / iCloud) ===================== */
+
+button.settings-profile-card {{
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 9px;
+    padding: 7px 8px;
+    margin: 2px 0 4px 0;
+    color: {fg};
+    transition: background-color 120ms ease-out;
+}}
+
+button.settings-profile-card:hover {{
+    background-color: {row_hover};
+}}
+
+button.settings-profile-card.active {{
+    background-color: {accent};
+    color: #FFFFFF;
+}}
+
+.settings-profile-name {{
+    font-size: 13.5px;
+    font-weight: 700;
+    color: {fg};
+}}
+
+.settings-profile-sub {{
+    font-size: 11px;
+    font-weight: 400;
+    color: {muted};
+}}
+
+button.settings-profile-card.active .settings-profile-name,
+button.settings-profile-card.active .settings-profile-sub {{
+    color: #FFFFFF;
+}}
+
+.settings-profile-hero-name {{
+    font-size: 19px;
+    font-weight: 700;
+    color: {fg};
+    margin-top: 4px;
+}}
+
+.settings-profile-hero-sub {{
+    font-size: 12.5px;
+    color: {muted};
+}}
+
+entry.settings-text-entry {{
+    background-color: {search_bg};
+    color: {fg};
+    border: 1px solid {btn_border};
+    border-radius: 7px;
+    padding: 3px 9px;
+    min-height: 24px;
+    font-size: 12.5px;
+}}
+
+entry.settings-text-entry:focus-within {{
+    border-color: {accent};
+    box-shadow: 0 0 0 2px alpha({accent}, 0.22);
+}}
+
+button.settings-primary-btn {{
+    background-image: none;
+    background-color: {accent};
+    color: #FFFFFF;
+    border: 1px solid alpha({accent}, 0.85);
+    border-radius: 6px;
+    padding: 3px 12px;
+    min-height: 22px;
+    font-size: 11.5px;
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+    transition: opacity 120ms ease-out;
+}}
+
+button.settings-primary-btn:hover:not(:disabled) {{
+    opacity: 0.90;
+}}
+
+button.settings-primary-btn:active:not(:disabled) {{
+    opacity: 0.78;
+}}
+
+button.settings-primary-btn:disabled {{
+    background-color: {seg_track};
+    border-color: {card_border};
+    color: {muted};
+    opacity: 1.0;
+    box-shadow: none;
+}}
+
+button.settings-primary-btn:focus-visible {{
+    outline: none;
+    box-shadow: 0 0 0 2px alpha({accent}, 0.55);
+}}
+
+.settings-lock-preview {{
+    border-radius: 8px;
+    border: 1px solid {card_border};
+}}
+
 /* ===================== CONTENT HEADER (< > Title) ===================== */
 
 .settings-content-header {{
@@ -536,6 +670,11 @@ button.nav-chevron-btn:hover:not(:disabled) {{
 
 button.nav-chevron-btn:disabled {{
     opacity: {chevron_disabled_opacity};
+}}
+
+button.nav-chevron-btn:focus-visible {{
+    outline: none;
+    box-shadow: 0 0 0 2px alpha({accent}, 0.55);
 }}
 
 .settings-header-title {{
@@ -603,13 +742,13 @@ button.nav-chevron-btn:disabled {{
 }}
 
 .settings-badge.ok {{
-    background-color: alpha(#30D158, 0.16);
-    color: #30D158;
+    background-color: {ok_bg};
+    color: {ok_fg};
 }}
 
 .settings-badge.partial {{
-    background-color: alpha(#FF9F0A, 0.16);
-    color: #FF9F0A;
+    background-color: {warn_bg};
+    color: {warn_fg};
 }}
 
 .settings-badge.unavailable {{
@@ -656,21 +795,33 @@ button.settings-secondary-btn {{
                 border-color 120ms ease-out;
 }}
 
-button.settings-action-btn:hover,
-button.settings-secondary-btn:hover {{
+button.settings-action-btn:hover:not(:disabled),
+button.settings-secondary-btn:hover:not(:disabled) {{
     background-color: {btn_hover};
 }}
 
-button.settings-action-btn:active,
-button.settings-secondary-btn:active {{
+button.settings-action-btn:active:not(:disabled),
+button.settings-secondary-btn:active:not(:disabled) {{
     background-color: {btn_active};
+}}
+
+button.settings-action-btn:disabled,
+button.settings-secondary-btn:disabled {{
+    opacity: 0.45;
+    box-shadow: none;
+}}
+
+button.settings-action-btn:focus-visible,
+button.settings-secondary-btn:focus-visible {{
+    outline: none;
+    box-shadow: 0 0 0 2px alpha({accent}, 0.55);
 }}
 
 button.settings-destructive-btn {{
     background-image: none;
-    background-color: alpha(#FF453A, 0.12);
-    color: #FF6961;
-    border: 1px solid alpha(#FF453A, 0.24);
+    background-color: {danger_bg};
+    color: {danger_fg};
+    border: 1px solid {danger_border};
     border-radius: 6px;
     padding: 2px 9px;
     min-height: 20px;
@@ -682,14 +833,23 @@ button.settings-destructive-btn {{
                 border-color 120ms ease-out;
 }}
 
-button.settings-destructive-btn:hover {{
+button.settings-destructive-btn:hover:not(:disabled) {{
     background-color: #D93025;
     color: #FFFFFF;
     border-color: #D93025;
 }}
 
-button.settings-destructive-btn:active {{
+button.settings-destructive-btn:active:not(:disabled) {{
     background-color: #B7251B;
+}}
+
+button.settings-destructive-btn:disabled {{
+    opacity: 0.42;
+}}
+
+button.settings-destructive-btn:focus-visible {{
+    outline: none;
+    box-shadow: 0 0 0 2px alpha({accent}, 0.55);
 }}
 
 /* ===================== COMPACT macOS SWITCHES, DROPDOWNS, SEGMENTED & SLIDERS ===================== */
@@ -707,7 +867,7 @@ switch {{
                 border-color 140ms ease-out;
 }}
 
-switch:hover {{
+switch:hover:not(:disabled) {{
     border-color: alpha({accent}, 0.45);
 }}
 
@@ -716,6 +876,15 @@ switch:checked {{
     background-color: {accent};
     border-color: {accent};
     box-shadow: none;
+}}
+
+switch:disabled {{
+    opacity: 0.45;
+}}
+
+switch:focus-visible {{
+    outline: none;
+    box-shadow: 0 0 0 2px alpha({accent}, 0.55);
 }}
 
 switch > image {{
@@ -752,12 +921,22 @@ dropdown > button {{
     transition: background-color 120ms ease-out;
 }}
 
-dropdown > button:hover {{
+dropdown > button:hover:not(:disabled) {{
     background-color: {btn_hover};
 }}
 
-dropdown > button:active {{
+dropdown > button:active:not(:disabled) {{
     background-color: {btn_active};
+}}
+
+dropdown > button:disabled {{
+    opacity: 0.45;
+    box-shadow: none;
+}}
+
+dropdown > button:focus-visible {{
+    outline: none;
+    box-shadow: 0 0 0 2px alpha({accent}, 0.55);
 }}
 
 .settings-seg-track {{
@@ -989,11 +1168,11 @@ button.search-hit-btn:hover {{
 }}
 
 .settings-status-bar.status-ok {{
-    color: #30D158;
+    color: {ok_fg};
 }}
 
 .settings-status-bar.status-error {{
-    color: #FF6961;
+    color: {danger_fg};
 }}
 
 popover > contents,
@@ -1107,6 +1286,362 @@ button.ui-style-card.active {{
 .ui-style-card-subtitle {{
     font-size: 11px;
     color: {muted};
+}}
+
+/* ===================== MACOS BLUETOOTH SETTINGS ===================== */
+
+.bt-header-box {{
+    margin-top: 2px;
+    margin-bottom: 8px;
+}}
+
+.bt-header-row {{
+    padding: 3px 2px;
+}}
+
+.bt-header-title {{
+    font-size: 12.5px;
+    font-weight: 600;
+    color: {fg};
+}}
+
+.bt-header-sub {{
+    font-size: 10.5px;
+    color: {muted};
+}}
+
+.bt-switch-label {{
+    font-size: 12px;
+    font-weight: 400;
+    color: {fg};
+}}
+
+.bt-section-row {{
+    margin-top: 10px;
+    margin-bottom: 5px;
+    margin-left: 3px;
+}}
+
+.bt-section-row .settings-section-title {{
+    margin-top: 0;
+    margin-bottom: 0;
+    margin-left: 0;
+}}
+
+.bt-device-card {{
+    padding: 12px 14px;
+}}
+
+.bt-device-tile {{
+    padding: 6px 8px;
+    border-radius: 10px;
+}}
+
+.bt-device-name {{
+    font-size: 12.5px;
+    font-weight: 600;
+    color: {fg};
+}}
+
+.bt-device-status {{
+    font-size: 11px;
+    color: {muted};
+}}
+
+.bt-battery-text {{
+    font-size: 10.5px;
+    font-weight: 500;
+    color: {muted};
+    font-feature-settings: "tnum";
+}}
+
+button.bt-tile-btn {{
+    background-image: none;
+    background-color: {btn_bg};
+    color: {fg};
+    border: 1px solid {card_border};
+    border-radius: 6px;
+    padding: 2px 12px;
+    min-height: 22px;
+    min-width: 82px;
+    font-size: 11.5px;
+    font-weight: 500;
+    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.06);
+    transition: background-color 110ms ease-out,
+                border-color 110ms ease-out;
+}}
+
+button.bt-tile-btn:hover {{
+    background-color: {row_hover};
+    border-color: alpha({accent}, 0.45);
+}}
+
+button.bt-tile-btn:active {{
+    background-color: {seg_track};
+}}
+
+.bt-empty-box {{
+    padding: 16px 14px;
+}}
+
+.bt-empty-title {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {fg};
+}}
+
+.bt-empty-sub {{
+    font-size: 11.5px;
+    color: {muted};
+}}
+
+/* ---- Control Center / Quick Settings Customization ---- */
+.cc-item-badge {{
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: 7px;
+    color: #FFFFFF;
+}}
+
+button.cc-toggle-circle {{
+    background-image: none;
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    border-radius: 999px;
+    border: none;
+    color: #FFFFFF;
+    box-shadow: none;
+    transition: opacity 120ms ease, transform 120ms ease;
+}}
+
+button.cc-toggle-circle.cc-remove {{
+    background-image: none;
+    background-color: #FF453A;
+}}
+
+button.cc-toggle-circle.cc-add {{
+    background-image: none;
+    background-color: #30D158;
+}}
+
+button.cc-toggle-circle:hover {{
+    background-image: none;
+    opacity: 0.88;
+}}
+
+button.cc-toggle-circle:active {{
+    background-image: none;
+    transform: scale(0.92);
+}}
+
+.cc-empty-hint {{
+    padding: 12px 14px;
+    font-size: 12px;
+    color: {muted};
+}}
+
+.cc-preset-bar {{
+    margin-bottom: 6px;
+}}
+
+/* ===================== MACOS PRIVACY & SECURITY SETTINGS ===================== */
+
+button.privacy-nav-row {{
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 7px;
+    padding: 6px 11px;
+    min-height: 22px;
+    margin: 1px 2px;
+    transition: background-color 110ms ease-out;
+}}
+
+button.privacy-nav-row:hover {{
+    background-color: {row_hover};
+}}
+
+button.privacy-nav-row:active {{
+    background-color: {btn_active};
+}}
+
+button.privacy-nav-row:focus {{
+    outline: none;
+    box-shadow: none;
+}}
+
+button.privacy-nav-row:focus-visible {{
+    outline: none;
+    box-shadow: inset 0 0 0 2px alpha({accent}, 0.55);
+}}
+
+.privacy-nav-icon {{
+    color: {muted};
+    opacity: 0.90;
+    -gtk-icon-style: symbolic;
+}}
+
+.privacy-app-icon {{
+    border-radius: 5px;
+}}
+
+.privacy-app-fallback {{
+    color: {muted};
+    opacity: 0.85;
+    -gtk-icon-style: symbolic;
+}}
+
+.privacy-row-meta {{
+    font-size: 11.5px;
+    color: {muted};
+}}
+
+.privacy-chevron {{
+    color: {muted};
+    opacity: 0.72;
+}}
+
+.privacy-status-dot {{
+    background-color: {muted};
+    opacity: 0.45;
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
+}}
+
+.privacy-status-dot.ok {{
+    background-color: {ok_dot};
+    opacity: 1.0;
+}}
+
+.privacy-status-dot.warn {{
+    background-color: {warn_dot};
+    opacity: 1.0;
+}}
+
+.privacy-status-dot.off {{
+    background-color: {muted};
+    opacity: 0.45;
+}}
+
+.privacy-status-text {{
+    font-size: 11.5px;
+    font-weight: 500;
+    color: {muted};
+}}
+
+.privacy-status-text.ok {{
+    color: {ok_fg};
+}}
+
+.privacy-status-text.warn {{
+    color: {warn_fg};
+}}
+
+.privacy-footer-caption {{
+    font-size: 11px;
+    color: {muted};
+    margin: 0 12px 8px 12px;
+}}
+
+.privacy-overview-footer {{
+    margin: 4px 2px 0 2px;
+}}
+
+.privacy-overview-caption {{
+    font-size: 11px;
+    color: {muted};
+    margin-left: 10px;
+}}
+
+.privacy-rule-mono {{
+    font-family: monospace;
+    font-size: 11px;
+    color: {fg};
+}}
+
+.privacy-error-box {{
+    background-color: {danger_bg};
+    border: 1px solid {danger_border};
+    border-radius: 7px;
+    padding: 7px 10px;
+    color: {danger_fg};
+    font-size: 11.5px;
+}}
+
+.privacy-pw-bar > trough {{
+    min-height: 5px;
+    border-radius: 999px;
+}}
+
+.privacy-pw-bar.weak > trough > progress {{
+    background-color: #D93025;
+}}
+
+.privacy-pw-bar.fair > trough > progress {{
+    background-color: {warn_dot};
+}}
+
+.privacy-pw-bar.good > trough > progress {{
+    background-color: {accent};
+}}
+
+.privacy-pw-bar.strong > trough > progress {{
+    background-color: {ok_dot};
+}}
+
+.privacy-dialog-header {{
+    padding-bottom: 4px;
+}}
+
+.privacy-dialog-title {{
+    font-size: 14px;
+    font-weight: 700;
+    color: {fg};
+}}
+
+.privacy-dialog-sub {{
+    font-size: 11.5px;
+    color: {muted};
+}}
+
+button.privacy-dialog-close {{
+    background-image: none;
+    background-color: {row_hover};
+    color: {muted};
+    border: none;
+    box-shadow: none;
+    border-radius: 999px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    transition: background-color 110ms ease-out, color 110ms ease-out;
+}}
+
+button.privacy-dialog-close:hover {{
+    background-color: {btn_active};
+    color: {fg};
+}}
+
+button.privacy-dialog-close:focus-visible {{
+    outline: none;
+    box-shadow: 0 0 0 2px alpha({accent}, 0.55);
+}}
+
+.privacy-form-label {{
+    font-size: 12.5px;
+    font-weight: 500;
+    color: {fg};
+    min-width: 116px;
+}}
+
+.privacy-active-dot {{
+    background-color: {ok_dot};
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
 }}
 "#
     );
@@ -1241,6 +1776,39 @@ window.neon-settings-window.ui-android button.settings-about-footer-btn.active {
 
 window.neon-settings-window.ui-android button.settings-about-footer-btn.active label {{
     color: {on_pri_c};
+}}
+
+window.neon-settings-window.ui-android button.settings-profile-card {{
+    border-radius: 16px;
+    padding: 8px 10px;
+}}
+
+window.neon-settings-window.ui-android button.settings-profile-card:hover {{
+    background-color: alpha({on_surf}, 0.08);
+}}
+
+window.neon-settings-window.ui-android button.settings-profile-card.active {{
+    background-color: {pri_c};
+}}
+
+window.neon-settings-window.ui-android button.settings-profile-card.active .settings-profile-name,
+window.neon-settings-window.ui-android button.settings-profile-card.active .settings-profile-sub {{
+    color: {on_pri_c};
+}}
+
+window.neon-settings-window.ui-android button.settings-primary-btn {{
+    border-radius: 999px;
+    background-color: {pri};
+    color: {on_pri};
+    border: none;
+    padding: 5px 16px;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android entry.settings-text-entry {{
+    border-radius: 10px;
+    background-color: {surf_chh};
+    border-color: {outline_v};
 }}
 
 window.neon-settings-window.ui-android .settings-content-header {{
@@ -1540,6 +2108,42 @@ window.neon-settings-window.ui-android button.wp-thumb-btn.active {{
     border-color: {pri};
 }}
 
+window.neon-settings-window.ui-android button.bt-tile-btn {{
+    background-color: {surf_chh};
+    color: {on_surf};
+    border: 1px solid {outline_v};
+    border-radius: 999px;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android button.bt-tile-btn:hover {{
+    background-color: {pri_c};
+    color: {on_pri_c};
+    border-color: transparent;
+}}
+
+window.neon-settings-window.ui-android .cc-item-badge {{
+    border-radius: 999px;
+}}
+
+window.neon-settings-window.ui-android button.cc-toggle-circle {{
+    background-image: none;
+    min-width: 26px;
+    min-height: 26px;
+}}
+
+window.neon-settings-window.ui-android button.cc-toggle-circle.cc-remove {{
+    background-image: none;
+    background-color: {err_c};
+    color: {on_err_c};
+}}
+
+window.neon-settings-window.ui-android button.cc-toggle-circle.cc-add {{
+    background-image: none;
+    background-color: {pri_c};
+    color: {on_pri_c};
+}}
+
 window.neon-settings-window.ui-android .settings-status-bar {{
     background-color: {surf_c};
     border-top: 1px solid {outline_v};
@@ -1553,6 +2157,44 @@ window.neon-settings-window.ui-android button.search-hit-btn {{
 
 window.neon-settings-window.ui-android button.search-hit-btn:hover {{
     background-color: alpha({on_surf}, 0.08);
+}}
+
+window.neon-settings-window.ui-android button.settings-action-btn:disabled,
+window.neon-settings-window.ui-android button.settings-secondary-btn:disabled,
+window.neon-settings-window.ui-android button.settings-destructive-btn:disabled,
+window.neon-settings-window.ui-android button.settings-primary-btn:disabled {{
+    background-color: {surf_chh};
+    border-color: {outline_v};
+    color: {on_surf_v};
+    opacity: 0.72;
+    box-shadow: none;
+}}
+
+window.neon-settings-window.ui-android button.privacy-nav-row {{
+    border-radius: 16px;
+    padding: 9px 14px;
+}}
+
+window.neon-settings-window.ui-android button.privacy-nav-row:hover {{
+    background-color: alpha({on_surf}, 0.07);
+}}
+
+window.neon-settings-window.ui-android .privacy-nav-icon,
+window.neon-settings-window.ui-android .privacy-app-fallback,
+window.neon-settings-window.ui-android .privacy-footer-caption,
+window.neon-settings-window.ui-android .privacy-overview-caption,
+window.neon-settings-window.ui-android .privacy-row-meta {{
+    color: {on_surf_v};
+}}
+
+window.neon-settings-window.ui-android .privacy-form-label,
+window.neon-settings-window.ui-android .privacy-dialog-title {{
+    color: {on_surf};
+}}
+
+window.neon-settings-window.ui-android button.privacy-dialog-close {{
+    background-color: {surf_chh};
+    color: {on_surf_v};
 }}
 
 popover > contents,

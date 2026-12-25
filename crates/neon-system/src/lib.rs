@@ -21,6 +21,7 @@ pub mod notifications;
 pub mod polkit;
 pub mod portals;
 pub mod previewer;
+pub mod security;
 pub mod storage;
 pub mod telemetry;
 pub mod tray;

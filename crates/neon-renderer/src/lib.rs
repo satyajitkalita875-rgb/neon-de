@@ -515,52 +515,49 @@ impl NeonRenderer {
                         return (0.0, 0.0, 1.0, 1.0, false);
                     }
                     let t = (elapsed / DUR).clamp(0.0, 1.0);
-                    let p = 1.0 - (1.0 - t).powi(4);
-                    let offset_x = -248.0 * (1.0 - p);
-                    let at = (elapsed / 0.11).clamp(0.0, 1.0);
-                    let alpha = 1.0 - (1.0 - at).powi(3);
-                    (offset_x, 0.0, 1.0, alpha, true)
+                    let alpha = 1.0 - (1.0 - t).powi(3);
+                    (0.0, 0.0, 1.0, alpha, true)
                 }
                 OverlayAnim::Closing { started } => {
                     let elapsed = started.elapsed().as_secs_f32() * speed;
-                    const DUR: f32 = 0.175;
+                    const DUR: f32 = 0.18;
                     if elapsed >= DUR {
-                        return (-248.0, 0.0, 1.0, 0.0, false);
+                        return (0.0, 0.0, 1.0, 0.0, false);
                     }
                     let t = (elapsed / DUR).clamp(0.0, 1.0);
                     let p = t * t * (3.0 - 2.0 * t);
-                    let offset_x = -248.0 * p;
                     let alpha = (1.0 - p).clamp(0.0, 1.0);
-                    (offset_x, 0.0, 1.0, alpha, true)
+                    (0.0, 0.0, 1.0, alpha, true)
                 }
                 OverlayAnim::PendingOpen { .. } => unreachable!(),
             },
             "neon-screencast-picker" | "neon-screenshot-bar" | "neon-overview" => match anim {
                 OverlayAnim::Opening { started } => {
                     let elapsed = started.elapsed().as_secs_f32() * speed;
-                    const DUR: f32 = 0.34;
+                    const DUR: f32 = 0.36;
                     if elapsed >= DUR {
                         return (0.0, 0.0, 1.0, 1.0, false);
                     }
                     let t = (elapsed / DUR).clamp(0.0, 1.0);
-                    let spring = eval_m3_spring(t, 0.74, 19.5);
-                    let scale = (0.90 + 0.10 * spring).clamp(0.88, 1.022);
+                    // Matches Quick Settings / Notification Center M3 Expressive Default Spatial spring.
+                    let spring = eval_m3_spring(t, 0.72, 19.5);
+                    let scale = (0.90 + 0.10 * spring).clamp(0.88, 1.024);
                     let offset_y = 20.0 * (1.0 - spring);
-                    let at = (elapsed / 0.13).clamp(0.0, 1.0);
+                    let at = (elapsed / 0.135).clamp(0.0, 1.0);
                     let alpha = 1.0 - (1.0 - at).powi(3);
                     (0.0, offset_y, scale, alpha, true)
                 }
                 OverlayAnim::Closing { started } => {
                     let elapsed = started.elapsed().as_secs_f32() * speed;
-                    const DUR: f32 = 0.21;
+                    const DUR: f32 = 0.22;
                     if elapsed >= DUR {
-                        return (0.0, 16.0, 0.91, 0.0, false);
+                        return (0.0, 18.0, 0.91, 0.0, false);
                     }
                     let t = (elapsed / DUR).clamp(0.0, 1.0);
                     let p = 1.0 - (1.0 - t).powi(3);
-                    let at = ((t - 0.15) / 0.85).clamp(0.0, 1.0);
+                    let at = ((t - 0.16) / 0.84).clamp(0.0, 1.0);
                     let alpha = (1.0 - at * at * (3.0 - 2.0 * at)).clamp(0.0, 1.0);
-                    (0.0, 16.0 * p, 1.0 - 0.09 * p, alpha, true)
+                    (0.0, 18.0 * p, 1.0 - 0.09 * p, alpha, true)
                 }
                 OverlayAnim::PendingOpen { .. } => unreachable!(),
             },
@@ -915,10 +912,10 @@ impl NeonRenderer {
                             blur_ov.push((layer.clone(), geo, 16.0_f32, 0i32));
                         }
                         "neon-screencast-picker" => {
-                            blur_ov.push((layer.clone(), geo, 22.0_f32, 0i32));
+                            blur_ov.push((layer.clone(), geo, 24.0_f32, 0i32));
                         }
                         "neon-screenshot-bar" => {
-                            blur_ov.push((layer.clone(), geo, 26.0_f32, 18i32));
+                            blur_ov.push((layer.clone(), geo, 24.0_f32, 0i32));
                         }
                         "neon-power-menu" => {
                             blur_ov.push((layer.clone(), geo, 0.0_f32, 0i32));
@@ -1525,8 +1522,95 @@ impl NeonRenderer {
 
         let mut scene_below_overlay: Vec<NeonRenderElement> =
             Vec::with_capacity(elements.len() + top_layers.len() * 3 + 4);
+        let mut ws_panel_mapped = false;
+        let mut ws_panel_blur = None;
         for (layer, geo) in &top_layers {
             let ns = layer.namespace();
+            if ns == "neon-workspaces-panel" {
+                let base_phys: Rectangle<i32, Physical> = geo.to_physical_precise_round(scale_f);
+                let probe_has_buffer = geo.size.w > 0
+                    && geo.size.h > 0
+                    && !AsRenderElements::<GlesRenderer>::render_elements::<
+                        WaylandSurfaceRenderElement<GlesRenderer>,
+                    >(layer, renderer, base_phys.loc, scale, 1.0)
+                    .is_empty();
+                if !probe_has_buffer {
+                    continue;
+                }
+                ws_panel_mapped = true;
+                let first_commit = self.mapped_blur_overlays.insert(ns.to_string());
+                if first_commit
+                    || matches!(
+                        self.overlay_anims.get(ns),
+                        Some(OverlayAnim::PendingOpen { .. })
+                    )
+                {
+                    self.overlay_anims.insert(
+                        ns.to_string(),
+                        OverlayAnim::Opening {
+                            started: Instant::now(),
+                        },
+                    );
+                }
+                let (_, _, _, alpha, is_animating) = Self::eval_overlay_anim(
+                    ns,
+                    self.overlay_anims.get(ns).copied(),
+                    self.overlay_motion_enabled,
+                    self.overlay_speed_scale,
+                );
+                if alpha <= 0.005 {
+                    continue;
+                }
+                let layer_elements = AsRenderElements::<GlesRenderer>::render_elements::<
+                    WaylandSurfaceRenderElement<GlesRenderer>,
+                >(layer, renderer, base_phys.loc, scale, alpha);
+                scene_below_overlay.extend(layer_elements.into_iter().map(NeonRenderElement::from));
+
+                if active_blur_strength > 0.01
+                    && should_blur_layer_surface(ns, blur.android_opaque_chrome)
+                    && let Some(shaders) = self.shaders.clone()
+                {
+                    let blur_res = self
+                        .blur_targets
+                        .render_blurred_scene(
+                            renderer,
+                            output,
+                            &shaders,
+                            &elements,
+                            false,
+                            active_blur_strength,
+                            OVERLAY_BLUR_CACHE_TTL,
+                        )
+                        .map(|(tex, out_phys, commit, blend_alpha)| {
+                            (tex, out_phys, commit, shaders.rounded_window, blend_alpha)
+                        });
+                    if let Some((ref blur_tex, out_phys, commit, _, blend_alpha)) = blur_res {
+                        if is_animating || commit != self.last_blur_tex_commit {
+                            self.last_blur_tex_commit = commit;
+                            self.blur_anim_commit.increment();
+                        }
+                        let elem_id = self
+                            .blur_element_ids
+                            .entry(ns.to_string())
+                            .or_insert_with(Id::new)
+                            .clone();
+                        if let Some(blur_elem) = BlurredBackdropElement::new(
+                            elem_id,
+                            self.blur_anim_commit,
+                            blur_tex.clone(),
+                            out_phys,
+                            base_phys,
+                            0.0,
+                            None,
+                            alpha * blend_alpha,
+                        ) {
+                            scene_below_overlay.push(NeonRenderElement::from(blur_elem));
+                        }
+                    }
+                    ws_panel_blur = blur_res;
+                }
+                continue;
+            }
             if ns == "neon-dock"
                 && let Some(slide) = ws_slide
             {
@@ -1706,8 +1790,8 @@ impl NeonRenderer {
                 .iter()
                 .any(|(l, _)| l.namespace() == "neon-dynamic-island");
 
-        // Fast path when no `Layer::Overlay` surfaces are mapped (0 extra allocations / GPU passes).
-        if blur_overlays.is_empty() {
+        // Fast path when no `Layer::Overlay` surfaces (and not Mission Control) are mapped.
+        if blur_overlays.is_empty() && !ws_panel_mapped {
             if !has_island_glass {
                 self.blur_targets.invalidate();
             }
@@ -1757,21 +1841,29 @@ impl NeonRenderer {
             } else {
                 CHROME_BLUR_CACHE_TTL
             };
-            self.blur_targets
-                .render_blurred_scene(
-                    renderer,
-                    output,
-                    &shaders,
-                    &elements,
-                    heavy,
-                    strength,
-                    ttl,
-                )
-                .map(|(tex, out_phys, commit, blend_alpha)| {
-                    (tex, out_phys, commit, shaders.rounded_window, blend_alpha)
-                })
+            if !heavy && (strength - active_blur_strength).abs() < 0.001 && ws_panel_blur.is_some()
+            {
+                ws_panel_blur
+            } else {
+                self.blur_targets
+                    .render_blurred_scene(
+                        renderer,
+                        output,
+                        &shaders,
+                        &elements,
+                        heavy,
+                        strength,
+                        ttl,
+                    )
+                    .map(|(tex, out_phys, commit, blend_alpha)| {
+                        (tex, out_phys, commit, shaders.rounded_window, blend_alpha)
+                    })
+            }
         } else {
-            if (!has_blurred_overlay || active_blur_strength <= 0.01) && !has_island_glass {
+            if (!has_blurred_overlay || active_blur_strength <= 0.01)
+                && !has_island_glass
+                && !ws_panel_mapped
+            {
                 self.blur_targets.invalidate();
             }
             None
@@ -1850,6 +1942,9 @@ impl NeonRenderer {
             .unwrap_or(1080);
 
         let mut seen_blur_ns: HashSet<String> = HashSet::new();
+        if ws_panel_mapped {
+            seen_blur_ns.insert("neon-workspaces-panel".to_string());
+        }
         for (layer, geo, corner_radius_logical, blur_inset_logical) in &blur_overlays {
             let ns = layer.namespace();
             seen_blur_ns.insert(ns.to_string());
@@ -2557,5 +2652,41 @@ mod tests {
                 "Android mode must preserve backdrop blur for {modal}"
             );
         }
+    }
+
+    #[test]
+    fn workspaces_panel_anim_crossfades_without_sidebar_slide() {
+        let (dx_open, dy_open, sc_open, a_open, active_open) = NeonRenderer::eval_overlay_anim(
+            "neon-workspaces-panel",
+            Some(OverlayAnim::Opening {
+                started: Instant::now(),
+            }),
+            true,
+            1.0,
+        );
+        assert_eq!((dx_open, dy_open, sc_open), (0.0, 0.0, 1.0));
+        assert!(a_open < 0.25 && active_open);
+
+        let (dx_close, dy_close, sc_close, a_close, active_close) = NeonRenderer::eval_overlay_anim(
+            "neon-workspaces-panel",
+            Some(OverlayAnim::Closing {
+                started: Instant::now(),
+            }),
+            true,
+            1.0,
+        );
+        assert_eq!((dx_close, dy_close, sc_close), (0.0, 0.0, 1.0));
+        assert!(a_close > 0.75 && active_close);
+
+        let (_, _, _, a_done, active_done) = NeonRenderer::eval_overlay_anim(
+            "neon-workspaces-panel",
+            Some(OverlayAnim::Opening {
+                started: Instant::now() - Duration::from_secs(1),
+            }),
+            true,
+            1.0,
+        );
+        assert_eq!(a_done, 1.0);
+        assert!(!active_done);
     }
 }

@@ -13,7 +13,7 @@ pub struct CategoryDef {
     pub keywords: &'static str,
 }
 
-/// Main scrollable sidebar categories (14 working sections; `about` is pinned at the bottom).
+/// Main scrollable sidebar categories (15 working sections; `profile` & `about` are pinned).
 pub const SIDEBAR_CATEGORIES: &[CategoryDef] = &[
     // Group 0: Connectivity
     CategoryDef {
@@ -61,6 +61,15 @@ pub const SIDEBAR_CATEGORIES: &[CategoryDef] = &[
         badge_class: "nav-badge-sky",
         group: 1,
         keywords: "dock taskbar panel mode combined bottom dynamic island position icon size height magnification scale zoom animation auto hide smart hide opacity",
+    },
+    CategoryDef {
+        id: "control_center",
+        title: "Control Center",
+        description: "Choose which modules, sliders, and quick-toggle tiles appear in Quick Settings.",
+        icon: "preferences-system-symbolic",
+        badge_class: "nav-badge-slate",
+        group: 1,
+        keywords: "control center quick settings qs tile tiles customize add remove airplane hotspot focus dnd dark mode record displays low power mic tiling layout media brightness volume battery notifications",
     },
     CategoryDef {
         id: "effects",
@@ -111,13 +120,22 @@ pub const SIDEBAR_CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "storage",
         title: "Storage & Printers",
-        description: "Mounted disks, removable drive ejection, and CUPS printers.",
+        description: "Mounted disks, removable drive ejection, printers, and printing preferences.",
         icon: "drive-harddisk-symbolic",
         badge_class: "nav-badge-gray",
         group: 2,
-        keywords: "storage disk drive partition mount usb eject printer cups",
+        keywords: "storage disk drive partition mount usb eject printer printers printing preferences photo paper glossy matte luster borderless quality color grayscale duplex test page queue cups",
     },
     // Group 3: Apps & System
+    CategoryDef {
+        id: "privacy",
+        title: "Privacy & Security",
+        description: "App permissions, camera, microphone, screen recording, firewall, auto-lock, and account password.",
+        icon: "security-high-symbolic",
+        badge_class: "nav-badge-blue",
+        group: 3,
+        keywords: "privacy security permissions firewall ufw camera webcam microphone screen recording obs files folders flatpak portal location notifications auto lock password change luks encryption filevault apparmor secure boot keyring clipboard recent files",
+    },
     CategoryDef {
         id: "applications",
         title: "Applications",
@@ -147,6 +165,17 @@ pub const SIDEBAR_CATEGORIES: &[CategoryDef] = &[
     },
 ];
 
+/// Pinned top Apple-Account / iCloud-style User Profile category.
+pub const PROFILE_CATEGORY: CategoryDef = CategoryDef {
+    id: "profile",
+    title: "NEON Profile",
+    description: "Create your profile, pick your photo, and sync your avatar to the lock screen.",
+    icon: "avatar-default-symbolic",
+    badge_class: "nav-badge-blue",
+    group: 0,
+    keywords: "profile account user icloud apple id avatar photo picture face lock screen sddm name",
+};
+
 /// Pinned bottom category in the sidebar ("About NEON DE").
 pub const ABOUT_CATEGORY: CategoryDef = CategoryDef {
     id: "about",
@@ -158,17 +187,21 @@ pub const ABOUT_CATEGORY: CategoryDef = CategoryDef {
     keywords: "about neon de system hardware cpu gpu memory diagnostics backup export import reset",
 };
 
-/// Finds any category (including pinned `about` and graceful aliases for removed/merged legacy ids).
+/// Finds any category (including pinned `profile` / `about` and graceful aliases for legacy ids).
 pub fn find_category(id: &str) -> Option<&'static CategoryDef> {
     let normalized = match id {
-        "system" | "updates" | "users" => "about",
+        "system" | "updates" => "about",
+        "account" | "icloud" | "users" => "profile",
         "startup" => "applications",
         "accessibility" | "input" | "mouse" | "keyboard" | "touchpad" | "notifications" => {
             "appearance"
         }
-        "privacy" => "power",
+        "privacy" | "security" | "privacy_security" | "firewall" | "password" => "privacy",
         other => other,
     };
+    if normalized == PROFILE_CATEGORY.id {
+        return Some(&PROFILE_CATEGORY);
+    }
     if normalized == ABOUT_CATEGORY.id {
         return Some(&ABOUT_CATEGORY);
     }
@@ -236,13 +269,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_15_categories_exist_with_unique_ids() {
+    fn all_17_categories_exist_with_unique_ids() {
         let mut ids = std::collections::HashSet::new();
         for c in SIDEBAR_CATEGORIES {
             assert!(ids.insert(c.id), "Duplicate category id: {}", c.id);
         }
         assert!(ids.insert(ABOUT_CATEGORY.id));
-        assert_eq!(ids.len(), 15);
+        assert_eq!(ids.len(), 17);
+        assert_eq!(find_category("security").map(|c| c.id), Some("privacy"));
+        assert_eq!(find_category("firewall").map(|c| c.id), Some("privacy"));
+        assert_eq!(find_category("password").map(|c| c.id), Some("privacy"));
     }
 
     #[test]

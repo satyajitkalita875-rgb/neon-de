@@ -110,6 +110,72 @@ enum ActiveConnDropdown {
     AudioOutput,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QsTileId {
+    Airplane,
+    Hotspot,
+    Focus,
+    DarkMode,
+    Record,
+    Displays,
+    LowPower,
+    Tiling,
+    TilingLayout,
+    MicMute,
+    Settings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ToggleRowPlan {
+    focus: bool,
+    tiles: Vec<QsTileId>,
+}
+
+fn plan_toggle_rows(cfg: &neon_config::ControlCenterConfig) -> Vec<ToggleRowPlan> {
+    let mut rows: Vec<ToggleRowPlan> = Vec::new();
+    let mut circles: Vec<QsTileId> = Vec::new();
+
+    if cfg.tile_airplane {
+        circles.push(QsTileId::Airplane);
+    }
+    if cfg.tile_hotspot {
+        circles.push(QsTileId::Hotspot);
+    }
+    for (enabled, id) in [
+        (cfg.tile_dark_mode, QsTileId::DarkMode),
+        (cfg.tile_record, QsTileId::Record),
+        (cfg.tile_displays, QsTileId::Displays),
+        (cfg.tile_low_power, QsTileId::LowPower),
+        (cfg.tile_tiling, QsTileId::Tiling),
+        (cfg.tile_tiling_layout, QsTileId::TilingLayout),
+        (cfg.tile_mic_mute, QsTileId::MicMute),
+        (cfg.tile_settings, QsTileId::Settings),
+    ] {
+        if enabled {
+            circles.push(id);
+        }
+    }
+
+    if cfg.tile_focus {
+        let mut focus_left = Vec::new();
+        while focus_left.len() < 2 && !circles.is_empty() {
+            focus_left.push(circles.remove(0));
+        }
+        rows.push(ToggleRowPlan {
+            focus: true,
+            tiles: focus_left,
+        });
+    }
+
+    for chunk in circles.chunks(4) {
+        rows.push(ToggleRowPlan {
+            focus: false,
+            tiles: chunk.to_vec(),
+        });
+    }
+    rows
+}
+
 fn popup_origin_class(origin: ActiveConnDropdown) -> &'static str {
     match origin {
         ActiveConnDropdown::Bluetooth => "from-bt",
@@ -400,6 +466,36 @@ pub struct QuickSettingsPanel {
     android_pm_saver_btn: Button,
     android_pm_balanced_btn: Button,
     android_pm_perf_btn: Button,
+    // Control Center customization widget refs & live state
+    control_center_cfg: Rc<RefCell<neon_config::ControlCenterConfig>>,
+    last_cc_cfg: Rc<RefCell<Option<neon_config::ControlCenterConfig>>>,
+    has_backlight: Rc<Cell<bool>>,
+    has_battery: Rc<Cell<bool>>,
+    conn_section: GtkBox,
+    hero_row: GtkBox,
+    media_card: GtkBox,
+    sliders_pair: GtkBox,
+    toggles_grid_box: GtkBox,
+    airplane_cell: GtkBox,
+    hotspot_cell: GtkBox,
+    dark_mode_cell: GtkBox,
+    shot_cell: GtkBox,
+    displays_cell: GtkBox,
+    low_power_cell: GtkBox,
+    tiling_cell: GtkBox,
+    tiling_layout_cell: GtkBox,
+    mic_toggle_cell: GtkBox,
+    settings_cell: GtkBox,
+    android_grid: GtkBox,
+    android_conn_section: GtkBox,
+    android_row2: GtkBox,
+    android_row3: GtkBox,
+    android_shot_tile_btn: Button,
+    android_out_box: GtkBox,
+    android_audio_divider: Separator,
+    android_in_box: GtkBox,
+    android_pm_track: GtkBox,
+    android_footer_settings_btn: Button,
     anchor_bottom: Rc<Cell<bool>>,
     bottom_margin: Rc<Cell<i32>>,
     sys_tx: SystemActionSender,
@@ -2452,6 +2548,35 @@ impl QuickSettingsPanel {
             android_pm_saver_btn,
             android_pm_balanced_btn,
             android_pm_perf_btn,
+            control_center_cfg: Rc::new(RefCell::new(neon_config::ControlCenterConfig::default())),
+            last_cc_cfg: Rc::new(RefCell::new(None)),
+            has_backlight: Rc::new(Cell::new(initial_brightness.is_some())),
+            has_battery: Rc::new(Cell::new(false)),
+            conn_section,
+            hero_row,
+            media_card,
+            sliders_pair,
+            toggles_grid_box,
+            airplane_cell,
+            hotspot_cell,
+            dark_mode_cell,
+            shot_cell,
+            displays_cell,
+            low_power_cell,
+            tiling_cell,
+            tiling_layout_cell,
+            mic_toggle_cell,
+            settings_cell,
+            android_grid,
+            android_conn_section,
+            android_row2,
+            android_row3,
+            android_shot_tile_btn: android_shot_tile_btn.clone(),
+            android_out_box,
+            android_audio_divider,
+            android_in_box,
+            android_pm_track,
+            android_footer_settings_btn: android_footer_settings_btn.clone(),
             anchor_bottom: Rc::new(Cell::new(false)),
             bottom_margin: Rc::new(Cell::new(82)),
             sys_tx,
@@ -2840,10 +2965,10 @@ impl QuickSettingsPanel {
         if !was_visible {
             self.main_page.set_visible(false);
         }
-        let page_h = if nat >= 320 {
+        let page_h = if nat >= 120 {
             nat
         } else {
-            self.swipe_page_h.get().max(460)
+            self.swipe_page_h.get().max(260)
         };
         let w_changed = self.swipe_page_w.replace(page_w) != page_w;
         let h_changed = self.swipe_page_h.replace(page_h) != page_h;
@@ -4468,22 +4593,209 @@ impl QuickSettingsPanel {
     }
 
     fn refresh_brightness(&self) {
+        let allow_slider = self.control_center_cfg.borrow().show_brightness_slider;
         if let Some(pct) = read_backlight_percent() {
-            self.brightness_pill.widget().set_visible(true);
-            self.android_brightness_card.set_visible(true);
-            self.android_scroller
-                .set_min_content_height(ANDROID_QS_MIN_HEIGHT_WITH_BRIGHTNESS);
+            self.has_backlight.set(true);
+            self.brightness_pill.widget().set_visible(allow_slider);
+            self.android_brightness_card.set_visible(allow_slider);
+            self.android_scroller.set_min_content_height(if allow_slider {
+                ANDROID_QS_MIN_HEIGHT_WITH_BRIGHTNESS
+            } else {
+                ANDROID_QS_MIN_HEIGHT_NO_BRIGHTNESS
+            });
             self.syncing.set(true);
             self.brightness_pill.set_value(f64::from(pct));
             self.android_brightness_scale.set_value(f64::from(pct));
             self.android_brightness_pct.set_text(&format!("{pct}%"));
             self.syncing.set(false);
         } else {
+            self.has_backlight.set(false);
             self.brightness_pill.widget().set_visible(false);
             self.android_brightness_card.set_visible(false);
             self.android_scroller
                 .set_min_content_height(ANDROID_QS_MIN_HEIGHT_NO_BRIGHTNESS);
         }
+        self.sync_hero_row_visibility();
+    }
+
+    fn sync_hero_row_visibility(&self) {
+        let cfg = self.control_center_cfg.borrow();
+        let show_br = cfg.show_brightness_slider && self.has_backlight.get();
+        let any_slider = show_br || cfg.show_volume_slider || cfg.show_mic_slider;
+        self.brightness_pill.widget().set_visible(show_br);
+        self.volume_pill.widget().set_visible(cfg.show_volume_slider);
+        self.mic_pill.widget().set_visible(cfg.show_mic_slider);
+        self.sliders_pair.set_visible(any_slider);
+        self.media_card.set_visible(cfg.show_media);
+        self.hero_row.set_visible(cfg.show_media || any_slider);
+        self.hero_row.set_homogeneous(cfg.show_media && any_slider);
+    }
+
+    /// Applies user Control Center customization live without restarting `neon-shell` or compositor.
+    pub fn apply_control_center_config(&self, cfg: &neon_config::ControlCenterConfig) {
+        if self.last_cc_cfg.borrow().as_ref() == Some(cfg) {
+            return;
+        }
+        *self.control_center_cfg.borrow_mut() = cfg.clone();
+        *self.last_cc_cfg.borrow_mut() = Some(cfg.clone());
+
+        // Header & Notifications switcher tab
+        let show_bat = self.has_battery.get() && cfg.show_battery;
+        self.header_battery_box.set_visible(show_bat);
+        self.android_battery_pill.set_visible(show_bat);
+        self.panel_switch_bar
+            .widget()
+            .set_visible(cfg.show_notifications_tab);
+        if !cfg.show_notifications_tab && self.showing_notifications.get() {
+            self.set_macos_tab(false, false);
+        }
+
+        // Connectivity pills
+        self.conn_section.set_visible(cfg.show_connectivity);
+        if !cfg.show_connectivity
+            && matches!(
+                self.active_conn_dd.get(),
+                ActiveConnDropdown::Wifi | ActiveConnDropdown::Bluetooth
+            )
+        {
+            self.close_conn_dropdown(false);
+        }
+
+        // Hero row (Media + Brightness / Volume / Mic sliders)
+        self.sync_hero_row_visibility();
+        if !cfg.show_media
+            && !cfg.show_volume_slider
+            && !cfg.show_mic_slider
+            && self.active_conn_dd.get() == ActiveConnDropdown::AudioOutput
+        {
+            self.close_conn_dropdown(false);
+        }
+
+        // macOS quick toggle grid: dynamically re-pack visible tiles into 4-slot rows
+        let all_tiles: [gtk4::Widget; 11] = [
+            self.airplane_cell.clone().upcast(),
+            self.hotspot_cell.clone().upcast(),
+            self.dnd_btn.clone().upcast(),
+            self.dark_mode_cell.clone().upcast(),
+            self.shot_cell.clone().upcast(),
+            self.displays_cell.clone().upcast(),
+            self.low_power_cell.clone().upcast(),
+            self.tiling_cell.clone().upcast(),
+            self.tiling_layout_cell.clone().upcast(),
+            self.mic_toggle_cell.clone().upcast(),
+            self.settings_cell.clone().upcast(),
+        ];
+        for widget in &all_tiles {
+            if let Some(parent) = widget.parent().and_downcast::<GtkBox>() {
+                parent.remove(widget);
+            }
+        }
+        while let Some(row) = self.toggles_grid_box.first_child() {
+            if let Some(row_box) = row.downcast_ref::<GtkBox>() {
+                while let Some(child) = row_box.first_child() {
+                    row_box.remove(&child);
+                }
+            }
+            self.toggles_grid_box.remove(&row);
+        }
+
+        let plan = plan_toggle_rows(cfg);
+        let tile_widget = |id: QsTileId| -> gtk4::Widget {
+            match id {
+                QsTileId::Airplane => self.airplane_cell.clone().upcast(),
+                QsTileId::Hotspot => self.hotspot_cell.clone().upcast(),
+                QsTileId::Focus => self.dnd_btn.clone().upcast(),
+                QsTileId::DarkMode => self.dark_mode_cell.clone().upcast(),
+                QsTileId::Record => self.shot_cell.clone().upcast(),
+                QsTileId::Displays => self.displays_cell.clone().upcast(),
+                QsTileId::LowPower => self.low_power_cell.clone().upcast(),
+                QsTileId::Tiling => self.tiling_cell.clone().upcast(),
+                QsTileId::TilingLayout => self.tiling_layout_cell.clone().upcast(),
+                QsTileId::MicMute => self.mic_toggle_cell.clone().upcast(),
+                QsTileId::Settings => self.settings_cell.clone().upcast(),
+            }
+        };
+
+        for row_plan in &plan {
+            let row_box = GtkBox::new(Orientation::Horizontal, 8);
+            row_box.set_homogeneous(true);
+            row_box.set_hexpand(true);
+            if row_plan.focus {
+                if row_plan.tiles.is_empty() {
+                    row_box.append(&self.dnd_btn);
+                } else {
+                    let left_pair = GtkBox::new(Orientation::Horizontal, 8);
+                    left_pair.set_homogeneous(true);
+                    left_pair.set_hexpand(true);
+                    for id in &row_plan.tiles {
+                        left_pair.append(&tile_widget(*id));
+                    }
+                    for _ in row_plan.tiles.len()..2 {
+                        let spacer = GtkBox::new(Orientation::Horizontal, 0);
+                        spacer.set_hexpand(true);
+                        left_pair.append(&spacer);
+                    }
+                    row_box.append(&left_pair);
+                    row_box.append(&self.dnd_btn);
+                }
+            } else {
+                for id in &row_plan.tiles {
+                    row_box.append(&tile_widget(*id));
+                }
+                for _ in row_plan.tiles.len()..4 {
+                    let spacer = GtkBox::new(Orientation::Horizontal, 0);
+                    spacer.set_hexpand(true);
+                    row_box.append(&spacer);
+                }
+            }
+            self.toggles_grid_box.append(&row_box);
+        }
+        self.toggles_grid_box.set_visible(!plan.is_empty());
+
+        // Power modes bar
+        self.pm_pill_bar.widget().set_visible(cfg.show_power_mode);
+
+        // Android 16 QS shade parity
+        let show_br = cfg.show_brightness_slider && self.has_backlight.get();
+        self.android_brightness_card.set_visible(show_br);
+        let android_tall = show_br && cfg.show_connectivity && (cfg.show_volume_slider || cfg.show_mic_slider);
+        self.android_scroller.set_min_content_height(if android_tall {
+            ANDROID_QS_MIN_HEIGHT_WITH_BRIGHTNESS
+        } else {
+            240
+        });
+        self.android_conn_section.set_visible(cfg.show_connectivity);
+        self.android_dark_tile_btn.set_visible(cfg.tile_dark_mode);
+        self.android_tiling_tile_btn.set_visible(cfg.tile_tiling);
+        self.android_row2
+            .set_visible(cfg.tile_dark_mode || cfg.tile_tiling);
+        self.android_row2
+            .set_homogeneous(cfg.tile_dark_mode && cfg.tile_tiling);
+        self.android_layout_tile_btn
+            .set_visible(cfg.tile_tiling_layout);
+        self.android_shot_tile_btn.set_visible(cfg.tile_record);
+        self.android_row3
+            .set_visible(cfg.tile_tiling_layout || cfg.tile_record);
+        self.android_row3
+            .set_homogeneous(cfg.tile_tiling_layout && cfg.tile_record);
+        self.android_grid.set_visible(
+            cfg.show_connectivity
+                || cfg.tile_dark_mode
+                || cfg.tile_tiling
+                || cfg.tile_tiling_layout
+                || cfg.tile_record,
+        );
+        self.android_out_box.set_visible(cfg.show_volume_slider);
+        self.android_in_box.set_visible(cfg.show_mic_slider);
+        self.android_audio_divider
+            .set_visible(cfg.show_volume_slider && cfg.show_mic_slider);
+        self.android_audio_card
+            .set_visible(cfg.show_volume_slider || cfg.show_mic_slider);
+        self.android_pm_track.set_visible(cfg.show_power_mode);
+        self.android_footer_settings_btn
+            .set_visible(cfg.tile_settings);
+
+        self.sync_swipe_geometry();
     }
 
     pub fn update_appearance(&self, appearance: &AppearanceInfo) {
@@ -4568,6 +4880,8 @@ impl QuickSettingsPanel {
         self.syncing.set(true);
 
         // Header battery (macOS + Android)
+        self.has_battery.set(snap.power.has_battery);
+        let allow_battery = self.control_center_cfg.borrow().show_battery;
         if snap.power.has_battery {
             let pct = snap.power.battery_percentage.round().clamp(0.0, 100.0) as u8;
             let charging = matches!(
@@ -4578,10 +4892,10 @@ impl QuickSettingsPanel {
             let pct_text = format!("{pct}%");
             self.header_battery_icon.set_kind(bat_kind);
             self.header_battery_lbl.set_text(&pct_text);
-            self.header_battery_box.set_visible(true);
+            self.header_battery_box.set_visible(allow_battery);
             self.android_battery_icon.set_kind(bat_kind);
             self.android_battery_lbl.set_text(&pct_text);
-            self.android_battery_pill.set_visible(true);
+            self.android_battery_pill.set_visible(allow_battery);
         } else {
             self.header_battery_box.set_visible(false);
             self.android_battery_pill.set_visible(false);
@@ -6647,5 +6961,54 @@ mod tests {
         assert!(css.contains("button.neon-qs-seg-btn-flat"));
         assert!(css.contains("button.neon-panel-switch-btn-flat"));
         assert!(css.contains(".neon-qs-swipe-clip"));
+    }
+
+    #[test]
+    fn control_center_toggle_row_packing_is_balanced_across_presets() {
+        let essentials = plan_toggle_rows(&neon_config::ControlCenterConfig::default());
+        assert_eq!(essentials.len(), 2);
+        assert!(essentials[0].focus);
+        assert_eq!(
+            essentials[0].tiles,
+            vec![QsTileId::Airplane, QsTileId::Hotspot]
+        );
+        assert!(!essentials[1].focus);
+        assert_eq!(
+            essentials[1].tiles,
+            vec![
+                QsTileId::DarkMode,
+                QsTileId::Record,
+                QsTileId::Displays,
+                QsTileId::Settings
+            ]
+        );
+
+        let minimal = plan_toggle_rows(&neon_config::ControlCenterConfig::minimal());
+        assert_eq!(minimal.len(), 1);
+        assert!(minimal[0].focus);
+        assert_eq!(minimal[0].tiles, vec![QsTileId::DarkMode, QsTileId::Settings]);
+
+        let all = plan_toggle_rows(&neon_config::ControlCenterConfig::all_enabled());
+        assert_eq!(all.len(), 3);
+        assert!(all[0].focus);
+        assert_eq!(all[0].tiles, vec![QsTileId::Airplane, QsTileId::Hotspot]);
+        assert_eq!(all[1].tiles.len(), 4);
+        assert_eq!(all[2].tiles.len(), 4);
+
+        let empty_cfg = neon_config::ControlCenterConfig {
+            tile_airplane: false,
+            tile_hotspot: false,
+            tile_focus: false,
+            tile_dark_mode: false,
+            tile_record: false,
+            tile_displays: false,
+            tile_settings: false,
+            tile_low_power: false,
+            tile_mic_mute: false,
+            tile_tiling: false,
+            tile_tiling_layout: false,
+            ..Default::default()
+        };
+        assert!(plan_toggle_rows(&empty_cfg).is_empty());
     }
 }

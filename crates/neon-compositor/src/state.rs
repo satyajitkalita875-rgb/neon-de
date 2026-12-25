@@ -233,6 +233,9 @@ pub struct NeonState {
     pub closing_windows: HashMap<WindowId, (Duration, bool)>,
     /// Outgoing workspace windows gliding off-screen simultaneously during a Hyprland workspace switch.
     pub outgoing_workspace_windows: Vec<OutgoingWorkspaceWindow>,
+    /// Index of the workspace departing during an active slide transition, so `ExceptWorkspace`
+    /// can stream real slide animations between allowed workspaces while never leaking the excluded one.
+    pub outgoing_workspace_idx: Option<usize>,
     /// Window whose macOS SSD traffic-light button cluster is currently hovered by the pointer.
     pub hovered_titlebar_window: Option<WindowId>,
     /// Specific SSD titlebar button currently hovered (`0` = none, `1` = Close, `2` = Min, `3` = Max).
@@ -283,8 +286,14 @@ pub struct NeonState {
     pub pending_screenshot: Option<(PathBuf, Option<[i32; 4]>)>,
     /// Queued `zwlr_screencopy_frame_v1` frames awaiting GPU frame capture (OBS / portals / grim).
     pub pending_screencopy_frames: Vec<crate::wayland::screencopy::PendingScreencopyFrame>,
-    /// Active PipeWire/DMA-BUF screencast capture target (Display, isolated Window, or Workspace).
+    /// Active PipeWire/DMA-BUF screencast capture target (Display, Window, Workspace, or ExceptWorkspace).
     pub screencast_target: neon_ipc::ScreencastTarget,
+    /// Last non-excluded workspace observed while `ExceptWorkspace` screencasting is active,
+    /// so switching onto (or sliding across) the private workspace holds a safe frame.
+    pub last_allowed_screencast_ws: Option<usize>,
+    /// Last non-excluded workspace that contained at least one visible window, so passing
+    /// through an empty workspace on the way to the private workspace still holds real content.
+    pub last_allowed_nonempty_screencast_ws: Option<usize>,
     /// Queued live preview thumbnail captures for `neon-screencast-picker`.
     pub pending_screencast_previews: Vec<PendingPreviewCapture>,
     /// Signals `neon-shell` to open the GNOME-style interactive screenshot overlay.
@@ -410,6 +419,7 @@ impl NeonState {
             minimizing_windows: HashMap::new(),
             closing_windows: HashMap::new(),
             outgoing_workspace_windows: Vec::new(),
+            outgoing_workspace_idx: None,
             hovered_titlebar_window: None,
             hovered_titlebar_button: 0,
             needs_redraw: true,
@@ -440,6 +450,8 @@ impl NeonState {
             pending_screenshot: None,
             pending_screencopy_frames: Vec::new(),
             screencast_target: neon_ipc::ScreencastTarget::default(),
+            last_allowed_screencast_ws: None,
+            last_allowed_nonempty_screencast_ws: None,
             pending_screencast_previews: Vec::new(),
             pending_screenshot_ui: false,
             pending_clipboard_toggle: false,
@@ -886,6 +898,18 @@ impl NeonState {
             self.scene.set_workspace_slide(None);
             if !self.outgoing_workspace_windows.is_empty() {
                 self.outgoing_workspace_windows.clear();
+            }
+            self.outgoing_workspace_idx = None;
+            if let neon_ipc::ScreencastTarget::ExceptWorkspace { index: excluded } =
+                self.screencast_target
+            {
+                let active_idx = self.wm.workspaces().active_index();
+                if active_idx != excluded {
+                    self.last_allowed_screencast_ws = Some(active_idx);
+                    if self.workspace_has_visible_windows(active_idx) {
+                        self.last_allowed_nonempty_screencast_ws = Some(active_idx);
+                    }
+                }
             }
         }
 
@@ -1339,6 +1363,24 @@ impl NeonState {
                     .unwrap_or(false)
             })
             .map(|(&id, _)| id)
+    }
+
+    /// Returns whether workspace `ws_index` currently has at least one visible managed window.
+    pub fn workspace_has_visible_windows(&self, ws_index: usize) -> bool {
+        let Some(ws) = self.wm.workspaces().workspaces().get(ws_index) else {
+            return false;
+        };
+        self.wm
+            .visible_windows_mru_order_for(ws.id)
+            .into_iter()
+            .any(|wid| self.managed_windows.contains_key(&wid))
+    }
+
+    /// Returns a per-workspace flag indicating which workspaces contain visible managed windows.
+    pub fn workspace_window_presence(&self) -> Vec<bool> {
+        (0..self.wm.workspaces().len())
+            .map(|i| self.workspace_has_visible_windows(i))
+            .collect()
     }
 
     /// Returns visible windows on workspace `ws_index` ordered front-to-back with their logical
@@ -3049,7 +3091,12 @@ impl NeonState {
 
     /// Captures currently mapped windows on the departing workspace and initiates a
     /// Hyprland-style simultaneous dual-workspace `slidefade` animation across the display width.
-    fn begin_workspace_transition(&mut self, direction: i32, exclude_id: Option<WindowId>) {
+    fn begin_workspace_transition(
+        &mut self,
+        direction: i32,
+        exclude_id: Option<WindowId>,
+        outgoing_idx: usize,
+    ) {
         let now = self.now_duration();
         let output_w = self.output_logical_size().w.max(640) as f64;
         let focused_id = self.wm.focused_id();
@@ -3090,9 +3137,11 @@ impl NeonState {
             .animate_workspace_switch_with_width(direction, output_w, now)
         {
             self.outgoing_workspace_windows = snapshot;
+            self.outgoing_workspace_idx = Some(outgoing_idx);
             self.needs_redraw = true;
         } else {
             self.outgoing_workspace_windows.clear();
+            self.outgoing_workspace_idx = None;
         }
     }
 
@@ -3105,7 +3154,7 @@ impl NeonState {
         let new_ws = self.wm.switch_workspace_index_or_create(index)?;
         if new_ws != old_ws {
             let direction = if index > old_idx { 1 } else { -1 };
-            self.begin_workspace_transition(direction, None);
+            self.begin_workspace_transition(direction, None, old_idx);
         }
         info!(
             workspace = ?new_ws,
@@ -3118,10 +3167,11 @@ impl NeonState {
     }
 
     pub fn switch_workspace_next(&mut self, serial: Serial) -> Option<WorkspaceId> {
+        let old_idx = self.wm.workspaces().active_index();
         let old_ws = self.wm.active_workspace_id();
         let new_ws = self.wm.switch_workspace_next()?;
         if new_ws != old_ws {
-            self.begin_workspace_transition(1, None);
+            self.begin_workspace_transition(1, None, old_idx);
         }
         info!(
             workspace = ?new_ws,
@@ -3134,10 +3184,11 @@ impl NeonState {
     }
 
     pub fn switch_workspace_prev(&mut self, serial: Serial) -> Option<WorkspaceId> {
+        let old_idx = self.wm.workspaces().active_index();
         let old_ws = self.wm.active_workspace_id();
         let new_ws = self.wm.switch_workspace_prev()?;
         if new_ws != old_ws {
-            self.begin_workspace_transition(-1, None);
+            self.begin_workspace_transition(-1, None, old_idx);
         }
         info!(
             workspace = ?new_ws,
@@ -3168,6 +3219,7 @@ impl NeonState {
             return false;
         }
         self.outgoing_workspace_windows.clear();
+        self.outgoing_workspace_idx = None;
         if self.wm.is_auto_tiling() {
             let wa = self.work_area();
             let updates = self.wm.relayout_all_tiles(wa);
@@ -3203,10 +3255,11 @@ impl NeonState {
         serial: Serial,
     ) -> Option<WorkspaceId> {
         let id = self.wm.focused_id()?;
+        let old_idx = self.wm.workspaces().active_index();
         let old_ws = self.wm.active_workspace_id();
         if let Some(new_ws) = self.wm.move_window_to_next_workspace(id, follow) {
             if follow && new_ws != old_ws {
-                self.begin_workspace_transition(1, Some(id));
+                self.begin_workspace_transition(1, Some(id), old_idx);
             }
             self.relayout_auto_tiling_for_workspace(old_ws);
             self.relayout_auto_tiling_for_workspace(new_ws);
@@ -3232,10 +3285,11 @@ impl NeonState {
         serial: Serial,
     ) -> Option<WorkspaceId> {
         let id = self.wm.focused_id()?;
+        let old_idx = self.wm.workspaces().active_index();
         let old_ws = self.wm.active_workspace_id();
         let new_ws = self.wm.move_window_to_prev_workspace(id, follow)?;
         if follow && new_ws != old_ws {
-            self.begin_workspace_transition(-1, Some(id));
+            self.begin_workspace_transition(-1, Some(id), old_idx);
         }
         self.relayout_auto_tiling_for_workspace(old_ws);
         self.relayout_auto_tiling_for_workspace(new_ws);

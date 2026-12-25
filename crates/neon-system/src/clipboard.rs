@@ -10,7 +10,11 @@ use std::{
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -52,6 +56,7 @@ struct StoreInner {
 /// Thread-safe, bounded, deduplicating clipboard history store with atomic 0600 persistence.
 pub struct ClipboardStore {
     inner: Mutex<StoreInner>,
+    recording_enabled: AtomicBool,
 }
 
 impl ClipboardStore {
@@ -85,7 +90,43 @@ impl ClipboardStore {
                 entries,
                 persist_path,
             }),
+            recording_enabled: AtomicBool::new(true),
         }
+    }
+
+    /// Enables or pauses new clipboard history recording without deleting existing items.
+    pub fn set_recording_enabled(&self, enabled: bool) {
+        self.recording_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns whether clipboard history capture is currently active.
+    pub fn is_recording_enabled(&self) -> bool {
+        self.recording_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Reloads persisted entries from disk (used when Settings clears clipboard history externally).
+    pub fn reload_from_disk(&self) -> bool {
+        let Ok(mut guard) = self.inner.lock() else {
+            return false;
+        };
+        let Some(ref p) = guard.persist_path else {
+            return false;
+        };
+        let Ok(raw) = fs::read_to_string(p) else {
+            let had = !guard.entries.is_empty();
+            guard.entries.clear();
+            return had;
+        };
+        if let Ok(mut parsed) = serde_json::from_str::<PersistedClipboard>(&raw) {
+            parsed.entries.retain(|e| !e.text.trim().is_empty());
+            parsed.entries.truncate(MAX_CLIPBOARD_ENTRIES);
+            let max_seen = parsed.entries.iter().map(|e| e.id).max().unwrap_or(0);
+            guard.next_id = parsed.next_id.max(max_seen.saturating_add(1)).max(1);
+            let changed = guard.entries != parsed.entries;
+            guard.entries = parsed.entries;
+            return changed;
+        }
+        false
     }
 
     /// Inserts or refreshes a clipboard text snippet. Returns `Some(entry)` if history changed.
@@ -95,7 +136,7 @@ impl ClipboardStore {
 
     /// Inserts or refreshes a clipboard text snippet with an explicit Unix timestamp.
     pub fn push_at(&self, raw_text: String, now_unix: u64) -> Option<ClipboardEntry> {
-        if raw_text.trim().is_empty() {
+        if !self.is_recording_enabled() || raw_text.trim().is_empty() {
             return None;
         }
         let text = truncate_utf8(&raw_text, MAX_ENTRY_BYTES);
@@ -318,6 +359,16 @@ pub fn now_unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Clears the active Wayland clipboard contents (`wl-copy --clear`).
+pub fn clear_wayland_clipboard() {
+    let _ = Command::new("wl-copy")
+        .arg("--clear")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Reads the current Wayland UTF-8 clipboard text using `wl-paste`.

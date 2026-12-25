@@ -10,15 +10,17 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PREFIX="/usr/local"
 BUILD_PROFILE="release"
 USER_ONLY=false
+INSTALL_SDDM=false
 
 usage() {
     cat <<EOF
-Usage: $0 [--prefix <dir>] [--user] [--debug]
+Usage: $0 [--prefix <dir>] [--user] [--debug] [--with-sddm]
 
 Options:
   --prefix <dir>   Binary installation prefix (default: /usr/local)
   --user           Install strictly under ~/.local (no root/sudo required)
   --debug          Install debug binaries instead of building --release
+  --with-sddm      Also install and activate the NEON macOS SDDM login theme
 EOF
 }
 
@@ -35,6 +37,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --debug)
             BUILD_PROFILE="debug"
+            shift
+            ;;
+        --with-sddm)
+            INSTALL_SDDM=true
             shift
             ;;
         -h|--help)
@@ -172,3 +178,11 @@ fi
 
 echo "==> Run 'neon-session --diagnostics' to verify installation health."
 echo "==> Run 'neon-session --nested' to launch NEON DE safely inside your current desktop."
+
+if [[ "${INSTALL_SDDM}" == true ]]; then
+    if [[ "${USER_ONLY}" == true ]]; then
+        echo "Note: --with-sddm requires system-wide installation; run ./scripts/install-sddm.sh separately." >&2
+    else
+        bash "${REPO_ROOT}/scripts/install-sddm.sh"
+    fi
+fi

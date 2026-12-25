@@ -18,7 +18,7 @@ Or preview every action first without making changes:
 curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash -s -- --dry-run
 ```
 
-Run it as your regular user (not with `sudo`); it prompts for `sudo` only for package installation and system paths. Common flags: `--user`, `--prefix <dir>`, `--dir <path>`, `--debug`, `--skip-deps`, `--no-optional`, `--no-pull`, `-y/--yes`, `--dry-run`.
+Run it as your regular user (not with `sudo`); it prompts for `sudo` only for package installation and system paths. Common flags: `--user`, `--prefix <dir>`, `--dir <path>`, `--debug`, `--with-sddm`, `--skip-deps`, `--no-optional`, `--no-pull`, `-y/--yes`, `--dry-run`.
 
 If you prefer manual control step by step, follow the manual guide below.
 
@@ -83,7 +83,7 @@ sudo apt-get install -y \
   brightnessctl
 ```
 
-Optional tools used by media preview, Quick Look, recording, OCR, and file/archive helpers:
+Optional tools used by media preview, Quick Look, recording, OCR, printing preferences, firewall, and file/archive helpers:
 
 ```bash
 sudo apt-get install -y \
@@ -93,7 +93,9 @@ sudo apt-get install -y \
   wf-recorder \
   unzip \
   p7zip-full \
-  nautilus
+  nautilus \
+  cups-client \
+  ufw
 ```
 
 > **Note**: Package names vary on Arch, Fedora, or other distributions; install the matching `-devel` / development headers for Wayland, `xkbcommon`, `udev`, `libinput`, `libseat`, `gbm`, `drm`, `egl`, `gles`, `pixman`, `gtk4`, `gtk4-layer-shell`, and `libadwaita`.
@@ -155,6 +157,22 @@ Run NEON DE safely inside a window on your current X11 or Wayland desktop:
 ```
 
 `run-nested.sh` builds `neon-compositor`, `neon-shell`, `neon-lockscreen`, and `neon-settings` in debug mode and launches a nested session (auto-spawning `weston-terminal`, `alacritty`, `kitty`, or `foot` if installed; override with `NEON_TERMINAL=<cmd>`).
+
+### Optional: macOS-Style SDDM Login Theme
+
+Pass `--with-sddm` to `./scripts/auto-install.sh` or `./scripts/install.sh`, or install/preview the theme separately:
+
+```bash
+# Preview without root (requires sddm-greeter-qt6)
+./scripts/install-sddm.sh --preview
+
+# Install & activate (optional custom wallpaper / 24-hour clock)
+./scripts/install-sddm.sh
+./scripts/install-sddm.sh --wallpaper ~/Pictures/lock.jpg --clock-24h
+
+# Revert to your previous SDDM configuration
+./scripts/install-sddm.sh --uninstall
+```
 
 ---
 

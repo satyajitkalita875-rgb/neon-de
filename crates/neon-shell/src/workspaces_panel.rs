@@ -26,22 +26,22 @@ use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, ContentFit, DrawingArea,
     EventControllerKey, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags,
     Fixed, GestureClick, GestureDrag, Image, Label, Orientation, Overlay, Picture, PolicyType,
-    Revealer, RevealerTransitionType, ScrolledWindow, Separator, gdk, gio, glib, prelude::*,
+    Revealer, RevealerTransitionType, ScrolledWindow, gdk, glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use neon_ipc::{AppearanceInfo, DesktopSnapshot, IpcRequest, ScreencastTarget, WindowInfo, WorkspaceInfo};
+use neon_ipc::{DesktopSnapshot, IpcRequest, ScreencastTarget, WindowInfo, WorkspaceInfo};
 
 use crate::{
     context_menu::ContextMenuOverlay,
     desktop_apps::{DesktopApp, load_app_icon, resolve_window_desktop_app},
     ipc_bridge::IpcCommandSender,
-    wallpaper::{load_blurred_texture, load_scaled_texture, resolve_wallpaper_path},
+    wallpaper::{load_scaled_texture, resolve_wallpaper_path},
 };
 
 const MAX_DESKTOPS: usize = 10;
-const DESK_THUMB_W: i32 = 148;
-const DESK_THUMB_H: i32 = 88;
-const ADD_CARD_W: i32 = 84;
+const DESK_THUMB_W: i32 = 144;
+const DESK_THUMB_H: i32 = 84;
+const ADD_CARD_W: i32 = 76;
 const DRAG_THRESHOLD_PX: f64 = 6.0;
 
 type BoolCallback = Rc<RefCell<Option<Box<dyn Fn(bool)>>>>;
@@ -99,7 +99,6 @@ struct ActiveDragState {
 pub struct WorkspacesPanel {
     window: ApplicationWindow,
     backdrop_overlay: Overlay,
-    blur_picture: Picture,
     content_box: GtkBox,
     desk_tray: GtkBox,
     desk_strip_scroll: ScrolledWindow,
@@ -124,7 +123,7 @@ pub struct WorkspacesPanel {
     last_active_ws_index: Rc<Cell<Option<usize>>>,
     known_ws_ids: Rc<RefCell<HashSet<u64>>>,
     removing_ws_ids: Rc<RefCell<HashSet<u64>>>,
-    current_bg_sig: Rc<RefCell<Option<(PathBuf, bool, u32)>>>,
+    last_built_sig: Rc<RefCell<Option<String>>>,
     thumb_wp_path: Rc<RefCell<Option<PathBuf>>>,
     thumb_wp_tex: Rc<RefCell<Option<gdk::Texture>>>,
     window_preview_cache: Rc<RefCell<HashMap<u64, gdk::Texture>>>,
@@ -170,30 +169,8 @@ impl WorkspacesPanel {
         backdrop_overlay.set_hexpand(true);
         backdrop_overlay.set_vexpand(true);
 
-        let blur_picture = Picture::new();
-        blur_picture.add_css_class("neon-ws-mc-blur-bg");
-        blur_picture.set_content_fit(ContentFit::Cover);
-        blur_picture.set_can_shrink(true);
-        blur_picture.set_size_request(1, 1);
-        blur_picture.set_hexpand(true);
-        blur_picture.set_vexpand(true);
-
-        // Defer decoding the blurred Mission Control backdrop & desk wallpaper thumbnails until
-        // Mission Control actually opens (where our cached base wallpaper scales in <5ms), keeping
-        // initial desktop startup free of unused offscreen wallpaper decodes.
-        let initial_bg_sig: Option<(PathBuf, bool, u32)> = None;
         let initial_wp: Option<PathBuf> = None;
         let initial_thumb_tex: Option<gdk::Texture> = None;
-
-        let blur_holder = ScrolledWindow::builder()
-            .hscrollbar_policy(PolicyType::External)
-            .vscrollbar_policy(PolicyType::External)
-            .propagate_natural_width(false)
-            .propagate_natural_height(false)
-            .can_target(false)
-            .focusable(false)
-            .child(&blur_picture)
-            .build();
 
         let content_box = GtkBox::new(Orientation::Vertical, 0);
         content_box.add_css_class("neon-ws-mc-content");
@@ -255,8 +232,7 @@ impl WorkspacesPanel {
         drag_layer.set_hexpand(true);
         drag_layer.set_vexpand(true);
 
-        backdrop_overlay.set_child(Some(&blur_holder));
-        backdrop_overlay.add_overlay(&content_box);
+        backdrop_overlay.set_child(Some(&content_box));
         backdrop_overlay.add_overlay(&drag_layer);
         window.set_child(Some(&backdrop_overlay));
         window.set_visible(false);
@@ -270,7 +246,6 @@ impl WorkspacesPanel {
         let panel = Self {
             window,
             backdrop_overlay,
-            blur_picture,
             content_box,
             desk_tray: desk_tray.clone(),
             desk_strip_scroll: desk_strip_scroll.clone(),
@@ -295,7 +270,7 @@ impl WorkspacesPanel {
             last_active_ws_index: Rc::new(Cell::new(None)),
             known_ws_ids: Rc::new(RefCell::new(HashSet::new())),
             removing_ws_ids: Rc::new(RefCell::new(HashSet::new())),
-            current_bg_sig: Rc::new(RefCell::new(initial_bg_sig)),
+            last_built_sig: Rc::new(RefCell::new(None)),
             thumb_wp_path: Rc::new(RefCell::new(initial_wp)),
             thumb_wp_tex: Rc::new(RefCell::new(initial_thumb_tex)),
             window_preview_cache: Rc::new(RefCell::new(HashMap::new())),
@@ -440,6 +415,17 @@ impl WorkspacesPanel {
             panel.window.add_controller(key_ctrl);
         }
 
+        // Pre-warm desk wallpaper thumbnails shortly after startup (backdrop blur is rendered on
+        // the GPU by `neon-renderer` directly from the live desktop scene and system blur slider).
+        {
+            let warm = panel.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                if let Some(snap) = warm.last_snapshot.borrow().clone() {
+                    let _ = warm.refresh_thumb_wallpaper_cache(&snap);
+                }
+            });
+        }
+
         panel
     }
 
@@ -502,25 +488,34 @@ impl WorkspacesPanel {
         self.removing_ws_ids.borrow_mut().clear();
 
         if let Some(ref snap) = *self.last_snapshot.borrow() {
-            self.update_backdrop_texture(&snap.appearance);
+            let (out_w, out_h) = primary_output_size(snap);
             let _ = self.refresh_thumb_wallpaper_cache(snap);
-            *self.last_structure_sig.borrow_mut() = Some(compute_snapshot_sig(snap));
+            let snap_sig = compute_snapshot_sig(snap);
+            let build_sig = format!("{snap_sig}|{out_w}x{out_h}");
+            *self.last_structure_sig.borrow_mut() = Some(snap_sig);
             self.last_active_ws_index
                 .set(Some(snap.active_workspace_index));
             *self.known_ws_ids.borrow_mut() = snap.workspaces.iter().map(|w| w.id).collect();
-            // Build immediately and kick off async GPU window captures at t = 0 so fresh previews
-            // drop directly into the existing cards without disrupting the M3 Expressive IN spring.
-            self.rebuild(snap, true, false);
+            // Skip full widget teardown/rebuild when the desktop structure is unchanged since last open.
+            if self.last_built_sig.borrow().as_deref() != Some(build_sig.as_str()) {
+                self.rebuild(snap, false, false);
+                *self.last_built_sig.borrow_mut() = Some(build_sig);
+            }
         }
 
         self.stage_holder.remove_css_class("ws-stage-enter");
         self.backdrop_overlay.remove_css_class("ws-open");
         self.backdrop_overlay.remove_css_class("ws-closing");
         self.backdrop_overlay.add_css_class("ws-closed");
+        self.ipc.send(IpcRequest::AnimateOverlay {
+            namespace: "neon-workspaces-panel".into(),
+            opening: true,
+        });
         self.window.set_visible(true);
         self.window.present();
 
-        // Trigger Material 3 Expressive IN spring once Wayland commits the poised initial frame.
+        // Wait 2 frame ticks so Wayland commits the poised `ws-closed` initial pose before transitioning
+        // to `ws-open`, guaranteeing the opening animation visibly plays every single time.
         let triggered = Rc::new(Cell::new(false));
         let ticks = Rc::new(Cell::new(0u8));
         {
@@ -547,12 +542,23 @@ impl WorkspacesPanel {
             let overlay = self.backdrop_overlay.clone();
             let gen_cell = Rc::clone(&self.anim_gen);
             let trig = Rc::clone(&triggered);
-            glib::timeout_add_local_once(Duration::from_millis(48), move || {
+            glib::timeout_add_local_once(Duration::from_millis(36), move || {
                 if gen_cell.get() == epoch && !trig.get() {
                     trig.set(true);
                     overlay.remove_css_class("ws-closed");
                     overlay.remove_css_class("ws-closing");
                     overlay.add_css_class("ws-open");
+                }
+            });
+        }
+        {
+            let p_cap = self.clone();
+            let gen_cell = Rc::clone(&self.anim_gen);
+            glib::timeout_add_local_once(Duration::from_millis(290), move || {
+                if gen_cell.get() == epoch && p_cap.is_open.get() && !p_cap.is_dragging.get() {
+                    if let Some(snap) = p_cap.last_snapshot.borrow().clone() {
+                        p_cap.request_live_previews_for_snapshot(&snap);
+                    }
                 }
             });
         }
@@ -616,15 +622,18 @@ impl WorkspacesPanel {
         self.cancel_active_drag();
         self.is_open.set(false);
 
-        // Material 3 Expressive OUT: smooth mirror of the IN spring choreography so the top Desk
-        // capsule and Exposé cards glide expressively out before the blurred backdrop dissolves.
+        // Trigger smooth GPU crossfade out in `neon-renderer` while Desk strip & cards glide out.
+        self.ipc.send(IpcRequest::AnimateOverlay {
+            namespace: "neon-workspaces-panel".into(),
+            opening: false,
+        });
         self.backdrop_overlay.remove_css_class("ws-open");
         self.backdrop_overlay.remove_css_class("ws-closed");
         self.backdrop_overlay.add_css_class("ws-closing");
 
         let speed = self.speed_scale.get().clamp(0.5, 2.5);
-        let topbar_reveal_ms = ((140.0 / speed).round() as u64).clamp(55, 290);
-        let close_done_ms = ((400.0 / speed).round() as u64).clamp(160, 820);
+        let topbar_reveal_ms = ((85.0 / speed).round() as u64).clamp(40, 180);
+        let close_done_ms = ((195.0 / speed).round() as u64).clamp(90, 360);
 
         // Reveal Top Bar cleanly once the top Desk capsule clears the top edge.
         {
@@ -666,8 +675,8 @@ impl WorkspacesPanel {
         );
         self.speed_scale
             .set(snapshot.effects.speed_scale.clamp(0.5, 2.5));
+        let (out_w, out_h) = primary_output_size(snapshot);
         let wp_changed = if self.is_open.get() {
-            self.update_backdrop_texture(&snapshot.appearance);
             self.refresh_thumb_wallpaper_cache(snapshot)
         } else {
             false
@@ -684,7 +693,7 @@ impl WorkspacesPanel {
             && self.removing_ws_ids.borrow().is_empty()
             && (changed || wp_changed)
         {
-            *self.last_structure_sig.borrow_mut() = Some(sig);
+            *self.last_structure_sig.borrow_mut() = Some(sig.clone());
             self.last_active_ws_index
                 .set(Some(snapshot.active_workspace_index));
             let need_capture = snapshot
@@ -692,6 +701,7 @@ impl WorkspacesPanel {
                 .iter()
                 .any(|w| !self.window_preview_cache.borrow().contains_key(&w.id));
             self.rebuild(snapshot, need_capture, true);
+            *self.last_built_sig.borrow_mut() = Some(format!("{sig}|{out_w}x{out_h}"));
 
             // When switching Desks inside Mission Control, spring the new Desk's stage in
             // using Material 3 Expressive Fast Spatial physics.
@@ -708,37 +718,6 @@ impl WorkspacesPanel {
                     }
                     glib::ControlFlow::Continue
                 });
-            }
-        }
-    }
-
-    fn update_backdrop_texture(&self, appearance: &AppearanceInfo) {
-        let light = appearance.theme == "neon_light" || appearance.theme == "light";
-        let radius = if appearance.high_contrast
-            || appearance.reduce_blur
-            || appearance.blur_strength <= 0.01
-        {
-            0
-        } else {
-            ((9.5 * appearance.blur_strength.clamp(0.0, 2.0)).round() as usize).clamp(1, 18)
-        };
-        let sig_key = radius as u32;
-        self.blur_picture.set_visible(!appearance.high_contrast);
-
-        if let Some(wp) = resolve_wallpaper_path(appearance.wallpaper.as_deref(), light) {
-            let next_sig = (wp.clone(), light, sig_key);
-            if self.current_bg_sig.borrow().as_ref() != Some(&next_sig) {
-                // Keep wallpaper vibrant & luminous with Light Mode airy brightness and Dark Mode depth.
-                let (brightness, saturation) = if light { (0.96, 1.22) } else { (0.84, 1.32) };
-                let (w, h) = if radius == 0 { (1280, 720) } else { (320, 180) };
-                if let Some(tex) =
-                    load_blurred_texture(&wp, w, h, radius, brightness, saturation)
-                {
-                    self.blur_picture.set_paintable(Some(&tex));
-                } else {
-                    self.blur_picture.set_file(Some(&gio::File::for_path(&wp)));
-                }
-                *self.current_bg_sig.borrow_mut() = Some(next_sig);
             }
         }
     }
@@ -981,24 +960,15 @@ impl WorkspacesPanel {
             });
         }
 
-        // Liquid Glass `+` card separated by a hairline divider (mirroring the floating Dock).
+        // Clean minimal `+` tile matching thumbnail height (no clunky divider or boxed container).
         if total_ws < MAX_DESKTOPS {
-            let sep = Separator::new(Orientation::Vertical);
-            sep.add_css_class("neon-ws-tray-sep");
-            sep.set_valign(Align::Fill);
-            sep.set_margin_start(6);
-            sep.set_margin_end(6);
-            self.desk_row.append(&sep);
-
-            let add_col = GtkBox::new(Orientation::Vertical, 4);
+            let add_col = GtkBox::new(Orientation::Vertical, 5);
             add_col.add_css_class("neon-ws-add-col");
             add_col.set_halign(Align::Center);
             add_col.set_valign(Align::Start);
             add_col.set_margin_start(6);
             add_col.set_margin_end(6);
 
-            // Outer ring matches `.neon-ws-desk-ring` inset so `+` aligns pixel-for-pixel
-            // with the top, bottom, and label baseline of `Desk 1..N`.
             let add_ring = GtkBox::new(Orientation::Vertical, 0);
             add_ring.add_css_class("neon-ws-add-ring");
             add_ring.set_halign(Align::Center);
@@ -1014,19 +984,13 @@ impl WorkspacesPanel {
                 "New Desk ({total_ws} / {MAX_DESKTOPS}) — or drag a window here"
             )));
             let plus = Image::from_icon_name("list-add-symbolic");
-            plus.set_pixel_size(22);
+            plus.set_pixel_size(20);
             plus.set_halign(Align::Center);
             plus.set_valign(Align::Center);
             add_btn.set_child(Some(&plus));
             {
                 let ipc_add = self.ipc.clone();
-                let btn_c = add_btn.clone();
                 add_btn.connect_clicked(move |_| {
-                    btn_c.add_css_class("add-pulse");
-                    let b = btn_c.clone();
-                    glib::timeout_add_local_once(Duration::from_millis(160), move || {
-                        b.remove_css_class("add-pulse");
-                    });
                     ipc_add.send(IpcRequest::AddWorkspace);
                 });
             }
@@ -1037,13 +1001,8 @@ impl WorkspacesPanel {
             add_lbl.add_css_class("neon-ws-add-label");
             add_lbl.set_halign(Align::Center);
 
-            let add_dot = GtkBox::new(Orientation::Horizontal, 0);
-            add_dot.add_css_class("neon-ws-desk-indicator");
-            add_dot.set_halign(Align::Center);
-
             add_col.append(&add_ring);
             add_col.append(&add_lbl);
-            add_col.append(&add_dot);
 
             self.drop_targets.borrow_mut().push(DropTargetWidget {
                 choice: DropChoice::AddNewDesk,
@@ -1108,42 +1067,72 @@ impl WorkspacesPanel {
             }
         }
 
-        // ── 3. Request Fresh Live GPU Window Captures (Single Capture Per Window!) ───
+        // ── 3. Store Picture Slots & Optionally Fire Deferred Live Captures ────────
+        let mut prepared = Vec::new();
+        for win in &snapshot.windows {
+            let pics = pics_by_win.remove(&win.id).unwrap_or_default();
+            let phs = placeholders_by_win.remove(&win.id).unwrap_or_default();
+            if pics.is_empty() {
+                continue;
+            }
+            prepared.push(WindowPreviewSlot {
+                window_id: win.id,
+                path: PathBuf::new(),
+                pictures: pics,
+                placeholders: phs,
+                loaded: false,
+            });
+        }
+        *self.pending_slots.borrow_mut() = prepared;
         if request_live_previews && !snapshot.windows.is_empty() {
-            let gen_id = self.preview_gen.get().wrapping_add(1);
-            self.preview_gen.set(gen_id);
-            cleanup_stale_previews(&self.preview_dir);
+            self.request_live_previews_for_snapshot(snapshot);
+        }
+    }
 
-            let mut pending = Vec::new();
-            for win in &snapshot.windows {
-                let pics = pics_by_win.remove(&win.id).unwrap_or_default();
-                let phs = placeholders_by_win.remove(&win.id).unwrap_or_default();
-                if pics.is_empty() {
-                    continue;
-                }
+    fn request_live_previews_for_snapshot(&self, snapshot: &DesktopSnapshot) {
+        if snapshot.windows.is_empty() {
+            return;
+        }
+        let gen_id = self.preview_gen.get().wrapping_add(1);
+        self.preview_gen.set(gen_id);
+        cleanup_stale_previews(&self.preview_dir);
+
+        let active_ws_id = snapshot
+            .workspaces
+            .get(snapshot.active_workspace_index)
+            .map(|w| w.id)
+            .or_else(|| snapshot.workspaces.first().map(|w| w.id))
+            .unwrap_or(0);
+        let ws_map: HashMap<u64, u64> = snapshot
+            .windows
+            .iter()
+            .map(|w| (w.id, w.workspace_id))
+            .collect();
+
+        let mut any_sent = false;
+        {
+            let mut slots = self.pending_slots.borrow_mut();
+            for slot in slots.iter_mut() {
                 let path = self
                     .preview_dir
-                    .join(format!("win-{}-{gen_id}.png", win.id));
-                let is_active = win.workspace_id == active_ws_id;
-                let (mw, mh) = if is_active { (760, 520) } else { (360, 240) };
+                    .join(format!("win-{}-{gen_id}.png", slot.window_id));
+                let is_active = ws_map.get(&slot.window_id).copied() == Some(active_ws_id);
+                let (mw, mh) = if is_active { (640, 420) } else { (220, 136) };
                 self.ipc.send(IpcRequest::CaptureScreencastPreview {
-                    target: ScreencastTarget::Window { window_id: win.id },
+                    target: ScreencastTarget::Window {
+                        window_id: slot.window_id,
+                    },
                     path: path.to_string_lossy().into_owned(),
                     max_width: Some(mw),
                     max_height: Some(mh),
                 });
-                pending.push(WindowPreviewSlot {
-                    window_id: win.id,
-                    path,
-                    pictures: pics,
-                    placeholders: phs,
-                    loaded: false,
-                });
+                slot.path = path;
+                slot.loaded = false;
+                any_sent = true;
             }
-            if !pending.is_empty() {
-                *self.pending_slots.borrow_mut() = pending;
-                self.start_preview_poller(gen_id);
-            }
+        }
+        if any_sent {
+            self.start_preview_poller(gen_id);
         }
     }
 
@@ -1362,17 +1351,6 @@ impl WorkspacesPanel {
         }
         name_lbl.set_halign(Align::Center);
         col.append(&name_lbl);
-
-        // Sleek Dock-mirrored indicator bar beneath each Desk label (glowing accent pill when active).
-        let indicator = GtkBox::new(Orientation::Horizontal, 0);
-        indicator.add_css_class("neon-ws-desk-indicator");
-        if ws.active {
-            indicator.add_css_class("active");
-        } else if !ws_windows.is_empty() {
-            indicator.add_css_class("occupied");
-        }
-        indicator.set_halign(Align::Center);
-        col.append(&indicator);
 
         // Single-click an inactive Desk switches to it (staying in Mission Control so you can
         // browse & organize Desks); clicking the active Desk or double-clicking enters it!
@@ -1743,9 +1721,12 @@ impl WorkspacesPanel {
                                 }
                             };
                             if let Some(snap) = updated {
-                                *panel_e.last_structure_sig.borrow_mut() =
-                                    Some(compute_snapshot_sig(&snap));
+                                let sig = compute_snapshot_sig(&snap);
+                                let (out_w, out_h) = primary_output_size(&snap);
+                                *panel_e.last_structure_sig.borrow_mut() = Some(sig.clone());
                                 panel_e.rebuild(&snap, false, false);
+                                *panel_e.last_built_sig.borrow_mut() =
+                                    Some(format!("{sig}|{out_w}x{out_h}"));
                             }
                         }
                         Some(DropChoice::AddNewDesk) => {
@@ -1774,8 +1755,11 @@ impl WorkspacesPanel {
                                 if panel_e.last_structure_sig.borrow().as_deref()
                                     != Some(sig.as_str())
                                 {
-                                    *panel_e.last_structure_sig.borrow_mut() = Some(sig);
+                                    let (out_w, out_h) = primary_output_size(&snap);
+                                    *panel_e.last_structure_sig.borrow_mut() = Some(sig.clone());
                                     panel_e.rebuild(&snap, false, true);
+                                    *panel_e.last_built_sig.borrow_mut() =
+                                        Some(format!("{sig}|{out_w}x{out_h}"));
                                 }
                             }
                         }
@@ -1796,7 +1780,7 @@ impl WorkspacesPanel {
         let open_c = Rc::clone(&self.is_open);
         let started = Instant::now();
 
-        glib::timeout_add_local(Duration::from_millis(30), move || {
+        glib::timeout_add_local(Duration::from_millis(60), move || {
             if !open_c.get() || gen_c.get() != gen_id {
                 return glib::ControlFlow::Break;
             }
@@ -1844,8 +1828,8 @@ pub fn compute_expose_layout(
 
     let sw = f64::from(stage_w);
     let sh = f64::from(stage_h);
-    let gap_x = if windows.len() >= 7 { 22.0 } else { 28.0 };
-    let gap_y = if windows.len() >= 7 { 24.0 } else { 30.0 };
+    let gap_x = if windows.len() >= 7 { 26.0 } else { 32.0 };
+    let gap_y = if windows.len() >= 7 { 28.0 } else { 34.0 };
 
     let aspects: Vec<f64> = windows
         .iter()
@@ -1876,13 +1860,13 @@ pub fn compute_expose_layout(
             continue;
         }
         let max_h_vert = ((sh - gap_y * (num_rows as f64 - 1.0)) / num_rows as f64).max(40.0);
-        // Elegantly frame 1–2 windows instead of stretching them wall-to-wall.
+        // Keep window previews compact with generous breathing room around the spread.
         let single_cap = if windows.len() == 1 {
-            sh * 0.72
+            (sh * 0.56).min((sw * 0.58) / aspects[0].max(0.1))
         } else if num_rows == 1 {
-            sh * 0.66
+            sh * 0.52
         } else {
-            max_h_vert
+            max_h_vert * 0.90
         };
         let mut h = max_h_vert.min(single_cap);
 
@@ -2336,6 +2320,16 @@ fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
         f64::from(g) / 255.0,
         f64::from(b) / 255.0,
     ))
+}
+
+fn primary_output_size(snapshot: &DesktopSnapshot) -> (i32, i32) {
+    snapshot
+        .outputs
+        .iter()
+        .find(|o| o.primary)
+        .or_else(|| snapshot.outputs.first())
+        .map(|o| (o.width.max(800), o.height.max(540)))
+        .unwrap_or((1280, 800))
 }
 
 fn compute_snapshot_sig(snapshot: &DesktopSnapshot) -> String {

@@ -25,6 +25,7 @@ NO_PULL=false
 DRY_RUN=false
 ASSUME_YES=false
 ALLOW_ROOT=false
+INSTALL_SDDM=false
 
 log()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[warn]\033[0m %s\n' "$*" >&2; }
@@ -41,6 +42,7 @@ Options:
   --prefix <dir>    Installation prefix for system-wide install (default: /usr/local)
   --dir <path>      Checkout directory when run standalone (default: ~/.local/src/neon-de)
   --debug           Build debug binaries instead of --release
+  --with-sddm       Also install and activate the NEON macOS SDDM login theme
   --skip-deps       Skip installing system build and runtime packages
   --no-optional     Skip optional Quick Look / media / OCR / recording tools
   --no-pull         Skip git pull when updating an existing standalone checkout
@@ -98,6 +100,10 @@ parse_args() {
                 ;;
             --debug)
                 BUILD_PROFILE="debug"
+                shift
+                ;;
+            --with-sddm)
+                INSTALL_SDDM=true
                 shift
                 ;;
             --skip-deps)
@@ -167,6 +173,7 @@ install_deps_apt() {
     )
     local optional_pkgs=(
         ffmpeg poppler-utils tesseract-ocr wf-recorder unzip p7zip-full nautilus
+        cups-client ufw
     )
 
     log "Installing build & runtime dependencies via apt-get..."
@@ -198,6 +205,7 @@ install_deps_dnf() {
     )
     local optional_pkgs=(
         ffmpeg-free poppler-utils tesseract wf-recorder unzip p7zip p7zip-plugins nautilus
+        cups firewalld
     )
 
     log "Installing build & runtime dependencies via dnf..."
@@ -228,6 +236,7 @@ install_deps_pacman() {
     )
     local optional_pkgs=(
         ffmpeg poppler tesseract wf-recorder unzip p7zip nautilus
+        cups ufw
     )
 
     log "Installing build & runtime dependencies via pacman (--needed)..."
@@ -351,6 +360,9 @@ run_installer() {
     if [[ "${BUILD_PROFILE}" == "debug" ]]; then
         install_args+=(--debug)
     fi
+    if [[ "${INSTALL_SDDM}" == true ]]; then
+        install_args+=(--with-sddm)
+    fi
 
     log "Building and installing NEON DE (${BUILD_PROFILE}, prefix: ${PREFIX})..."
     run bash "${REPO_DIR}/scripts/install.sh" "${install_args[@]}"
@@ -385,6 +397,9 @@ post_install_checks() {
     fi
     printf '  - Session log:     ~/.local/state/neon-de/session.log\n'
     printf '  - Keybindings:     %s/docs/KEYBINDINGS.md\n' "${REPO_DIR}"
+    if [[ "${INSTALL_SDDM}" != true ]]; then
+        printf '  - SDDM theme:      %s/scripts/install-sddm.sh (optional macOS-style login screen)\n' "${REPO_DIR}"
+    fi
 }
 
 main() {
