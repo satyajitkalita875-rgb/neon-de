@@ -11,16 +11,18 @@ PREFIX="/usr/local"
 BUILD_PROFILE="release"
 USER_ONLY=false
 INSTALL_SDDM=false
+INSTALL_APPS=false
 
 usage() {
     cat <<EOF
-Usage: $0 [--prefix <dir>] [--user] [--debug] [--with-sddm]
+Usage: $0 [--prefix <dir>] [--user] [--debug] [--with-sddm] [--with-apps]
 
 Options:
   --prefix <dir>   Binary installation prefix (default: /usr/local)
   --user           Install strictly under ~/.local (no root/sudo required)
   --debug          Install debug binaries instead of building --release
   --with-sddm      Also install and activate the NEON macOS SDDM login theme
+  --with-apps      Also build and install NEON Files, NEON Music & NEON Video
 EOF
 }
 
@@ -41,6 +43,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --with-sddm)
             INSTALL_SDDM=true
+            shift
+            ;;
+        --with-apps)
+            INSTALL_APPS=true
             shift
             ;;
         -h|--help)
@@ -185,4 +191,14 @@ if [[ "${INSTALL_SDDM}" == true ]]; then
     else
         bash "${REPO_ROOT}/scripts/install-sddm.sh"
     fi
+fi
+
+if [[ "${INSTALL_APPS}" == true ]]; then
+    apps_args=()
+    if [[ "${USER_ONLY}" == true ]]; then
+        apps_args+=(--user)
+    else
+        apps_args+=(--prefix "${PREFIX}")
+    fi
+    bash "${REPO_ROOT}/scripts/install-apps.sh" "${apps_args[@]}"
 fi

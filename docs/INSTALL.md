@@ -18,7 +18,13 @@ Or preview every action first without making changes:
 curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash -s -- --dry-run
 ```
 
-Run it as your regular user (not with `sudo`); it prompts for `sudo` only for package installation and system paths. Common flags: `--user`, `--prefix <dir>`, `--dir <path>`, `--debug`, `--with-sddm`, `--skip-deps`, `--no-optional`, `--no-pull`, `-y/--yes`, `--dry-run`.
+Run it as your regular user (not with `sudo`); it prompts for `sudo` only for package installation and system paths. Common flags: `--user`, `--prefix <dir>`, `--dir <path>`, `--debug`, `--with-apps`, `--with-sddm`, `--skip-deps`, `--no-optional`, `--no-pull`, `-y/--yes`, `--dry-run`.
+
+Include the companion apps (**NEON Files**, **NEON Music**, **NEON Video**) and/or the macOS-style SDDM login theme in one command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash -s -- --with-apps --with-sddm
+```
 
 If you prefer manual control step by step, follow the manual guide below.
 
@@ -157,6 +163,29 @@ Run NEON DE safely inside a window on your current X11 or Wayland desktop:
 ```
 
 `run-nested.sh` builds `neon-compositor`, `neon-shell`, `neon-lockscreen`, and `neon-settings` in debug mode and launches a nested session (auto-spawning `weston-terminal`, `alacritty`, `kitty`, or `foot` if installed; override with `NEON_TERMINAL=<cmd>`).
+
+### Optional: Companion NEON Apps (Files, Music, Video)
+
+NEON DE's three custom companion apps live in dedicated repositories on branch `neon-main`:
+
+- **[NEON Files](https://github.com/satyajitkalita875-rgb/neon-files)** — macOS/Finder-styled fork of GNOME Files (Nautilus 50) with Quick Look
+- **[NEON Music](https://github.com/satyajitkalita875-rgb/rhythmbox)** — Apple Music-inspired fork of Rhythmbox with synced lyrics and draggable Now Playing sheet
+- **[NEON Video](https://github.com/satyajitkalita875-rgb/haruna)** — minimal macOS/NEON-styled fork of Haruna with VectorCraft NEON Video icon
+
+Pass `--with-apps` to `./scripts/auto-install.sh` or `./scripts/install.sh`, or run `scripts/install-apps.sh` directly:
+
+```bash
+# Install all three apps (system-wide under /usr/local)
+./scripts/install-apps.sh
+
+# Install selected apps under ~/.local (no sudo for app files)
+./scripts/install-apps.sh --user --files --music --video
+
+# Preview every step without making changes
+./scripts/install-apps.sh --dry-run
+```
+
+`install-apps.sh` installs distribution build/runtime dependencies (`apt-get`, `dnf`, or `pacman`), auto-detects sibling checkouts if present (otherwise clones into `~/.local/src`), builds with Meson/Ninja or CMake, and refreshes GSettings, desktop entry, and icon caches.
 
 ### Optional: macOS-Style SDDM Login Theme
 

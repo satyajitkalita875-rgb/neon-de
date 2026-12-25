@@ -43,7 +43,24 @@ cd neon-de
 ./scripts/auto-install.sh
 ```
 
-See the full **[Installation Guide](docs/INSTALL.md)** for flags (`--user`, `--dry-run`, `--skip-deps`, `--no-optional`, `--debug`), manual setup, updating, uninstalling, and troubleshooting.
+See the full **[Installation Guide](docs/INSTALL.md)** for flags (`--user`, `--with-apps`, `--with-sddm`, `--dry-run`, `--skip-deps`, `--no-optional`, `--debug`), manual setup, updating, uninstalling, and troubleshooting.
+
+## Companion NEON Apps
+
+NEON DE pairs with three custom-styled companion apps (kept in their own repositories and installed optionally with `--with-apps` or `./scripts/install-apps.sh`):
+
+- **[NEON Files](https://github.com/satyajitkalita875-rgb/neon-files)** (`neon-main`) — Finder-inspired fork of GNOME Files (Nautilus 50) with integrated Quick Look.
+- **[NEON Music](https://github.com/satyajitkalita875-rgb/rhythmbox)** (`neon-main`) — Apple Music-inspired fork of Rhythmbox with draggable Now Playing sheet and synced lyrics.
+- **[NEON Video](https://github.com/satyajitkalita875-rgb/haruna)** (`neon-main`) — Minimal macOS/NEON-styled fork of Haruna with custom VectorCraft branding.
+
+```bash
+# Install NEON DE together with all three companion apps
+curl -fsSL https://raw.githubusercontent.com/satyajitkalita875-rgb/neon-de/main/scripts/auto-install.sh | bash -s -- --with-apps
+
+# Or install all (or individual) apps from a local checkout
+./scripts/install-apps.sh
+./scripts/install-apps.sh --files --music --user
+```
 
 ## Quick Start (Nested Development Session)
 

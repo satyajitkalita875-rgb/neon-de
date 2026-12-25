@@ -26,6 +26,7 @@ DRY_RUN=false
 ASSUME_YES=false
 ALLOW_ROOT=false
 INSTALL_SDDM=false
+INSTALL_APPS=false
 
 log()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[warn]\033[0m %s\n' "$*" >&2; }
@@ -43,6 +44,7 @@ Options:
   --dir <path>      Checkout directory when run standalone (default: ~/.local/src/neon-de)
   --debug           Build debug binaries instead of --release
   --with-sddm       Also install and activate the NEON macOS SDDM login theme
+  --with-apps       Also build and install NEON Files, NEON Music & NEON Video
   --skip-deps       Skip installing system build and runtime packages
   --no-optional     Skip optional Quick Look / media / OCR / recording tools
   --no-pull         Skip git pull when updating an existing standalone checkout
@@ -104,6 +106,10 @@ parse_args() {
                 ;;
             --with-sddm)
                 INSTALL_SDDM=true
+                shift
+                ;;
+            --with-apps)
+                INSTALL_APPS=true
                 shift
                 ;;
             --skip-deps)
@@ -172,9 +178,12 @@ install_deps_apt() {
         wl-clipboard brightnessctl
     )
     local optional_pkgs=(
-        ffmpeg poppler-utils tesseract-ocr wf-recorder unzip p7zip-full nautilus
+        ffmpeg poppler-utils tesseract-ocr wf-recorder unzip p7zip-full
         cups-client ufw
     )
+    if [[ "${INSTALL_APPS}" != true ]]; then
+        optional_pkgs+=(nautilus)
+    fi
 
     log "Installing build & runtime dependencies via apt-get..."
     run_sudo apt-get update
@@ -204,9 +213,12 @@ install_deps_dnf() {
         wl-clipboard brightnessctl
     )
     local optional_pkgs=(
-        ffmpeg-free poppler-utils tesseract wf-recorder unzip p7zip p7zip-plugins nautilus
+        ffmpeg-free poppler-utils tesseract wf-recorder unzip p7zip p7zip-plugins
         cups firewalld
     )
+    if [[ "${INSTALL_APPS}" != true ]]; then
+        optional_pkgs+=(nautilus)
+    fi
 
     log "Installing build & runtime dependencies via dnf..."
     run_sudo dnf install "${yes_flag[@]}" "${build_pkgs[@]}" "${runtime_pkgs[@]}"
@@ -235,9 +247,12 @@ install_deps_pacman() {
         wl-clipboard brightnessctl
     )
     local optional_pkgs=(
-        ffmpeg poppler tesseract wf-recorder unzip p7zip nautilus
+        ffmpeg poppler tesseract wf-recorder unzip p7zip
         cups ufw
     )
+    if [[ "${INSTALL_APPS}" != true ]]; then
+        optional_pkgs+=(nautilus)
+    fi
 
     log "Installing build & runtime dependencies via pacman (--needed)..."
     warn "If packages fail to download on Arch, run 'sudo pacman -Syu' first and re-run."
@@ -368,6 +383,32 @@ run_installer() {
     run bash "${REPO_DIR}/scripts/install.sh" "${install_args[@]}"
 }
 
+run_apps_installer() {
+    [[ "${INSTALL_APPS}" == true ]] || return 0
+
+    local apps_args=()
+    if [[ "${USER_ONLY}" == true ]]; then
+        apps_args+=(--user)
+    else
+        apps_args+=(--prefix "${PREFIX}")
+    fi
+    if [[ "${SKIP_DEPS}" == true ]]; then
+        apps_args+=(--skip-deps)
+    fi
+    if [[ "${NO_PULL}" == true ]]; then
+        apps_args+=(--no-pull)
+    fi
+    if [[ "${ASSUME_YES}" == true ]]; then
+        apps_args+=(--yes)
+    fi
+    if [[ "${DRY_RUN}" == true ]]; then
+        apps_args+=(--dry-run)
+    fi
+
+    log "Building and installing NEON companion apps (Files, Music, Video)..."
+    run bash "${REPO_DIR}/scripts/install-apps.sh" "${apps_args[@]}"
+}
+
 post_install_checks() {
     local bin_dir="${PREFIX}/bin"
     if [[ ":${PATH}:" != *":${bin_dir}:"* ]]; then
@@ -400,6 +441,9 @@ post_install_checks() {
     if [[ "${INSTALL_SDDM}" != true ]]; then
         printf '  - SDDM theme:      %s/scripts/install-sddm.sh (optional macOS-style login screen)\n' "${REPO_DIR}"
     fi
+    if [[ "${INSTALL_APPS}" != true ]]; then
+        printf '  - NEON Apps:       %s/scripts/install-apps.sh (optional NEON Files, NEON Music & NEON Video)\n' "${REPO_DIR}"
+    fi
 }
 
 main() {
@@ -427,6 +471,7 @@ main() {
     ensure_rust
     prepare_repo
     run_installer
+    run_apps_installer
     post_install_checks
 }
 
